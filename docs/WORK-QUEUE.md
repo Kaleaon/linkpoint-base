@@ -29,9 +29,11 @@ order.*
 1. **UUID unification** — IN PROGRESS (goal:linkpoint-viewer-new-version-continual-development, 2026-11-28) — the core still uses `java.util.UUID` in 18 files (the "14" in docs/CORE-MIGRATION.md §The UUID question is stale — re-counted 2026-11-28: 18 jvmMain files; see docs/UUID-DECISION.md for the audit); the base skeleton has its own `app.linkpoint.base.Uuid`.
    One deliberate, tested change: pick the common type, migrate the core onto it, keep the wire behaviour identical (watch
    `java.util.UUID.fromString` leniency differences).
-2. **UDP socket seam** — `Circuit`'s `DatagramSocket` is the hardest
+2. **UDP socket seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `Circuit`'s `DatagramSocket` is the hardest
    JVM coupling. Design an expect/actual UDP surface narrow enough for
-   Kotlin/Native (POSIX sockets), Win32 and Linux.
+   Kotlin/Native (POSIX sockets), Win32 and Linux. Design landed as
+   docs/UDP-SEAM-DESIGN.md (session 202); implementation follows the
+   5-step migration plan there, one bounded chunk each.
 3. **HTTP seam** — `HttpURLConnection` behind an expect/actual client
    (or Ktor); caps calls are the consumers.
 4. **XML seam** — `org.w3c.dom` parsing (XML-RPC login, LLSD XML) to a
