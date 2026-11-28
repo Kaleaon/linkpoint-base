@@ -23,7 +23,7 @@ class SoundProtocolTest {
     // ---- message parsing ------------------------------------------------------------------------
 
     @Test fun soundTriggerParses() {
-        val body = WireWriter().uuid(snd).uuid(owner).uuid(obj).uuid(UUID(0, 0)).u64(0x1122334455667788L).vec3(10f, 20f, 30f).f32(0.75f).toByteArray()
+        val body = WireWriter().uuid((snd).toBase()).uuid((owner).toBase()).uuid((obj).toBase()).uuid((UUID(0, 0)).toBase()).u64(0x1122334455667788L).vec3(10f, 20f, 30f).f32(0.75f).toByteArray()
         val m = Messages.parse(Msg.SoundTrigger, body) as Incoming.SoundTrigger
         assertEquals(snd, m.soundId); assertEquals(owner, m.ownerId); assertEquals(obj, m.objectId)
         assertEquals(0x1122334455667788L, m.regionHandle)
@@ -31,26 +31,26 @@ class SoundProtocolTest {
     }
 
     @Test fun attachedSoundAndGainChangeParse() {
-        val a = Messages.parse(Msg.AttachedSound, WireWriter().uuid(snd).uuid(obj).uuid(owner).f32(0.5f).u8(SoundFlags.LOOP or SoundFlags.QUEUE).toByteArray()) as Incoming.AttachedSound
+        val a = Messages.parse(Msg.AttachedSound, WireWriter().uuid((snd).toBase()).uuid((obj).toBase()).uuid((owner).toBase()).f32(0.5f).u8(SoundFlags.LOOP or SoundFlags.QUEUE).toByteArray()) as Incoming.AttachedSound
         assertEquals(snd, a.soundId); assertEquals(obj, a.objectId); assertEquals(0.5f, a.gain, 0f); assertEquals(0x11, a.flags)
-        val g = Messages.parse(Msg.AttachedSoundGainChange, WireWriter().uuid(obj).f32(0.25f).toByteArray()) as Incoming.AttachedSoundGainChange
+        val g = Messages.parse(Msg.AttachedSoundGainChange, WireWriter().uuid((obj).toBase()).f32(0.25f).toByteArray()) as Incoming.AttachedSoundGainChange
         assertEquals(obj, g.objectId); assertEquals(0.25f, g.gain, 0f)
     }
 
     @Test fun preloadSoundHoldsAVariableNumberOfTriples() {
         val other = UUID.randomUUID()
-        val m = Messages.parse(Msg.PreloadSound, WireWriter().u8(2).uuid(obj).uuid(owner).uuid(snd).uuid(obj).uuid(owner).uuid(other).toByteArray()) as Incoming.PreloadSound
+        val m = Messages.parse(Msg.PreloadSound, WireWriter().u8(2).uuid((obj).toBase()).uuid((owner).toBase()).uuid((snd).toBase()).uuid((obj).toBase()).uuid((owner).toBase()).uuid((other).toBase()).toByteArray()) as Incoming.PreloadSound
         assertEquals(listOf(snd, other), m.entries.map { it.third })
         assertEquals(0, (Messages.parse(Msg.PreloadSound, WireWriter().u8(0).toByteArray()) as Incoming.PreloadSound).entries.size)
     }
 
     @Test fun parcelMediaUpdateParsesWithAndWithoutTheExtendedBlock() {
         val id = UUID.randomUUID()
-        val full = Messages.parse(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/v.mp4").uuid(id).u8(1)
+        val full = Messages.parse(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/v.mp4").uuid((id).toBase()).u8(1)
             .str1("video/mp4").str1("Demo reel").s32(640).s32(360).u8(1).toByteArray()) as Incoming.ParcelMediaUpdate
         assertEquals("http://example.test/v.mp4", full.url); assertEquals(id, full.mediaId); assertTrue(full.autoScale)
         assertEquals("video/mp4", full.type); assertEquals("Demo reel", full.description); assertEquals(640, full.width); assertEquals(360, full.height); assertTrue(full.loop)
-        val old = Messages.parse(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/a.mp3").uuid(id).u8(0).toByteArray()) as Incoming.ParcelMediaUpdate
+        val old = Messages.parse(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/a.mp3").uuid((id).toBase()).u8(0).toByteArray()) as Incoming.ParcelMediaUpdate
         assertEquals("http://example.test/a.mp3", old.url); assertEquals("", old.type); assertEquals(0, old.width); assertFalse(old.loop)
     }
 
@@ -125,10 +125,10 @@ class SoundProtocolTest {
             val events = java.util.concurrent.CopyOnWriteArrayList<SoundEvent>()
             sc.launch(start = CoroutineStart.UNDISPATCHED) { s.soundEvents.collect { events += it } }
             s.connect(login(sim))
-            sim.inject(Outgoing(Msg.SoundTrigger, WireWriter().uuid(snd).uuid(owner).uuid(obj).uuid(UUID(0, 0)).u64(0).vec3(11f, 22f, 33f).f32(3f).toByteArray(), false))
-            sim.inject(Outgoing(Msg.AttachedSound, WireWriter().uuid(snd).uuid(obj).uuid(owner).f32(0.6f).u8(SoundFlags.LOOP).toByteArray(), true))
-            sim.inject(Outgoing(Msg.AttachedSoundGainChange, WireWriter().uuid(obj).f32(0.1f).toByteArray(), true))
-            sim.inject(Outgoing(Msg.PreloadSound, WireWriter().u8(1).uuid(obj).uuid(owner).uuid(snd).toByteArray(), true))
+            sim.inject(Outgoing(Msg.SoundTrigger, WireWriter().uuid((snd).toBase()).uuid((owner).toBase()).uuid((obj).toBase()).uuid((UUID(0, 0)).toBase()).u64(0).vec3(11f, 22f, 33f).f32(3f).toByteArray(), false))
+            sim.inject(Outgoing(Msg.AttachedSound, WireWriter().uuid((snd).toBase()).uuid((obj).toBase()).uuid((owner).toBase()).f32(0.6f).u8(SoundFlags.LOOP).toByteArray(), true))
+            sim.inject(Outgoing(Msg.AttachedSoundGainChange, WireWriter().uuid((obj).toBase()).f32(0.1f).toByteArray(), true))
+            sim.inject(Outgoing(Msg.PreloadSound, WireWriter().u8(1).uuid((obj).toBase()).uuid((owner).toBase()).uuid((snd).toBase()).toByteArray(), true))
             eventually { events.takeIf { it.size >= 4 } }
             val t = events.filterIsInstance<SoundEvent.Trigger>().single()
             assertEquals(snd, t.soundId); assertEquals(Vec3(11f, 22f, 33f), t.position); assertEquals("gain is clamped to 1", 1f, t.gain, 0f)
@@ -208,7 +208,7 @@ class SoundProtocolTest {
             s.connect(login(sim, "http://caps.test/seed"))
             caps.queue += parcelEvent(mapOf("MediaURL" to "http://example.test/s.mp3", "MediaID" to UUID(0, 0)), mapOf("MediaType" to "none/none", "MediaDesc" to "", "MediaWidth" to 0, "MediaHeight" to 0, "MediaLoop" to false))
             assertEquals("", eventually { s.parcelMedia.value }.type)
-            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/t.mp3").uuid(UUID(0, 0)).u8(0).str1("none/none").str1("").s32(0).s32(0).u8(0).toByteArray(), true))
+            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/t.mp3").uuid((UUID(0, 0)).toBase()).u8(0).str1("none/none").str1("").s32(0).s32(0).u8(0).toByteArray(), true))
             assertEquals("http://example.test/t.mp3", eventually { s.parcelMedia.value?.takeIf { it.url.endsWith("t.mp3") } }.url)
             assertEquals("", s.parcelMedia.value!!.type)
             assertTrue("with no type the address decides: .mp3 is audio", s.parcelMedia.value!!.isAudioOnly)
@@ -230,10 +230,10 @@ class SoundProtocolTest {
         FakeSim().use { sim ->
             val sc = scope(); val s = ViewerSession(noHttp, sc)
             s.connect(login(sim))
-            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/live.mp3").uuid(UUID(0, 0)).u8(0).str1("audio/mpeg").str1("Radio").s32(0).s32(0).u8(0).toByteArray(), true))
+            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/live.mp3").uuid((UUID(0, 0)).toBase()).u8(0).str1("audio/mpeg").str1("Radio").s32(0).s32(0).u8(0).toByteArray(), true))
             val m = eventually { s.parcelMedia.value }
             assertEquals("http://example.test/live.mp3", m.url); assertTrue(m.isAudioOnly)
-            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("").uuid(UUID(0, 0)).u8(0).toByteArray(), true))
+            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("").uuid((UUID(0, 0)).toBase()).u8(0).toByteArray(), true))
             until { s.parcelMedia.value == null }
             s.logout(); sc.cancel()
         }
@@ -263,7 +263,7 @@ class SoundProtocolTest {
         FakeSim().use { sim ->
             val sc = scope(); val s = ViewerSession(noHttp, sc)
             s.connect(login(sim))
-            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/x.mp4").uuid(UUID(0, 0)).u8(0).toByteArray(), true))
+            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/x.mp4").uuid((UUID(0, 0)).toBase()).u8(0).toByteArray(), true))
             eventually { s.parcelMedia.value }; command(sim, 2)
             eventually { s.mediaPlayback.value.takeIf { it.state == MediaState.PLAYING } }
             command(sim, 8)

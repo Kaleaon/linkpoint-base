@@ -2,6 +2,7 @@ package app.linkpoint.core
 
 import app.linkpoint.core.image.*
 import app.linkpoint.core.net.HttpResponse
+import app.linkpoint.core.net.toBase
 import app.linkpoint.core.scene.*
 import java.io.File
 import java.util.UUID
@@ -126,7 +127,7 @@ class TextureTest {
 
     @Test fun textureEntryCarriesOffsetRotationAndFullbright() {
         val w = app.linkpoint.core.net.WireWriter()
-        w.uuid(UUID(5, 6)).u8(0)
+        w.uuid((UUID(5, 6)).toBase()).u8(0)
         w.bytes(byteArrayOf(0, 0, 0, 0)).u8(0)                 // colour: opaque white (inverted zeros)... alpha stored inverted too
         w.f32(2f).u8(0).f32(3f).u8(0)                           // repeat u, v
         w.u16(16384).u8(0)                                      // offset u = ~0.5

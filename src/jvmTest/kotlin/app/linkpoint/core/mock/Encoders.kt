@@ -1,6 +1,7 @@
 package app.linkpoint.core.mock
 
 import app.linkpoint.core.net.WireWriter
+import app.linkpoint.core.net.toBase
 import app.linkpoint.core.scene.*
 import app.linkpoint.core.terrain.BitWriter
 import app.linkpoint.core.terrain.TerrainDecoder
@@ -106,7 +107,7 @@ object Wire {
         return out.toByteArray()
     }
 
-    private fun uuidBytes(u: UUID) = WireWriter().uuid(u).toByteArray()
+    private fun uuidBytes(u: UUID) = WireWriter().uuid((u).toBase()).toByteArray()
     private fun colorBytes(c: FloatArray) = ByteArray(4) { (255 - (c[it].coerceIn(0f, 1f) * 255f).roundToInt()).toByte() }
 
     /** A TextureEntry block. [faces] are the per-face exceptions; every other face uses [default]. */
@@ -142,7 +143,7 @@ object Wire {
         w.u8(burstPartCount)
         repeat(3) { w.u16(256 * 128) }
         w.u16(256 * 128).u16(256 * 128).u16(((accelZ + 256f) * 128f).roundToInt())
-        w.uuid(textureId).uuid(UUID(0, 0))
+        w.uuid((textureId).toBase()).uuid((UUID(0, 0)).toBase())
         w.u32(0x3L or (if (emissive) 0x100L else 0L))
         w.u16((partMaxAge * 256).roundToInt())
         for (c in startColor) w.u8((c * 255).roundToInt())
@@ -294,7 +295,7 @@ object ObjectPackets {
 
     private fun extra(o: ObjectSpec): ByteArray {
         val s = o.sculpt ?: return byteArrayOf(0)
-        return WireWriter().u8(1).u16(0x30).u32(17).uuid(s.first).u8(s.second).toByteArray()
+        return WireWriter().u8(1).u16(0x30).u32(17).uuid((s.first).toBase()).u8(s.second).toByteArray()
     }
 
     private fun quant(p: PrimParams) = intArrayOf(
@@ -318,7 +319,7 @@ object ObjectPackets {
         }
         val q = quant(o.params)
         val w = WireWriter().u64(0).u16(0).u8(1)
-        w.u32(o.localId).u8(0).uuid(o.fullId).u32(0).u8(o.pcode).u8(0).u8(0).vec3(o.scale.x, o.scale.y, o.scale.z).bin1(motion)
+        w.u32(o.localId).u8(0).uuid((o.fullId).toBase()).u32(0).u8(o.pcode).u8(0).u8(0).vec3(o.scale.x, o.scale.y, o.scale.z).bin1(motion)
         w.u32(o.parent).u32(0)
         w.u8(o.params.pathCurve).u8(o.params.profileCurve).u16(q[0]).u16(q[1]).u8(q[2]).u8(q[3])
         for (i in 4..12) w.u8(q[i] and 0xFF) // shear x/y, twist, twist begin, radius offset, taper x/y, revolutions, skew
@@ -326,7 +327,7 @@ object ObjectPackets {
         w.bin2(o.textureEntry ?: ByteArray(0)).bin1(ByteArray(0)).bin2(ByteArray(0)).bin2(ByteArray(0))
         w.str1(o.text).bytes(ByteArray(4)).str1("").bin1(o.particles ?: ByteArray(0)).bin1(extra(o))
         val snd = o.sound
-        w.uuid(snd?.soundId ?: UUID(0, 0)).uuid(snd?.ownerId ?: UUID(0, 0)).f32(snd?.gain ?: 0f).u8(snd?.flags ?: 0).f32(snd?.radius ?: 0f).u8(0).vec3(0f, 0f, 0f).vec3(0f, 0f, 0f)
+        w.uuid((snd?.soundId ?: UUID(0, 0)).toBase()).uuid((snd?.ownerId ?: UUID(0, 0)).toBase()).f32(snd?.gain ?: 0f).u8(snd?.flags ?: 0).f32(snd?.radius ?: 0f).u8(0).vec3(0f, 0f, 0f).vec3(0f, 0f, 0f)
         return w.toByteArray()
     }
 
@@ -339,15 +340,15 @@ object ObjectPackets {
         if (o.sound != null) flags = flags or 0x10
         val q = quant(o.params)
         val d = WireWriter()
-        d.uuid(o.fullId).u32(o.localId).u8(o.pcode).u8(0).u32(0).u8(0).u8(0)
+        d.uuid((o.fullId).toBase()).u32(o.localId).u8(o.pcode).u8(0).u32(0).u8(0).u8(0)
         d.vec3(o.scale.x, o.scale.y, o.scale.z).vec3(o.position.x, o.position.y, o.position.z)
         val r = packRot(o.rotation); d.vec3(r.first, r.second, r.third)
-        d.u32(flags).uuid(UUID(0, 0))
+        d.u32(flags).uuid((UUID(0, 0)).toBase())
         if (o.parent != 0L) d.u32(o.parent)
         if (o.text.isNotEmpty()) d.bytes(o.text.toByteArray() + 0).bytes(ByteArray(4))
         if (o.particles != null) d.bytes(o.particles)
         d.bytes(extra(o))
-        o.sound?.let { d.uuid(it.soundId).f32(it.gain).u8(it.flags).f32(it.radius) }
+        o.sound?.let { d.uuid((it.soundId).toBase()).f32(it.gain).u8(it.flags).f32(it.radius) }
         d.u8(o.params.pathCurve).u16(q[0]).u16(q[1]).u8(q[2]).u8(q[3])
         for (i in 4..10) d.u8(q[i] and 0xFF)
         d.u8(q[11] and 0xFF).u8(q[12] and 0xFF)

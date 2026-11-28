@@ -1,5 +1,6 @@
 package app.linkpoint.core
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.*
 import java.util.UUID
 import org.junit.Assert.*
@@ -40,7 +41,7 @@ class WireTest {
     }
 
     @Test fun uuidAndStringFields() {
-        val id = UUID.randomUUID()
+        val id = Uuid.random()
         val w = WireWriter().uuid(id).str1("Hello").str2("wörld").u32(0xFFFFFFFFL).f32(1.5f).u64(-2L)
         val r = WireReader(w.toByteArray())
         assertEquals(id, r.uuid()); assertEquals("Hello", r.str1()); assertEquals("wörld", r.str2())
@@ -49,7 +50,7 @@ class WireTest {
 
     @Test fun chatFromSimulatorParses() {
         val src = UUID.randomUUID()
-        val body = WireWriter().str1("Bob Resident").uuid(src).uuid(src).u8(1).u8(1).u8(1).vec3(1f, 2f, 3f).str2("hi there").toByteArray()
+        val body = WireWriter().str1("Bob Resident").uuid(src.toBase()).uuid(src.toBase()).u8(1).u8(1).u8(1).vec3(1f, 2f, 3f).str2("hi there").toByteArray()
         val m = Messages.parse(Msg.ChatFromSimulator, body) as Incoming.ChatFromSimulator
         assertEquals("Bob Resident", m.fromName); assertEquals("hi there", m.message); assertEquals(src, m.sourceId)
     }

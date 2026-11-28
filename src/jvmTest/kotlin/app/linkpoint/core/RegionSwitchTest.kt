@@ -131,8 +131,8 @@ class RegionSwitchTest {
         } }
     }
 
-    private fun lureIm(sim: FakeSim, lureId: UUID) = sim.inject(Outgoing(Msg.ImprovedInstantMessage, WireWriter().uuid(UUID(7, 7)).uuid(UUID(0, 0))
-        .bool(false).uuid(sim.agent).u32(0).uuid(UUID(0, 0)).vec3(0f, 0f, 0f).u8(0).u8(22).uuid(lureId).u32(0).str1("Visiting Avatar").str2("Join me at the beach").bin2(ByteArray(0)).u32(0).toByteArray(), true))
+    private fun lureIm(sim: FakeSim, lureId: UUID) = sim.inject(Outgoing(Msg.ImprovedInstantMessage, WireWriter().uuid((UUID(7, 7)).toBase()).uuid((UUID(0, 0)).toBase())
+        .bool(false).uuid((sim.agent).toBase()).u32(0).uuid((UUID(0, 0)).toBase()).vec3(0f, 0f, 0f).u8(0).u8(22).uuid((lureId).toBase()).u32(0).str1("Visiting Avatar").str2("Join me at the beach").bin2(ByteArray(0)).u32(0).toByteArray(), true))
 
     @Test fun acceptingALureSendsTheLureIdAndFollowsTheTeleport() = runBlocking {
         FakeSim("Origin", 1000, 1001).use { origin -> FakeSim("Beach", 3000, 3001).use { beach ->
@@ -204,7 +204,7 @@ class RegionSwitchTest {
             val notices = java.util.concurrent.CopyOnWriteArrayList<ViewerNotice>()
             scope.launch(start = CoroutineStart.UNDISPATCHED) { s.notices.collect { notices += it } }
             s.connect(login(origin, caps.seed("origin")))
-            origin.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid(origin.agent).str1("Region is full").u8(0).toByteArray(), true))
+            origin.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid((origin.agent).toBase()).str1("Region is full").u8(0).toByteArray(), true))
             val err = eventually { notices.filterIsInstance<ViewerNotice.Error>().firstOrNull() }
             assertTrue(err.toString(), err.toString().contains("Region is full"))
             assertEquals(ConnectionState.CONNECTED, s.state.value)
@@ -344,12 +344,12 @@ class RegionSwitchTest {
             assertTrue(notices.filterIsInstance<ViewerNotice.Teleport>().any { it.text.contains("trying again") })
             assertTrue("a retried teleport is not an error yet", notices.none { it is ViewerNotice.Error })
             // OpenSim reports the abandoned first attempt as failed right after the re-request: that is not the new teleport failing.
-            away.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid(away.agent).str1("Problems connecting to destination").u8(0).toByteArray(), true))
+            away.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid((away.agent).toBase()).str1("Problems connecting to destination").u8(0).toByteArray(), true))
             delay(400)
             assertTrue("a stale failure must not be shown as an error: $notices", notices.none { it is ViewerNotice.Error })
             // Once the new attempt has started, a failure IS the retry failing and must be reported.
             away.inject(Outgoing(Msg.TeleportStart, WireWriter().u32(0).toByteArray(), true))
-            away.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid(away.agent).str1("Region is full").u8(0).toByteArray(), true))
+            away.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid((away.agent).toBase()).str1("Region is full").u8(0).toByteArray(), true))
             val genuine = eventually { notices.filterIsInstance<ViewerNotice.Error>().firstOrNull() }
             assertTrue(genuine.text, genuine.text.contains("Region is full"))
             notices.clear()

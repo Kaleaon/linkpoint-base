@@ -245,11 +245,11 @@ class MockGrid(
                     Msg.ChatFromViewer -> {
                         val r = WireReader(p.body); r.uuid(); r.uuid(); val text = r.str2(); chatReceived += text
                         if (text == "give offers") {
-                            fun im(dialog: Int, id: UUID, text: String) = send(Msg.ImprovedInstantMessage, WireWriter().uuid(OTHER_AVATAR).uuid(UUID(0, 0))
-                                .bool(false).uuid(agent).u32(0).uuid(UUID(0, 0)).vec3(0f, 0f, 0f).u8(0).u8(dialog).uuid(id).u32(0).str1("Visiting Avatar").str2(text).bin2(ByteArray(0)).u32(0).toByteArray())
+                            fun im(dialog: Int, id: UUID, text: String) = send(Msg.ImprovedInstantMessage, WireWriter().uuid((OTHER_AVATAR).toBase()).uuid((UUID(0, 0)).toBase())
+                                .bool(false).uuid((agent).toBase()).u32(0).uuid((UUID(0, 0)).toBase()).vec3(0f, 0f, 0f).u8(0).u8(dialog).uuid((id).toBase()).u32(0).str1("Visiting Avatar").str2(text).bin2(ByteArray(0)).u32(0).toByteArray())
                             im(22, LURE_ID, "Join me at the beach"); im(38, FRIEND_OFFER_ID, "Be my friend?")
                         }
-                        send(Msg.ChatFromSimulator, WireWriter().str1("Mock Bot").uuid(UUID(1, 1)).uuid(UUID(1, 1)).u8(1).u8(1).u8(1).vec3(0f, 0f, 0f).str2("you said: $text").toByteArray())
+                        send(Msg.ChatFromSimulator, WireWriter().str1("Mock Bot").uuid((UUID(1, 1)).toBase()).uuid((UUID(1, 1)).toBase()).u8(1).u8(1).u8(1).vec3(0f, 0f, 0f).str2("you said: $text").toByteArray())
                     }
                     Msg.UUIDNameRequest -> {
                         val r = WireReader(p.body); val n = r.u8(); val ids = List(n) { r.uuid() }
@@ -263,14 +263,14 @@ class MockGrid(
                     }
                     Msg.AvatarPropertiesRequest -> {
                         val r = WireReader(p.body); r.uuid(); r.uuid(); val who = r.uuid()
-                        send(Msg.AvatarPropertiesReply, WireWriter().uuid(agent).uuid(who).uuid(UUID(9, 9)).uuid(UUID(0, 0)).uuid(UUID(0, 0))
+                        send(Msg.AvatarPropertiesReply, WireWriter().uuid((agent).toBase()).uuid(who).uuid((UUID(9, 9)).toBase()).uuid((UUID(0, 0)).toBase()).uuid((UUID(0, 0)).toBase())
                             .str2("About ${if (who == FRIEND) "Friendly Pal" else "this resident"}: I build mock regions.").str1("").str1("2009-03-04").str1("https://profiles.example/$who").bin1(byteArrayOf(0)).u32(0).toByteArray())
                     }
-                    Msg.TeleportLureRequest -> { val r = WireReader(p.body); r.uuid(); r.uuid(); lureAccepted += r.uuid() }
-                    Msg.AcceptFriendship -> { val r = WireReader(p.body); r.uuid(); r.uuid(); friendshipAccepted += r.uuid() }
-                    Msg.DeclineFriendship -> { val r = WireReader(p.body); r.uuid(); r.uuid(); friendshipDeclined += r.uuid() }
-                    Msg.MoneyBalanceRequest -> send(Msg.MoneyBalanceReply, WireWriter().uuid(agent).uuid(UUID(0, 0)).bool(true).s32(1234).s32(0).s32(0).str1("").s32(0).uuid(UUID(0, 0)).bool(false).uuid(UUID(0, 0)).bool(false).s32(0).str1("").toByteArray())
-                    Msg.LogoutRequest -> send(Msg.LogoutReply, WireWriter().uuid(agent).uuid(session).u8(1).uuid(UUID(0, 0)).toByteArray())
+                    Msg.TeleportLureRequest -> { val r = WireReader(p.body); r.uuid(); r.uuid(); lureAccepted += r.uuid().toJava() }
+                    Msg.AcceptFriendship -> { val r = WireReader(p.body); r.uuid(); r.uuid(); friendshipAccepted += r.uuid().toJava() }
+                    Msg.DeclineFriendship -> { val r = WireReader(p.body); r.uuid(); r.uuid(); friendshipDeclined += r.uuid().toJava() }
+                    Msg.MoneyBalanceRequest -> send(Msg.MoneyBalanceReply, WireWriter().uuid((agent).toBase()).uuid((UUID(0, 0)).toBase()).bool(true).s32(1234).s32(0).s32(0).str1("").s32(0).uuid((UUID(0, 0)).toBase()).bool(false).uuid((UUID(0, 0)).toBase()).bool(false).s32(0).str1("").toByteArray())
+                    Msg.LogoutRequest -> send(Msg.LogoutReply, WireWriter().uuid((agent).toBase()).uuid((session).toBase()).u8(1).uuid((UUID(0, 0)).toBase()).toByteArray())
                 }
             } catch (_: java.net.SocketTimeoutException) {
             } catch (_: java.io.IOException) { if (!running) return }
@@ -289,14 +289,14 @@ class MockGrid(
 
     private fun runScenario() {
         val gz = height(128f, 128f)
-        send(Msg.AgentMovementComplete, WireWriter().uuid(agent).uuid(session).vec3(122f, 122f, height(122f, 122f) + 1f).vec3(1f, 0f, 0f).u64((1000L * 256 shl 32) or (1001L * 256)).u32(0).u16(0).toByteArray())
-        val w = WireWriter().u32(0).u8(13).str1(regionName).uuid(UUID(2, 2)).bool(false).f32(WATER).f32(1f).uuid(UUID(3, 3))
-        repeat(4) { w.uuid(UUID(0, 0)) }
-        TERRAIN_DETAIL.forEach { w.uuid(it) }
+        send(Msg.AgentMovementComplete, WireWriter().uuid((agent).toBase()).uuid((session).toBase()).vec3(122f, 122f, height(122f, 122f) + 1f).vec3(1f, 0f, 0f).u64((1000L * 256 shl 32) or (1001L * 256)).u32(0).u16(0).toByteArray())
+        val w = WireWriter().u32(0).u8(13).str1(regionName).uuid((UUID(2, 2)).toBase()).bool(false).f32(WATER).f32(1f).uuid((UUID(3, 3)).toBase())
+        repeat(4) { w.uuid((UUID(0, 0)).toBase()) }
+        TERRAIN_DETAIL.forEach { w.uuid((it).toBase()) }
         listOf(16f, 16f, 18f, 18f).forEach { w.f32(it) }
         listOf(24f, 24f, 24f, 24f).forEach { w.f32(it) }
         send(Msg.RegionHandshake, w.toByteArray())
-        send(Msg.OnlineNotification, WireWriter().u8(1).uuid(FRIEND).toByteArray())
+        send(Msg.OnlineNotification, WireWriter().u8(1).uuid((FRIEND).toBase()).toByteArray())
         sleep(30)
 
         // Terrain: every patch, three to a packet.
@@ -339,10 +339,10 @@ class MockGrid(
         }
         // Nearby avatars as the simulator's coarse locations. As in real OpenSim, AgentData is parallel to Location and
         // includes "you" (our own slot is index 0); captured from a live OpenSim 0.9.3 packet.
-        send(Msg.CoarseLocationUpdate, WireWriter().u8(2).u8(122).u8(122).u8(7).u8(130).u8(118).u8(7).u16(0).u16(-1 and 0xFFFF).u8(2).uuid(agent).uuid(OTHER_AVATAR).toByteArray())
+        send(Msg.CoarseLocationUpdate, WireWriter().u8(2).u8(122).u8(122).u8(7).u8(130).u8(118).u8(7).u16(0).u16(-1 and 0xFFFF).u8(2).uuid((agent).toBase()).uuid((OTHER_AVATAR).toBase()).toByteArray())
         // A one-shot at the region centre: a chime from the speaker.
-        send(Msg.SoundTrigger, WireWriter().uuid(SOUND_TONE).uuid(agent).uuid(UUID(9, 9)).uuid(UUID(0, 0)).u64(0).vec3(128f, 128f, gz + 1f).f32(1f).toByteArray())
-        send(Msg.ChatFromSimulator, WireWriter().str1("Mock Bot").uuid(UUID(1, 1)).uuid(UUID(1, 1)).u8(1).u8(1).u8(1).vec3(0f, 0f, 0f).str2("Welcome to $regionName (ground $gz m)").toByteArray())
+        send(Msg.SoundTrigger, WireWriter().uuid((SOUND_TONE).toBase()).uuid((agent).toBase()).uuid((UUID(9, 9)).toBase()).uuid((UUID(0, 0)).toBase()).u64(0).vec3(128f, 128f, gz + 1f).f32(1f).toByteArray())
+        send(Msg.ChatFromSimulator, WireWriter().str1("Mock Bot").uuid((UUID(1, 1)).toBase()).uuid((UUID(1, 1)).toBase()).u8(1).u8(1).u8(1).vec3(0f, 0f, 0f).str2("Welcome to $regionName (ground $gz m)").toByteArray())
         scenarioDone = true
     }
 

@@ -26,8 +26,8 @@ class SocialTest {
     }
 
     private fun im(sim: FakeSim, from: UUID, name: String, dialog: Int, text: String) = sim.inject(Outgoing(Msg.ImprovedInstantMessage,
-        WireWriter().uuid(from).uuid(UUID(0, 0)).bool(false).uuid(sim.agent).u32(0).uuid(UUID(0, 0)).vec3(0f, 0f, 0f).u8(0).u8(dialog)
-            .uuid(UUID(5, 5)).u32(0).str1(name).str2(text).bin2(ByteArray(0)).u32(0).toByteArray(), true))
+        WireWriter().uuid((from).toBase()).uuid((UUID(0, 0)).toBase()).bool(false).uuid((sim.agent).toBase()).u32(0).uuid((UUID(0, 0)).toBase()).vec3(0f, 0f, 0f).u8(0).u8(dialog)
+            .uuid((UUID(5, 5)).toBase()).u32(0).str1(name).str2(text).bin2(ByteArray(0)).u32(0).toByteArray(), true))
 
     @Test fun aFriendRequestIsSentAsDialog38ToTheRightPerson() = runBlocking {
         FakeSim().use { sim ->
@@ -121,12 +121,12 @@ class RadarTest {
                 regionX = 256000, regionY = 256256, message = "", buddies = emptyList(), inventoryRootId = null, mfaHash = null, raw = emptyMap()))
             val other = UUID.randomUUID()
             sim.inject(Outgoing(Msg.CoarseLocationUpdate, WireWriter().u8(2).u8(0x7f).u8(0x7f).u8(6).u8(0x80).u8(0x7f).u8(7)
-                .u16(0).u16(0xFFFF).u8(2).uuid(sim.agent).uuid(other).toByteArray(), false))
+                .u16(0).u16(0xFFFF).u8(2).uuid((sim.agent).toBase()).uuid((other).toBase()).toByteArray(), false))
             val near = eventually { s.nearby.value.takeIf { it.isNotEmpty() } }
             assertEquals("only the other avatar is listed, never ourselves", listOf(other), near.map { it.id })
             assertEquals(128, near[0].x); assertEquals(28, near[0].z)
             // A later update where the neighbour left leaves an empty radar rather than a stale entry.
-            sim.inject(Outgoing(Msg.CoarseLocationUpdate, WireWriter().u8(1).u8(0x7f).u8(0x7f).u8(6).u16(0).u16(0xFFFF).u8(1).uuid(sim.agent).toByteArray(), false))
+            sim.inject(Outgoing(Msg.CoarseLocationUpdate, WireWriter().u8(1).u8(0x7f).u8(0x7f).u8(6).u16(0).u16(0xFFFF).u8(1).uuid((sim.agent).toBase()).toByteArray(), false))
             eventually { s.nearby.value.takeIf { it.isEmpty() } }
             s.logout(); sc.cancel()
         }

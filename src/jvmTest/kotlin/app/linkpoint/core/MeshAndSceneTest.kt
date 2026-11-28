@@ -106,7 +106,7 @@ class MeshAndSceneTest {
 
     private fun te(color: Int): ByteArray {
         val w = WireWriter()
-        w.uuid(UUID(1, 2))            // default texture
+        w.uuid((UUID(1, 2)).toBase())            // default texture
         w.u8(0)                       // end of texture exceptions
         // default colour (stored inverted), then an exception for face 1 only
         w.bytes(byteArrayOf((255 - 255).toByte(), (255 - 0).toByte(), (255 - 0).toByte(), (255 - 255).toByte()))
@@ -131,12 +131,12 @@ class MeshAndSceneTest {
     private fun fullUpdate(localId: Long, x: Float, y: Float, z: Float, parent: Long = 0): ByteArray {
         val motion = WireWriter().vec3(x, y, z).vec3(0f, 0f, 0f).vec3(0f, 0f, 0f).vec3(0f, 0f, 0f).vec3(0f, 0f, 0f).toByteArray()
         val w = WireWriter().u64(0).u16(0).u8(1)
-        w.u32(localId).u8(0).uuid(UUID(7, localId)).u32(0).u8(PCode.PRIM).u8(0).u8(0).vec3(2f, 3f, 4f).bin1(motion)
+        w.u32(localId).u8(0).uuid((UUID(7, localId)).toBase()).u32(0).u8(PCode.PRIM).u8(0).u8(0).vec3(2f, 3f, 4f).bin1(motion)
         w.u32(parent).u32(0)
         w.u8(0x10).u8(1).u16(0).u16(0).u8(100).u8(100).u8(0).u8(0).u8(0).u8(0).u8(0).u8(0).u8(0).u8(0).u8(0).u16(0).u16(0).u16(0)
         w.bin2(te(255)).bin1(ByteArray(0)).bin2(ByteArray(0)).bin2(ByteArray(0))
         w.str1("hello").bytes(ByteArray(4)).str1("").bin1(ByteArray(0)).bin1(ByteArray(0))
-        w.uuid(UUID(0, 0)).uuid(UUID(0, 0)).f32(0f).u8(0).f32(0f).u8(0).vec3(0f, 0f, 0f).vec3(0f, 0f, 0f)
+        w.uuid((UUID(0, 0)).toBase()).uuid((UUID(0, 0)).toBase()).f32(0f).u8(0).f32(0f).u8(0).vec3(0f, 0f, 0f).vec3(0f, 0f, 0f)
         return w.toByteArray()
     }
 
@@ -201,7 +201,7 @@ class MeshAndSceneTest {
         w.u8(3)
         repeat(3) { w.u16(256 * 128) } // angular velocity 0
         w.u16(256 * 128).u16(256 * 128).u16(256 * 128 - 128) // acceleration (0, 0, -1)
-        w.uuid(UUID(3, 4)).uuid(UUID(0, 0))
+        w.uuid((UUID(3, 4)).toBase()).uuid((UUID(0, 0)).toBase())
         w.u32(0x103)         // data flags: interp colour + scale + emissive
         w.u16(256 * 2)       // part max age 2 s
         w.bytes(byteArrayOf(-1, 0, 0, -1)).bytes(byteArrayOf(0, 0, -1, 0))
@@ -219,7 +219,7 @@ class MeshAndSceneTest {
         val w = WireWriter()
         w.u32(0).u32(0).u8(ParticleParams.PATTERN_EXPLODE).u16(0).u16(0).u8(0).u8(0).u16(128).u16(0).u16(256).u16(512).u8(3)
         repeat(3) { w.u16(256 * 128) }; repeat(3) { w.u16(256 * 128) }
-        w.uuid(UUID(0, 0)).uuid(UUID(0, 0)).u32(0x3).u16(256).bytes(byteArrayOf(-1, -1, -1, -1)).bytes(byteArrayOf(-1, -1, -1, 0)).u8(32).u8(32).u8(32).u8(32)
+        w.uuid((UUID(0, 0)).toBase()).uuid((UUID(0, 0)).toBase()).u32(0x3).u16(256).bytes(byteArrayOf(-1, -1, -1, -1)).bytes(byteArrayOf(-1, -1, -1, 0)).u8(32).u8(32).u8(32).u8(32)
         val e = ParticleEmitter(ParticleParams.parse(w.toByteArray())!!, seed = 1)
         e.step(0.5f, Vec3(10f, 10f, 10f), Quat.IDENTITY)
         assertEquals(3, e.count)

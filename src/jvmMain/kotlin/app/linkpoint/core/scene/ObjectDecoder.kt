@@ -2,6 +2,7 @@ package app.linkpoint.core.scene
 
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.net.WireReader
+import app.linkpoint.core.net.toJava
 import java.util.UUID
 
 /**
@@ -48,7 +49,7 @@ object ObjectDecoder {
         val out = ArrayList<ObjectChange>(n)
         repeat(n) {
             val localId = r.u32(); r.u8()
-            val fullId = r.uuid(); r.u32()
+            val fullId = r.uuid().toJava(); r.u32()
             val pcode = r.u8(); r.u8(); r.u8()
             val scale = vec(r.vec3())
             val motion = r.bin1()
@@ -67,7 +68,7 @@ object ObjectDecoder {
             val text = r.str1(); r.bytes(4); r.str1() // text, text colour, media url
             val ps = r.bin1()
             val extra = r.bin1()
-            val soundId = r.uuid(); val soundOwner = r.uuid(); val soundGain = r.f32(); val soundFlags = r.u8(); val soundRadius = r.f32()
+            val soundId = r.uuid().toJava(); val soundOwner = r.uuid().toJava(); val soundGain = r.f32(); val soundFlags = r.u8(); val soundRadius = r.f32()
             r.u8(); r.vec3(); r.vec3()                    // joint
 
             val (pos, rot) = motionBlock(motion)

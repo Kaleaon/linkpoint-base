@@ -1,9 +1,9 @@
 package app.linkpoint.core.net
 
+import app.linkpoint.base.Uuid
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.UUID
 
 /** Packet header flag bits of the Second Life UDP protocol. */
 object PacketFlags {
@@ -232,7 +232,7 @@ class WireWriter {
     fun s32(v: Int) = u32(v.toLong() and 0xFFFFFFFFL)
     fun u64(v: Long) = apply { for (s in 0..56 step 8) out.write(((v ushr s) and 0xFF).toInt()) }
     fun f32(v: Float) = s32(java.lang.Float.floatToIntBits(v))
-    fun uuid(v: UUID) = apply {
+    fun uuid(v: Uuid) = apply {
         // UUIDs travel as 16 raw bytes, most significant first.
         for (s in 56 downTo 0 step 8) out.write(((v.mostSignificantBits ushr s) and 0xFF).toInt())
         for (s in 56 downTo 0 step 8) out.write(((v.leastSignificantBits ushr s) and 0xFF).toInt())
@@ -266,11 +266,11 @@ class WireReader(bytes: ByteArray) {
     fun s32() = guard(4) { buf.int }
     fun u64() = guard(8) { buf.long }
     fun f32() = guard(4) { buf.float }
-    fun uuid(): UUID = guard(16) {
+    fun uuid(): Uuid = guard(16) {
         var msb = 0L; var lsb = 0L
         repeat(8) { msb = (msb shl 8) or (buf.get().toLong() and 0xFF) }
         repeat(8) { lsb = (lsb shl 8) or (buf.get().toLong() and 0xFF) }
-        UUID(msb, lsb)
+        Uuid(msb, lsb)
     }
     fun vec3(): FloatArray = floatArrayOf(f32(), f32(), f32())
     fun bytes(n: Int): ByteArray = guard(n) { ByteArray(n).also { buf.get(it) } }

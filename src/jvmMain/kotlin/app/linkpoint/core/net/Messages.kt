@@ -63,10 +63,10 @@ data class MapBlockInfo(val x: Int, val y: Int, val name: String, val access: In
 object Messages {
     private val NULL_UUID = UUID(0, 0)
 
-    private fun agentData(agentId: UUID, sessionId: UUID) = WireWriter().uuid(agentId).uuid(sessionId)
+    private fun agentData(agentId: UUID, sessionId: UUID) = WireWriter().uuid(agentId.toBase()).uuid(sessionId.toBase())
 
     fun useCircuitCode(code: Int, sessionId: UUID, agentId: UUID) =
-        Outgoing(Msg.UseCircuitCode, WireWriter().u32(code.toLong() and 0xFFFFFFFFL).uuid(sessionId).uuid(agentId).toByteArray(), true)
+        Outgoing(Msg.UseCircuitCode, WireWriter().u32(code.toLong() and 0xFFFFFFFFL).uuid(sessionId.toBase()).uuid(agentId.toBase()).toByteArray(), true)
 
     fun completeAgentMovement(agentId: UUID, sessionId: UUID, code: Int) =
         Outgoing(Msg.CompleteAgentMovement, agentData(agentId, sessionId).u32(code.toLong() and 0xFFFFFFFFL).toByteArray(), true)
@@ -110,8 +110,8 @@ object Messages {
         Outgoing(
             Msg.ImprovedInstantMessage,
             agentData(agentId, sessionId)
-                .bool(false).uuid(toId).u32(0).uuid(NULL_UUID).vec3(0f, 0f, 0f)
-                .u8(0).u8(dialog).uuid(sessionIdForIm).u32(0).str1(fromName).str2(text).bin2(ByteArray(0))
+                .bool(false).uuid(toId.toBase()).u32(0).uuid(NULL_UUID.toBase()).vec3(0f, 0f, 0f)
+                .u8(0).u8(dialog).uuid(sessionIdForIm.toBase()).u32(0).str1(fromName).str2(text).bin2(ByteArray(0))
                 .u32(0) // EstateBlock
                 .toByteArray(),
             true,
@@ -129,30 +129,30 @@ object Messages {
     }
 
     fun avatarPropertiesRequest(agentId: UUID, sessionId: UUID, avatarId: UUID) =
-        Outgoing(Msg.AvatarPropertiesRequest, agentData(agentId, sessionId).uuid(avatarId).toByteArray(), true)
+        Outgoing(Msg.AvatarPropertiesRequest, agentData(agentId, sessionId).uuid(avatarId.toBase()).toByteArray(), true)
 
     /** Offer a teleport to [targetId]: the simulator turns it into a lure instant message for them. */
     fun startLure(agentId: UUID, sessionId: UUID, targetId: UUID, message: String) =
-        Outgoing(Msg.StartLure, agentData(agentId, sessionId).u8(0).str1(message.take(254)).u8(1).uuid(targetId).toByteArray(), true)
+        Outgoing(Msg.StartLure, agentData(agentId, sessionId).u8(0).str1(message.take(254)).u8(1).uuid(targetId.toBase()).toByteArray(), true)
 
     fun teleportLureRequest(agentId: UUID, sessionId: UUID, lureId: UUID, flags: Long = 0) =
-        Outgoing(Msg.TeleportLureRequest, agentData(agentId, sessionId).uuid(lureId).u32(flags).toByteArray(), true)
+        Outgoing(Msg.TeleportLureRequest, agentData(agentId, sessionId).uuid(lureId.toBase()).u32(flags).toByteArray(), true)
 
     fun acceptFriendship(agentId: UUID, sessionId: UUID, transactionId: UUID, callingCardFolder: UUID) =
-        Outgoing(Msg.AcceptFriendship, agentData(agentId, sessionId).uuid(transactionId).u8(1).uuid(callingCardFolder).toByteArray(), true)
+        Outgoing(Msg.AcceptFriendship, agentData(agentId, sessionId).uuid(transactionId.toBase()).u8(1).uuid(callingCardFolder.toBase()).toByteArray(), true)
 
     fun declineFriendship(agentId: UUID, sessionId: UUID, transactionId: UUID) =
-        Outgoing(Msg.DeclineFriendship, agentData(agentId, sessionId).uuid(transactionId).toByteArray(), true)
+        Outgoing(Msg.DeclineFriendship, agentData(agentId, sessionId).uuid(transactionId.toBase()).toByteArray(), true)
 
     fun uuidNameRequest(ids: List<UUID>): Outgoing {
         require(ids.size in 1..255) { "1..255 ids per request" }
         val w = WireWriter().u8(ids.size)
-        ids.forEach { w.uuid(it) }
+        ids.forEach { w.uuid(it.toBase()) }
         return Outgoing(Msg.UUIDNameRequest, w.toByteArray(), true)
     }
 
     fun moneyBalanceRequest(agentId: UUID, sessionId: UUID) =
-        Outgoing(Msg.MoneyBalanceRequest, agentData(agentId, sessionId).uuid(NULL_UUID).toByteArray(), true)
+        Outgoing(Msg.MoneyBalanceRequest, agentData(agentId, sessionId).uuid(NULL_UUID.toBase()).toByteArray(), true)
 
     fun mapNameRequest(agentId: UUID, sessionId: UUID, name: String) =
         Outgoing(Msg.MapNameRequest, agentData(agentId, sessionId).u32(0).u32(0).bool(false).str1(name).toByteArray(), true)
@@ -166,7 +166,7 @@ object Messages {
 
     /** Teleport to the home location (a null landmark means "home"). */
     fun teleportHome(agentId: UUID, sessionId: UUID) =
-        Outgoing(Msg.TeleportLandmarkRequest, agentData(agentId, sessionId).uuid(NULL_UUID).toByteArray(), true)
+        Outgoing(Msg.TeleportLandmarkRequest, agentData(agentId, sessionId).uuid(NULL_UUID.toBase()).toByteArray(), true)
 
     fun logoutRequest(agentId: UUID, sessionId: UUID) =
         Outgoing(Msg.LogoutRequest, agentData(agentId, sessionId).toByteArray(), true)
@@ -191,13 +191,13 @@ object Messages {
         val r = WireReader(body)
         return when (id) {
             Msg.ChatFromSimulator -> Incoming.ChatFromSimulator(
-                r.str1(), r.uuid(), r.uuid(), r.u8(), r.u8(), r.u8(), r.vec3(), r.str2(),
+                r.str1(), r.uuid().toJava(), r.uuid().toJava(), r.u8(), r.u8(), r.u8(), r.vec3(), r.str2(),
             )
             Msg.ImprovedInstantMessage -> {
-                val sender = r.uuid(); r.uuid() // AgentData: the sender's agent id, then session id
+                val sender = r.uuid().toJava(); r.uuid() // AgentData: the sender's agent id, then session id
                 Incoming.InstantMessage(
-                    fromGroup = r.bool(), toAgentId = r.uuid(), regionId = r.run { u32(); uuid() },
-                    position = r.vec3(), offline = r.u8(), dialog = r.u8(), sessionId = r.uuid(),
+                    fromGroup = r.bool(), toAgentId = r.uuid().toJava(), regionId = r.run { u32(); uuid().toJava() },
+                    position = r.vec3(), offline = r.u8(), dialog = r.u8(), sessionId = r.uuid().toJava(),
                     timestamp = r.u32(), fromName = r.str1(), message = r.str2(), binaryBucket = r.bin2(),
                     fromAgentId = sender,
                 )
@@ -210,7 +210,7 @@ object Messages {
                 try {
                     r.f32(); r.uuid()                       // billable factor, cache id
                     repeat(4) { r.uuid() }                  // terrain base textures (unused)
-                    val detail = List(4) { r.uuid() }
+                    val detail = List(4) { r.uuid().toJava() }
                     val starts = floatArrayOf(r.f32(), r.f32(), r.f32(), r.f32())
                     val ranges = floatArrayOf(r.f32(), r.f32(), r.f32(), r.f32())
                     Incoming.RegionHandshake(name, access, flags, water, null, detail, starts, ranges)
@@ -224,18 +224,18 @@ object Messages {
             }
             Msg.OnlineNotification, Msg.OfflineNotification -> {
                 val n = r.u8()
-                Incoming.OnlineStatus(List(n) { r.uuid() }, id == Msg.OnlineNotification)
+                Incoming.OnlineStatus(List(n) { r.uuid().toJava() }, id == Msg.OnlineNotification)
             }
             Msg.UUIDNameReply -> {
                 val n = r.u8()
-                Incoming.UuidNames(List(n) { Triple(r.uuid(), r.str1(), r.str1()) })
+                Incoming.UuidNames(List(n) { Triple(r.uuid().toJava(), r.str1(), r.str1()) })
             }
             Msg.CoarseLocationUpdate -> {
                 val n = r.u8()
                 val locs = List(n) { intArrayOf(r.u8(), r.u8(), r.u8()) }
                 val you = r.s16(); r.s16()
                 val count = r.u8()
-                Incoming.CoarseLocations(locs, you, List(count) { r.uuid() })
+                Incoming.CoarseLocations(locs, you, List(count) { r.uuid().toJava() })
             }
             Msg.MoneyBalanceReply -> {
                 r.uuid(); r.uuid()
@@ -252,12 +252,12 @@ object Messages {
                 val pos = r.vec3(); val lookAt = r.vec3()
                 Incoming.CrossedRegion(ip, port, handle, seed, pos, lookAt)
             }
-            Msg.SoundTrigger -> Incoming.SoundTrigger(r.uuid(), r.uuid(), r.uuid(), r.uuid(), r.u64(), r.vec3(), r.f32())
-            Msg.AttachedSound -> Incoming.AttachedSound(r.uuid(), r.uuid(), r.uuid(), r.f32(), r.u8())
-            Msg.AttachedSoundGainChange -> Incoming.AttachedSoundGainChange(r.uuid(), r.f32())
-            Msg.PreloadSound -> Incoming.PreloadSound(List(r.u8()) { Triple(r.uuid(), r.uuid(), r.uuid()) })
+            Msg.SoundTrigger -> Incoming.SoundTrigger(r.uuid().toJava(), r.uuid().toJava(), r.uuid().toJava(), r.uuid().toJava(), r.u64(), r.vec3(), r.f32())
+            Msg.AttachedSound -> Incoming.AttachedSound(r.uuid().toJava(), r.uuid().toJava(), r.uuid().toJava(), r.f32(), r.u8())
+            Msg.AttachedSoundGainChange -> Incoming.AttachedSoundGainChange(r.uuid().toJava(), r.f32())
+            Msg.PreloadSound -> Incoming.PreloadSound(List(r.u8()) { Triple(r.uuid().toJava(), r.uuid().toJava(), r.uuid().toJava()) })
             Msg.ParcelMediaUpdate -> {
-                val url = r.str1(); val id = r.uuid(); val auto = r.u8() != 0
+                val url = r.str1(); val id = r.uuid().toJava(); val auto = r.u8() != 0
                 // The extended block is missing from older simulators.
                 if (r.remaining >= 2) Incoming.ParcelMediaUpdate(url, id, auto, r.str1(), r.str1(), r.s32(), r.s32(), r.u8() != 0)
                 else Incoming.ParcelMediaUpdate(url, id, auto, "", "", 0, 0, false)
@@ -267,13 +267,13 @@ object Messages {
                 r.uuid(); r.u32()
                 val n = r.u8()
                 Incoming.MapBlocks(List(n) {
-                    MapBlockInfo(r.u16(), r.u16(), r.str1(), r.u8(), r.u32(), r.u8(), r.u8(), r.uuid())
+                    MapBlockInfo(r.u16(), r.u16(), r.str1(), r.u8(), r.u32(), r.u8(), r.u8(), r.uuid().toJava())
                 })
             }
             Msg.KickUser -> { r.bytes(6); r.uuid(); r.uuid(); Incoming.KickUser(r.str2()) }
             Msg.AvatarPropertiesReply -> {
-                r.uuid(); val avatar = r.uuid()
-                val image = r.uuid(); r.uuid(); val partner = r.uuid()
+                r.uuid(); val avatar = r.uuid().toJava()
+                val image = r.uuid().toJava(); r.uuid(); val partner = r.uuid().toJava()
                 val about = r.str2(); r.str1(); val born = r.str1(); val url = r.str1(); r.bin1()
                 Incoming.AvatarProperties(avatar, image, partner, about, born, url, r.u32())
             }
