@@ -165,12 +165,47 @@ order.*
   under full-suite load and once in isolation at load average 21 on
   this 1.5-CPU VM, passed on rerun — the AV-5-proven flake, not
   chased).
-  AV-7 IN PROGRESS (main session at Joe's direction, 2026-11-28):
-  morph / visual-param apply path. The `apply()` implementations the
-  kit flagged as listed-but-unread are now read at the kit pin
-  (llpolymorph, lldriverparam, llviewervisualparam, llvisualparam,
-  llpolymesh, llpolyskeletaldistortion — the clone helpers live in
-  the last). Unblocked by Joe's §12.3 option-B pick.
+  AV-7 DONE (2026-11-28): the morph / visual-param apply path, in
+  commonMain `scene` (`MorphData.kt`, `MorphTables.kt`, `LlmMesh.kt`,
+  `MorphEngine.kt`). The `apply()` implementations the kit flagged
+  as listed-but-unread were read at the kit pin first (llpolymorph,
+  lldriverparam, llviewervisualparam, llvisualparam, llpolymesh,
+  llpolyskeletaldistortion — the clone helpers live in the last).
+  Landed: the generated LAD tables (83 skeleton params, 255 morph
+  params over the 8 mesh types, 164 drivers with 359 driven entries;
+  verified — no driven param is itself a driver, and the only range
+  disagreement in the file is 664 Pop_Eye, head-of-chain −1.3..1.3
+  vs the eyelash copy's −2..2); weight resolution (AV-2 wire clamps,
+  then the LLDriverParam trapezoid cascade, single pass in file
+  order); the differential morph apply (LLPolyMorphTarget::apply —
+  delta from last applied weight, sex-mismatch default substitution,
+  NORMAL_SOFTEN_FACTOR 0.65 on the scaled-normal/binormal buffers,
+  clothing-morph accumulation, vertex masks with the viewer's
+  generateMask sampling and applyMask replace dance); skeletal
+  distortion (LLPolySkeletalDistortion::apply, with collision
+  volumes as the only scale-inheriting children, registered at
+  restScale × bone deformation); volume morphs in a param-level
+  pass; and the `.llm` decoder (LLPolyMeshSharedData::loadData +
+  LLPolyMorphData::loadBinary, incl. the loader's synthesised
+  physics clones — cleavage ×0.75 with the y-sign flip, duplicates,
+  and the (0,0,0.05)/(0,0.03,0) direction clones — carrying the
+  source's distortion stats verbatim). Viewer quirks reproduced
+  deliberately: initializeForMorph seeds the working binormals from
+  the base NORMALS (llpolymesh.cpp), and morph lookup falls back to
+  the "_Driven" suffix strip. Not implemented, honestly: weight
+  animation (mIsAnimating extrapolation — the core has no weight
+  animation system; appearance weights arrive final), and the
+  ASCII .llm variant (the binary loader path is the viewer's).
+  Sex is an engine input defaulting to BOTH (the viewer's character
+  default); deriving it from param 80 was not located in the sources
+  read. 19 AV-7 tests (LAD table integrity, trapezoid vectors incl.
+  the real 763 "Hair Volume" entries, differential apply + soften
+  factor + sex fallback + volume/skeleton deltas on synthetic
+  meshes, synthetic-stream .llm parse + clone rules); non-socket
+  suite 331 tests with only the pre-existing
+  TeleportSessionLifecycleTest timing flake (failed in the full
+  run, passed 3/3 in isolation — the AV-5-proven flake, not
+  chased). Unblocked by Joe's §12.3 option-B pick.
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).
