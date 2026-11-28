@@ -165,6 +165,12 @@ order.*
   under full-suite load and once in isolation at load average 21 on
   this 1.5-CPU VM, passed on rerun — the AV-5-proven flake, not
   chased).
+  AV-7 IN PROGRESS (main session at Joe's direction, 2026-11-28):
+  morph / visual-param apply path. The `apply()` implementations the
+  kit flagged as listed-but-unread are now read at the kit pin
+  (llpolymorph, lldriverparam, llviewervisualparam, llvisualparam,
+  llpolymesh, llpolyskeletaldistortion — the clone helpers live in
+  the last). Unblocked by Joe's §12.3 option-B pick.
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).
