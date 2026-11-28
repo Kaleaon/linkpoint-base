@@ -1,5 +1,7 @@
 package app.linkpoint.base
 
+import kotlin.random.Random
+
 /**
  * A 128-bit UUID as used throughout the Second Life / OpenSim protocol
  * (agent IDs, asset IDs, inventory IDs, parcel IDs, ...).
@@ -41,6 +43,38 @@ public class Uuid(
         private const val HEX_DIGITS = "0123456789abcdef"
 
         public val ZERO: Uuid = Uuid(0L, 0L)
+
+        /**
+         * Generates a version-4 (random) UUID: 122 random bits, the
+         * version nibble set to 4 and the variant bits to `10xx`
+         * (RFC 4122). Common code via [kotlin.random.Random], so every
+         * target generates one the same way. Replaces the core's
+         * `java.util.UUID.randomUUID()` call sites (see
+         * docs/UUID-DECISION.md).
+         */
+        public fun random(): Uuid {
+            val bytes = ByteArray(16)
+            Random.nextBytes(bytes)
+            bytes[6] = (bytes[6].toInt() and 0x0F or 0x40).toByte()
+            bytes[8] = (bytes[8].toInt() and 0x3F or 0x80).toByte()
+            var msb = 0L
+            var lsb = 0L
+            for (i in 0 until 8) msb = (msb shl 8) or (bytes[i].toLong() and 0xFF)
+            for (i in 8 until 16) lsb = (lsb shl 8) or (bytes[i].toLong() and 0xFF)
+            return Uuid(msb, lsb)
+        }
+
+        /**
+         * Parses the canonical 36-character form; throws
+         * [IllegalArgumentException] on malformed input. Same throwing
+         * contract as `java.util.UUID.fromString`, but strict-canonical:
+         * the lenient forms java accepts (short fields such as
+         * `1-2-3-4-5`, over-long fields) are rejected — see
+         * docs/UUID-DECISION.md for the audit showing no core call site
+         * depends on them.
+         */
+        public fun fromString(text: String): Uuid =
+            parse(text) ?: throw IllegalArgumentException("Invalid UUID string: $text")
 
         /** Parses the canonical 36-character form; returns null on malformed input. */
         public fun parse(text: String): Uuid? {

@@ -23,10 +23,8 @@ order.*
 
 ## The seam queue (from docs/CORE-MIGRATION.md)
 
-1. **UUID unification** — the core still uses `java.util.UUID` in 14
-   files; the base skeleton has its own `app.linkpoint.base.Uuid`.
-   One deliberate, tested change: pick the common type, migrate the
-   core onto it, keep the wire behaviour identical (watch
+1. **UUID unification** — IN PROGRESS (goal:linkpoint-viewer-new-version-continual-development, 2026-11-28) — the core still uses `java.util.UUID` in 18 files (the "14" in docs/CORE-MIGRATION.md §The UUID question is stale — re-counted 2026-11-28: 18 jvmMain files; see docs/UUID-DECISION.md for the audit); the base skeleton has its own `app.linkpoint.base.Uuid`.
+   One deliberate, tested change: pick the common type, migrate the core onto it, keep the wire behaviour identical (watch
    `java.util.UUID.fromString` leniency differences).
 2. **UDP socket seam** — `Circuit`'s `DatagramSocket` is the hardest
    JVM coupling. Design an expect/actual UDP surface narrow enough for
