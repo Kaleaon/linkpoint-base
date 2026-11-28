@@ -1,0 +1,56 @@
+# Work queue — all Linkpoint development lives here
+
+*Set Nov 28, 2026, at Joe's direction: all Linkpoint work moves to
+linkpoint-base. The platform repos (Linkpoint-Android, Linkpoint-Apple,
+linkpoint-mac, linkpoint-pc, linkpoint-linux) consume this base; their
+shells get built against it, but the shared engineering — the seams
+below, the tests, the protocol behaviour — is worked here, in queue
+order.*
+
+## Rules
+
+- Work the queue top-down; one bounded chunk per session.
+- Claim an item before starting it: mark it `IN PROGRESS (goal, date)`
+  in this file and push, so the Android-side and Apple-side sessions
+  never land on the same item.
+- A chunk is done when its tests pass on the JVM target and the change
+  is pushed. Native-target compilation stays labelled unverified until
+  a real Kotlin/Native toolchain runs it.
+- Protocol behaviour is never invented: the official viewer is the
+  spec, the migrated core is the verified reference.
+- Lumiya stays its own maintained track (it is the legacy Linkpoint
+  carries forward, not part of this repo).
+
+## The seam queue (from docs/CORE-MIGRATION.md)
+
+1. **UUID unification** — the core still uses `java.util.UUID` in 14
+   files; the base skeleton has its own `app.linkpoint.base.Uuid`.
+   One deliberate, tested change: pick the common type, migrate the
+   core onto it, keep the wire behaviour identical (watch
+   `java.util.UUID.fromString` leniency differences).
+2. **UDP socket seam** — `Circuit`'s `DatagramSocket` is the hardest
+   JVM coupling. Design an expect/actual UDP surface narrow enough for
+   Kotlin/Native (POSIX sockets), Win32 and Linux.
+3. **HTTP seam** — `HttpURLConnection` behind an expect/actual client
+   (or Ktor); caps calls are the consumers.
+4. **XML seam** — `org.w3c.dom` parsing (XML-RPC login, LLSD XML) to a
+   common parser or expect/actual.
+5. **MessageDigest seam** — expect/actual digests for login hashing.
+6. **ByteBuffer codec seam** — the message codec's `ByteBuffer` use to
+   a common byte buffer abstraction.
+7. **java.time → kotlinx-datetime.**
+8. **Concurrency primitives** — `ConcurrentHashMap` / atomics to
+   common equivalents.
+9. **Streams / Inflater / Base64** — remaining JVM utilities to common
+   implementations.
+
+## After the seams
+
+- Populate `androidMain` and switch Linkpoint-Android to consume the
+  base (its own `core/` retires only when the base's Android target
+  passes the same test suite).
+- First native builds on a real toolchain machine (macOS for the Apple
+  targets; Windows for mingwX64) — until then every native claim in
+  this repo stays labelled unverified.
+- Platform shells' first screens (login) per the design, in their own
+  repos, against the base.
