@@ -207,6 +207,17 @@ Design points, each traced to an audited behaviour:
 3. POSIX actual (Apple + Linux) in the native set; WinSock actual in
    mingwMain. Compile check on a real Kotlin/Native toolchain; Apple
    targets still labelled unverified until they run.
+   DONE (Apple-side session 207, 2026-11-28): `src/posixMain/.../
+   UdpSocketPosix.kt` + `src/mingwMain/.../UdpSocketWinSock.kt` +
+   `build.gradle.kts` posixMain intermediate set (appleMain/linuxMain
+   depend on it; mingwMain stays on nativeMain). Verified: linuxX64
+   klib + tester program built with kotlinc-native 2.4.21, tester
+   11/11 checks passed on loopback (500 ms timeout measured 509 ms,
+   localhost resolves to ::1); mingwX64 klib built clean (compile-only
+   proof, cannot run on Linux); JVM main compile 0 errors, non-socket
+   JUnit 122/122 OK. Apple targets UNVERIFIED-ON-APPLE. Push deferred
+   to the next session: AV-5 work was uncommitted in the shared tree
+   when this chunk verified (see session note).
 4. Circuit → commonMain once seams 7 (Clock) + 8 (concurrency) land;
    the socket seam is then fully consumed.
 5. First Apple-target compile on a real toolchain machine (macOS) —

@@ -26,6 +26,22 @@ kotlin {
     linuxArm64()
 
     sourceSets {
+        // POSIX socket actual (WORK-QUEUE item 2, step 3): the default
+        // hierarchy has no posixMain intermediate set, so declare one
+        // between nativeMain and the Apple/Linux families. mingwMain
+        // stays on nativeMain directly — it gets the WinSock actual.
+        // Gradle verification of this hierarchy is still owed (the
+        // sandbox cannot run Gradle); the standalone kotlinc-native
+        // compile check covers the actuals themselves.
+        val posixMain by creating {
+            dependsOn(nativeMain)
+        }
+        val appleMain by getting {
+            dependsOn(posixMain)
+        }
+        val linuxMain by getting {
+            dependsOn(posixMain)
+        }
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.8.1")
