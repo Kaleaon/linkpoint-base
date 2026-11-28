@@ -76,3 +76,11 @@ which the founding sandbox cannot do — its Gradle daemon networking is
 blocked and no Kotlin/Native compiler is installed there. That first
 native build is the base's first work item, and until it runs, native
 artifacts are **unverified**, stated plainly.
+
+**Update, Nov 28, 2026:** the first native builds have run.
+Kotlin/Native 2.4.21 (standalone, on a Linux host) compiled the shared
+sources for mingwX64 and linuxX64 into a self-checking tester; the
+Linux build passed in the sandbox and the Windows build passed on
+Joe's PC the same day (ALL CHECKS PASSED, `platform: native
+(windows)`). The founding caveat now covers only the Apple targets
+and the full library-artifact builds of the whole module.

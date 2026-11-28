@@ -36,9 +36,13 @@ test suite: 46 main files split into 12 platform-neutral files in
 in `jvmTest`. Full detail, the seams still owed, and the verification
 record: [docs/CORE-MIGRATION.md](docs/CORE-MIGRATION.md). JVM-target
 compilation and the non-socket tests are verified; the socket tests
-cannot run in the build sandbox (its loopback is restricted), and
-native-target builds are unverified until they run on a machine with a
-full Gradle + Kotlin/Native toolchain.
+cannot run in the build sandbox (its loopback is restricted). Native
+verification has begun: on Nov 28, 2026 the shared code was compiled
+with Kotlin/Native for Windows (mingwX64) and Linux (linuxX64) into a
+standalone self-checking tester — the Linux build ran green in the
+build sandbox, and Joe ran the Windows build on a real PC: ALL CHECKS
+PASSED. The Apple native targets and the full library-artifact builds
+of the whole module remain unverified.
 
 ## Layout
 

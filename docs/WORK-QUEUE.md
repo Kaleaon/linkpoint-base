@@ -15,7 +15,10 @@ order.*
   never land on the same item.
 - A chunk is done when its tests pass on the JVM target and the change
   is pushed. Native-target compilation stays labelled unverified until
-  a real Kotlin/Native toolchain runs it.
+  a real Kotlin/Native toolchain runs it. (First native proof landed
+  Nov 28, 2026: the shared sources compiled for mingwX64 + linuxX64
+  and the tester passed on Linux and on Joe's Windows PC. Apple
+  targets and full library artifacts remain unverified.)
 - Protocol behaviour is never invented: the official viewer is the
   spec, the migrated core is the verified reference.
 - Lumiya stays its own maintained track (it is the legacy Linkpoint
