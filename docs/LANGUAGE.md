@@ -57,6 +57,15 @@ concrete reasons:
 - **The base is versioned independently.** Each platform app pins the
   base version it was built and verified against.
 
+## Performance
+
+The base is not allowed to be the slow part. It compiles ahead-of-time
+to machine code on every target (Kotlin/Native via LLVM on Apple,
+Windows and Linux; ART on Android), and the contract in
+[PERFORMANCE.md](PERFORMANCE.md) keeps it out of the frame loop:
+rendering and UI run in each platform's own fastest native stack, and
+the base works at network rate behind a coarse-grained boundary.
+
 ## Verification status at founding
 
 The founding skeleton's `commonMain` + `jvmMain` sources compile clean

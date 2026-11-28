@@ -43,6 +43,9 @@ they run on a machine with a full Gradle + Kotlin/Native toolchain.
 - `src/jvmMain`, `src/nativeMain`, … — the `actual` side of each seam,
   one per platform family.
 - `docs/LANGUAGE.md` — the language decision and target matrix.
+- `docs/PERFORMANCE.md` — the performance contract: how the base stays
+  out of the frame loop and every platform keeps its fastest native
+  stack.
 
 ## Licence
 
