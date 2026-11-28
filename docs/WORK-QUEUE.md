@@ -68,7 +68,13 @@ order.*
   skeleton XML; the trunk's BACK volume is dropped — it is not in
   the official file) and the 253-param transmitted table
   (`VisualParams`: ascending-ID wire order, group 0 + group 3, the
-  shared 664 Pop_Eye twin excluded, viewer quantization). AV-3 next.
+  shared 664 Pop_Eye twin excluded, viewer quantization).
+  AV-3 DONE (2026-11-28): per-agent appearance + animation state
+  (`AvatarAppearanceStore`, exposed as `ViewerSession.appearances`):
+  decoded weights, raw TextureEntry block (baked-ID decoding is
+  AV-4), attachments, hover, and the viewer's strict appearance
+  version gate (block/param agreement, 0 < v <= 1, <= 1 param
+  discarded, self-avatar stale-COF drop). AV-4 next.
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).

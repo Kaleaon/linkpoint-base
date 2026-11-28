@@ -97,6 +97,9 @@ class ViewerSession(
     val voice: app.linkpoint.core.voice.VoiceController =
         app.linkpoint.core.voice.VoiceController(http, scope) { _capabilities.value }
 
+    /** Per-agent appearance + animation state (AV-3), fed by the AvatarAppearance/AvatarAnimation messages. */
+    val appearances = app.linkpoint.core.scene.AvatarAppearanceStore { selfId }
+
     /** Objects of the current region, kept up to date from the simulator's object messages. */
     val scene = SceneStore()
 
@@ -123,7 +126,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear()
         _groups.value = emptyList(); _parcel.value = null; _offers.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
@@ -657,10 +660,8 @@ class ViewerSession(
                 _parcelMedia.value = if (m.url.isBlank() && id == null) null else ParcelMedia(m.url, id, m.autoScale, mediaType(m.type), m.description, m.width, m.height, m.loop)
             }
             is Incoming.ParcelMediaCommand -> applyMediaCommand(m)
-            // Parsed since AV-1 so the traffic is no longer dropped silently; per-agent
-            // appearance/animation state that consumes them is AV-3's work.
-            is Incoming.AvatarAppearance -> Unit
-            is Incoming.AvatarAnimation -> Unit
+            is Incoming.AvatarAppearance -> appearances.apply(m)
+            is Incoming.AvatarAnimation -> appearances.apply(m)
             is Incoming.Unhandled -> Unit
         }
     }
@@ -851,6 +852,7 @@ class ViewerSession(
     }
 
     private suspend fun teardown() {
+        appearances.clear()
         voice.onDisconnected()
         jobs.forEach { it.cancel() }; jobs.clear()
         capsJob?.cancel()
