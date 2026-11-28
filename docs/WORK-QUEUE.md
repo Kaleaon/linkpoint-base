@@ -131,6 +131,17 @@ order.*
   non-socket suite 300 tests with only the pre-existing
   TeleportSessionLifecycleTest timing flake (proven against the
   pre-AV-5 baseline under the same load).
+  AV-6 IN PROGRESS (goal:main-session at Joe's direction, 2026-11-28):
+  outbound appearance — wearable state (inbound `AgentWearablesUpdate`
+  parse arm + serial guard), the viewer→sim wearable sender (the
+  template's `AgentIsNowWearing`, Low 383 — `AgentWearablesUpdate` is
+  "NEVER from viewer to sim"), the own `AvatarAppearance` builder
+  (`sendAppearanceToServer` equivalent: TE writer counterpart with the
+  non-baked → IMG_DEFAULT_AVATAR nulling rule, version/hover params
+  injected at wire indices 251/252, AppearanceData Flags = 0), the
+  `updateAppearanceFromCOF` handshake on the session, and the
+  GenericMessage "avatartexturesrequest" sender wired into the bake
+  flow's ExpectedMismatch resync (AV-4's named loose end).
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).
