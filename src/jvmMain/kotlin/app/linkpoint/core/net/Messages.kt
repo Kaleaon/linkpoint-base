@@ -30,6 +30,34 @@ sealed class Incoming {
         val avatarId: UUID, val imageId: UUID, val partnerId: UUID, val aboutText: String, val bornOn: String,
         val profileUrl: String, val flags: Long,
     ) : Incoming()
+
+    /**
+     * An avatar's appearance as the simulator broadcasts it (Low 158, zerocoded): the baked
+     * TextureEntry block, the positional visual-param bytes, the appearance/COF version data,
+     * hover heights and the worn attachment list. Per-agent state built on this is AV-3's work;
+     * this is the wire shape only.
+     */
+    data class AvatarAppearance(
+        val agentId: UUID, val isTrial: Boolean, val textureEntry: ByteArray,
+        /** Bare U8 param values; the index is positional (visual-param index in LAD order). */
+        val visualParams: List<Int>,
+        val appearanceData: List<AppearanceDataBlock>,
+        val hoverHeights: List<FloatArray>,
+        /** (attachment object id, attachment point) pairs. */
+        val attachments: List<Pair<UUID, Int>>,
+    ) : Incoming()
+
+    /**
+     * An avatar's running animations (High 20, unencoded): the signaled animations with their
+     * sequence ids, the source objects driving them, and the physical-avatar event payloads —
+     * carried raw, because that payload's shape is not yet captured (do not guess it).
+     */
+    data class AvatarAnimation(
+        val agentId: UUID,
+        val animations: List<AnimationRef>,
+        val sourceObjects: List<UUID>,
+        val physicalEvents: List<ByteArray>,
+    ) : Incoming()
     data class AgentMovementComplete(val position: FloatArray, val lookAt: FloatArray, val regionHandle: Long) : Incoming()
     data class OnlineStatus(val ids: List<UUID>, val online: Boolean) : Incoming()
     data class UuidNames(val names: List<Triple<UUID, String, String>>) : Incoming()
@@ -59,6 +87,12 @@ sealed class Incoming {
 }
 
 data class MapBlockInfo(val x: Int, val y: Int, val name: String, val access: Int, val regionFlags: Long, val waterHeight: Int, val agents: Int, val mapImageId: UUID)
+
+/** One AppearanceData block of AvatarAppearance: appearance version, COF version (the appearance-sync handshake) and flags (read-and-ignore, as the viewer does). */
+data class AppearanceDataBlock(val version: Int, val cofVersion: Int, val flags: Long)
+
+/** One AnimationList entry of AvatarAnimation: the animation and its sequence id. */
+data class AnimationRef(val animId: UUID, val sequenceId: Int)
 
 object Messages {
     private val NULL_UUID = UUID(0, 0)
@@ -276,6 +310,24 @@ object Messages {
                 val image = r.uuid().toJava(); r.uuid(); val partner = r.uuid().toJava()
                 val about = r.str2(); r.str1(); val born = r.str1(); val url = r.str1(); r.bin1()
                 Incoming.AvatarProperties(avatar, image, partner, about, born, url, r.u32())
+            }
+            Msg.AvatarAppearance -> {
+                val sender = r.uuid().toJava(); val trial = r.bool()
+                val textureEntry = r.bin2()
+                // VisualParam is a variable block of bare U8s: the param index is the position.
+                val params = List(r.u8()) { r.u8() }
+                val appearanceData = List(r.u8()) { AppearanceDataBlock(r.u8(), r.s32(), r.u32()) }
+                val hovers = List(r.u8()) { r.vec3() }
+                val attachments = List(r.u8()) { r.uuid().toJava() to r.u8() }
+                Incoming.AvatarAppearance(sender, trial, textureEntry, params, appearanceData, hovers, attachments)
+            }
+            Msg.AvatarAnimation -> {
+                val sender = r.uuid().toJava()
+                val animations = List(r.u8()) { AnimationRef(r.uuid().toJava(), r.s32()) }
+                val sources = List(r.u8()) { r.uuid().toJava() }
+                // TypeData payloads are carried raw: their shape is not yet captured.
+                val events = List(r.u8()) { r.bin1() }
+                Incoming.AvatarAnimation(sender, animations, sources, events)
             }
             Msg.LayerData -> { val t = r.u8(); Incoming.TerrainLayer(t, r.bin2()) }
             Msg.LogoutReply -> Incoming.LogoutReply

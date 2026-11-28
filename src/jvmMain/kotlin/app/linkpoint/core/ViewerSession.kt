@@ -657,6 +657,10 @@ class ViewerSession(
                 _parcelMedia.value = if (m.url.isBlank() && id == null) null else ParcelMedia(m.url, id, m.autoScale, mediaType(m.type), m.description, m.width, m.height, m.loop)
             }
             is Incoming.ParcelMediaCommand -> applyMediaCommand(m)
+            // Parsed since AV-1 so the traffic is no longer dropped silently; per-agent
+            // appearance/animation state that consumes them is AV-3's work.
+            is Incoming.AvatarAppearance -> Unit
+            is Incoming.AvatarAnimation -> Unit
             is Incoming.Unhandled -> Unit
         }
     }

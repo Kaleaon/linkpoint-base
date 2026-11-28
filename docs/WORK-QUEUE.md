@@ -57,6 +57,12 @@ order.*
   platform engine boundary (the media engine stays platform-side).
   Design + API: docs/VOICE-SIGNALING.md. Remaining for a live call:
   platform engines behind the boundary + app wiring.
+- **Avatar programme (avatar-kit AV-1…AV-9)** — AV-1 DONE (main
+  session at Joe's direction, 2026-11-28): `Msg.AvatarAppearance`
+  (Low 158, zerocoded) + `Msg.AvatarAnimation` (High 20, unencoded)
+  constants and `Messages.parse` arms; live-grid appearance traffic
+  is no longer dropped as `Unhandled`. Spec:
+  linkpoint-design/avatar-kit/IMPLEMENTATION.md. AV-2 next.
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).
