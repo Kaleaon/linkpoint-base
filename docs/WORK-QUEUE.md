@@ -96,6 +96,19 @@ order.*
   app/login layer (the viewer's mAppearanceServiceURL setter call
   site was never located — AV-6 open detail). 28 AV-4 tests;
   non-socket suite 262 green.
+  AV-5 IN PROGRESS (main session at Joe's direction, 2026-11-28):
+  animation state + `.anim` playback — the AvatarAnimation handler
+  semantics over AV-3's signaled state (a `processAnimationStateChanges`
+  equivalent: sequence-id change restarts, removals ease out, zero
+  UUIDs skipped), the LLKeyframeMotion decoder (little-endian v1.0,
+  U16-quantized compressed quaternions, the legacy 0.1 Euler path, the
+  viewer's rejection rules), the motion timing model (loop wrap,
+  ease-in/out), the viewer's blend rule (per-channel capped running
+  weighted average, newest-first within equal priority, at most 6
+  joint states per joint per frame), an `AnimationFetcher` over the
+  ViewerAsset cap (animations are runtime-fetched grid assets, never
+  bundled), and the outbound `AgentAnimation` sender with 0-byte
+  TypeData.
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).
