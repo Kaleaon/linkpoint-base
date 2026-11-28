@@ -107,7 +107,25 @@ class ViewerSession(
      * [app.linkpoint.core.scene.BakeController].
      */
     val centralBake: app.linkpoint.core.scene.BakeController =
-        app.linkpoint.core.scene.BakeController(http, { _capabilities.value }, { appearances.selfCofVersion })
+        app.linkpoint.core.scene.BakeController(
+            http, { _capabilities.value }, { appearances.selfCofVersion },
+            { ownAppearance.sendAvatarTexturesRequest() },
+        )
+
+    /**
+     * Our own avatar's outbound appearance (AV-6): wearable state fed by
+     * AgentWearablesUpdate, and the appearance sends — the app sets the
+     * local appearance on it and calls
+     * `ownAppearance.updateAppearanceFromCOF(items, cofVersion)` when
+     * the outfit changes; see [app.linkpoint.core.scene.OwnAppearance].
+     */
+    val ownAppearance: app.linkpoint.core.scene.OwnAppearance =
+        app.linkpoint.core.scene.OwnAppearance(
+            send = { circuit?.send(it) },
+            agentId = { selfId },
+            sessionId = { if (::sessionId.isInitialized) sessionId else null },
+            requestBake = { cof -> scope.launch { centralBake.requestBake(cof) } },
+        )
 
     /** Animation asset downloads (AV-5): `.anim` files fetched by UUID through the ViewerAsset cap. */
     val animationAssets: app.linkpoint.core.scene.AnimationFetcher =
@@ -151,7 +169,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
         _groups.value = emptyList(); _parcel.value = null; _offers.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
@@ -686,6 +704,7 @@ class ViewerSession(
             }
             is Incoming.ParcelMediaCommand -> applyMediaCommand(m)
             is Incoming.AvatarAppearance -> appearances.apply(m)
+            is Incoming.AgentWearablesUpdate -> ownAppearance.applyWearablesUpdate(m)
             is Incoming.AvatarAnimation -> {
                 appearances.apply(m)
                 animationPlayer.setAnimations(
@@ -887,6 +906,7 @@ class ViewerSession(
         animationPlayer.clear()
         animationAssets.clear()
         centralBake.onDisconnected()
+        ownAppearance.onDisconnected()
         voice.onDisconnected()
         jobs.forEach { it.cancel() }; jobs.clear()
         capsJob?.cancel()

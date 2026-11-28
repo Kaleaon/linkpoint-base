@@ -43,6 +43,7 @@ class BakeController(
     http: Http,
     private val capabilities: () -> Map<String, String>,
     private val receivedCofVersion: () -> Int?,
+    private val onExpectedMismatch: () -> Unit = {},
 ) {
     private val bake = CentralBake(http)
 
@@ -158,7 +159,14 @@ class BakeController(
                 } else {
                     BakeOutcome.NotBakedYet(reply.cofVersion)
                 }
-            is BakeReply.ExpectedMismatch -> BakeOutcome.ExpectedMismatch(reply.expected)
+            is BakeReply.ExpectedMismatch -> {
+                // The viewer's next move is the "avatartexturesrequest"
+                // GenericMessage, forcing the sim to re-push the canonical
+                // appearance (AV-6 wires it via the session); the retry
+                // loop then proceeds with the same backoff.
+                onExpectedMismatch()
+                BakeOutcome.ExpectedMismatch(reply.expected)
+            }
             is BakeReply.Refused -> BakeOutcome.Failed(reply.error, transport = false)
             is BakeReply.Transport -> BakeOutcome.Failed(reply.reason, transport = true)
         }

@@ -174,10 +174,10 @@ sealed class BakeOutcome {
      * The server expected another COF version. The client does NOT bump its
      * own version; the viewer's next move is a GenericMessage
      * "avatartexturesrequest" to force the sim to re-push the canonical
-     * appearance, then a retry — [resyncRequired] flags that step. The core
-     * has no GenericMessage sender yet, so the resend itself is the
-     * session layer's remaining work; the retry loop in [BakeController]
-     * proceeds with the same backoff either way.
+     * appearance, then a retry — [resyncRequired] flags that step. Since
+     * AV-6 the core has the sender ([app.linkpoint.core.net.Messages.avatarTexturesRequest]):
+     * [BakeController] fires it through its mismatch hook on every such
+     * reply, and the retry loop proceeds with the same backoff either way.
      */
     data class ExpectedMismatch(val expected: Int, val resyncRequired: Boolean = true) : BakeOutcome()
 

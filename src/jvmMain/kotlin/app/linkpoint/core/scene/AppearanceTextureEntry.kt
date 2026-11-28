@@ -1,5 +1,6 @@
 package app.linkpoint.core.scene
 
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 /**
@@ -16,7 +17,8 @@ import java.util.UUID
  */
 data class AppearanceTextures(
     val defaultTextureId: UUID?,
-    private val faces: Map<TextureIndex, UUID>,
+    /** The explicitly named slots, raw (zero entries included — they override the default). */
+    val faces: Map<TextureIndex, UUID>,
 ) {
     /** The texture for one slot: its own entry, else the block default, else null. */
     fun texture(index: TextureIndex): UUID? =
@@ -85,6 +87,49 @@ data class AppearanceTextures(
  * not texture indices.
  */
 object AppearanceTextureEntry {
+
+    private val ZERO_UUID: UUID = UUID(0, 0)
+
+    /**
+     * The writer counterpart of [parse] (AV-6): the default UUID, then one
+     * (bitfield, UUID) exception per distinct texture among the explicit
+     * faces — faces grouped by texture, in slot order — then the zero
+     * bitfield terminator. A null default packs as the zero UUID, which
+     * [parse] reads back as "no default" through the zero rule. Only the
+     * texture section is written: it is the only section this block's
+     * readers (the appearance handler, the sim's relay) consume.
+     */
+    fun pack(textures: AppearanceTextures): ByteArray {
+        val out = ByteArrayOutputStream()
+        writeUuid(out, textures.defaultTextureId ?: ZERO_UUID)
+        val byTexture = LinkedHashMap<UUID, MutableList<Int>>()
+        for ((index, id) in textures.faces.entries.sortedBy { it.key.index }) {
+            byTexture.getOrPut(id) { mutableListOf() }.add(index.index)
+        }
+        for ((id, slots) in byTexture) {
+            writeFaceBitfield(out, slots)
+            writeUuid(out, id)
+        }
+        out.write(0) // the zero bitfield terminates the texture section
+        return out.toByteArray()
+    }
+
+    private fun writeUuid(out: ByteArrayOutputStream, id: UUID) {
+        for (s in 56 downTo 0 step 8) out.write(((id.mostSignificantBits ushr s) and 0xFF).toInt())
+        for (s in 56 downTo 0 step 8) out.write(((id.leastSignificantBits ushr s) and 0xFF).toInt())
+    }
+
+    /** The [parse] varint framing inverted: 7-bit groups, most significant first, high bit = continuation. */
+    private fun writeFaceBitfield(out: ByteArrayOutputStream, slots: List<Int>) {
+        var mask = 0L
+        for (slot in slots) mask = mask or (1L shl slot)
+        val highest = 63 - java.lang.Long.numberOfLeadingZeros(mask)
+        val groups = maxOf(1, (highest + 7) / 7)
+        for (g in groups - 1 downTo 0) {
+            val group = ((mask ushr (7 * g)) and 0x7F).toInt()
+            out.write(if (g == 0) group else group or 0x80)
+        }
+    }
 
     fun parse(data: ByteArray): AppearanceTextures {
         if (data.size < 16) return AppearanceTextures.EMPTY

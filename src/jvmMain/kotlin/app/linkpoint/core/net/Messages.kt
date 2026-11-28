@@ -58,6 +58,16 @@ sealed class Incoming {
         val sourceObjects: List<UUID>,
         val physicalEvents: List<ByteArray>,
     ) : Incoming()
+    /**
+     * What the dataserver says our own avatar is wearing (AgentWearablesUpdate,
+     * Low 382, zerocoded): the full worn set, with a serial that increases
+     * every time the wearables change so out-of-order copies can be dropped.
+     * The template is explicit that this message is NEVER sent from viewer to
+     * sim — the viewer-to-sim twin is AgentIsNowWearing (Low 383).
+     */
+    data class AgentWearablesUpdate(
+        val agentId: UUID, val serialNum: Long, val wearables: List<WearableEntry>,
+    ) : Incoming()
     data class AgentMovementComplete(val position: FloatArray, val lookAt: FloatArray, val regionHandle: Long) : Incoming()
     data class OnlineStatus(val ids: List<UUID>, val online: Boolean) : Incoming()
     data class UuidNames(val names: List<Triple<UUID, String, String>>) : Incoming()
@@ -90,6 +100,9 @@ data class MapBlockInfo(val x: Int, val y: Int, val name: String, val access: In
 
 /** One AppearanceData block of AvatarAppearance: appearance version, COF version (the appearance-sync handshake) and flags (read-and-ignore, as the viewer does). */
 data class AppearanceDataBlock(val version: Int, val cofVersion: Int, val flags: Long)
+
+/** One WearableData entry of the wearable messages: the worn item, its asset, and its wearable type (a [app.linkpoint.core.scene.WearableType] id). */
+data class WearableEntry(val itemId: UUID, val assetId: UUID, val wearableType: Int)
 
 /** One AnimationList entry of AvatarAnimation: the animation and its sequence id. */
 data class AnimationRef(val animId: UUID, val sequenceId: Int)
@@ -218,6 +231,79 @@ object Messages {
         return Outgoing(Msg.AgentAnimation, w.toByteArray(), true)
     }
 
+    /**
+     * Our own appearance, sent to the simulator (AvatarAppearance, Low 158 —
+     * the `LLVOAvatarSelf::sendAppearanceToServer` equivalent): Sender,
+     * the ObjectData TextureEntry blob, the positional visual-param bytes,
+     * exactly one AppearanceData block (Flags always 0 — the field is never
+     * read, on either end), the AppearanceHover block when a hover offset
+     * is carried, and the worn AttachmentBlock list. The TextureEntry blob
+     * is the caller's composition; [app.linkpoint.core.scene.OwnAppearance]
+     * applies the viewer's baked-only nulling rule before packing it.
+     */
+    fun avatarAppearance(
+        agentId: UUID, isTrial: Boolean, textureEntry: ByteArray, visualParams: List<Int>,
+        appearanceVersion: Int, cofVersion: Int, hover: FloatArray?,
+        attachments: List<Pair<UUID, Int>>,
+    ): Outgoing {
+        require(visualParams.size <= 255) { "visual param block is a U8 count" }
+        require(attachments.size <= 255) { "attachment block is a U8 count" }
+        val w = WireWriter().uuid(agentId.toBase()).bool(isTrial).bin2(textureEntry)
+        w.u8(visualParams.size)
+        visualParams.forEach { w.u8(it) }
+        w.u8(1).u8(appearanceVersion).s32(cofVersion).u32(0)
+        if (hover != null) {
+            require(hover.size == 3) { "hover is an LLVector3" }
+            w.u8(1).vec3(hover[0], hover[1], hover[2])
+        } else {
+            w.u8(0)
+        }
+        w.u8(attachments.size)
+        attachments.forEach { (id, point) -> w.uuid(id.toBase()).u8(point) }
+        return Outgoing(Msg.AvatarAppearance, w.toByteArray(), true)
+    }
+
+    /**
+     * "Here's what I'm wearing now" (AgentIsNowWearing, Low 383): the full
+     * worn set as (item, wearable type) pairs, sent on every wearable
+     * change. This — not AgentWearablesUpdate, which the template marks
+     * "NEVER from viewer to sim" — is the wearable message a viewer sends.
+     */
+    fun agentIsNowWearing(agentId: UUID, sessionId: UUID, wearables: List<Pair<UUID, Int>>): Outgoing {
+        require(wearables.size <= 255) { "wearable block is a U8 count" }
+        val w = agentData(agentId, sessionId).u8(wearables.size)
+        wearables.forEach { (itemId, type) -> w.uuid(itemId.toBase()).u8(type) }
+        return Outgoing(Msg.AgentIsNowWearing, w.toByteArray(), true)
+    }
+
+    /** A GenericMessage (Low 261): a method name, an invoice, and opaque parameter blobs. */
+    fun genericMessage(
+        agentId: UUID, sessionId: UUID, transactionId: UUID, method: String, invoice: UUID,
+        parameters: List<ByteArray>,
+    ): Outgoing {
+        require(parameters.size <= 255) { "param list is a U8 count" }
+        val w = agentData(agentId, sessionId).uuid(transactionId.toBase())
+            .bin1(method.toByteArray(Charsets.UTF_8)).uuid(invoice.toBase())
+            .u8(parameters.size)
+        parameters.forEach { w.bin1(it) }
+        return Outgoing(Msg.GenericMessage, w.toByteArray(), true)
+    }
+
+    /**
+     * Ask the simulator to re-push our own avatar's appearance
+     * ("avatartexturesrequest" — the viewer's
+     * `LLAvatarPropertiesProcessor::sendAvatarTexturesRequest`): zero
+     * transaction and invoice, and the single parameter is our agent id
+     * as a string. The COF-mismatch resync: the sim's answer arrives as
+     * an ordinary AvatarAppearance, which is what lets the bake flow's
+     * received-COF watermark advance.
+     */
+    fun avatarTexturesRequest(agentId: UUID, sessionId: UUID): Outgoing =
+        genericMessage(
+            agentId, sessionId, NULL_UUID, "avatartexturesrequest", NULL_UUID,
+            listOf(agentId.toString().toByteArray(Charsets.UTF_8)),
+        )
+
     fun completePingCheck(pingId: Int) = Outgoing(Msg.CompletePingCheck, WireWriter().u8(pingId).toByteArray(), false)
 
     fun packetAck(sequences: List<Int>): Outgoing {
@@ -341,6 +427,12 @@ object Messages {
                 // TypeData payloads are carried raw: their shape is not yet captured.
                 val events = List(r.u8()) { r.bin1() }
                 Incoming.AvatarAnimation(sender, animations, sources, events)
+            }
+            Msg.AgentWearablesUpdate -> {
+                val agent = r.uuid().toJava(); r.uuid() // AgentData: the agent id, then the session id (not carried)
+                val serial = r.u32()
+                val wearables = List(r.u8()) { WearableEntry(r.uuid().toJava(), r.uuid().toJava(), r.u8()) }
+                Incoming.AgentWearablesUpdate(agent, serial, wearables)
             }
             Msg.LayerData -> { val t = r.u8(); Incoming.TerrainLayer(t, r.bin2()) }
             Msg.LogoutReply -> Incoming.LogoutReply

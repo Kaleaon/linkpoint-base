@@ -131,17 +131,37 @@ order.*
   non-socket suite 300 tests with only the pre-existing
   TeleportSessionLifecycleTest timing flake (proven against the
   pre-AV-5 baseline under the same load).
-  AV-6 IN PROGRESS (goal:main-session at Joe's direction, 2026-11-28):
-  outbound appearance — wearable state (inbound `AgentWearablesUpdate`
-  parse arm + serial guard), the viewer→sim wearable sender (the
-  template's `AgentIsNowWearing`, Low 383 — `AgentWearablesUpdate` is
-  "NEVER from viewer to sim"), the own `AvatarAppearance` builder
-  (`sendAppearanceToServer` equivalent: TE writer counterpart with the
-  non-baked → IMG_DEFAULT_AVATAR nulling rule, version/hover params
-  injected at wire indices 251/252, AppearanceData Flags = 0), the
-  `updateAppearanceFromCOF` handshake on the session, and the
-  GenericMessage "avatartexturesrequest" sender wired into the bake
-  flow's ExpectedMismatch resync (AV-4's named loose end).
+  AV-6 DONE (2026-11-28): outbound appearance. Wearable state:
+  `Msg.AgentWearablesUpdate` (Low 382) parse arm feeds
+  `ViewerSession.ownAppearance` (serial guard drops out-of-order
+  copies; another agent's update is refused). The viewer→sim wearable
+  sender is the template's `AgentIsNowWearing` (Low 383) —
+  `AgentWearablesUpdate` is "NEVER from viewer to sim" (the kit's
+  shorthand corrected against the template + OpenSim's client stack).
+  Own-appearance send: `Messages.avatarAppearance` (the
+  `sendAppearanceToServer` equivalent — Sender, ObjectData
+  TextureEntry, positional param bytes, one AppearanceData block with
+  Flags = 0, AppearanceHover, AttachmentBlock) composed by
+  `OwnAppearance` from local state: the TE writer counterpart
+  (`AppearanceTextureEntry.pack`) with the viewer's
+  `sendAppearanceMessage` nulling rule (only baked textures travel;
+  local slots and unbaked channels carry IMG_DEFAULT_AVATAR), the
+  version + hover params injected at wire indices 251/252 (hover also
+  the AppearanceHover Z, X/Y zero), and
+  `updateAppearanceFromCOF(items, cofVersion)` running the handshake
+  (wearables → bake request → appearance send). AV-4's named loose
+  end is closed: `Messages.avatarTexturesRequest` (GenericMessage
+  Low 261, "avatartexturesrequest", agent-id-as-string parameter —
+  LibreMetaverse's mirror of the viewer's sender) fires from
+  `BakeController`'s new mismatch hook on every ExpectedMismatch
+  reply. Still open, honestly: the `mAppearanceServiceURL` setter
+  call site (the AV-4 login-layer split stands — a re-check on
+  2026-11-28 found the web harness down, so no new source read was
+  possible). 12 AV-6 tests; non-socket suite 312 tests with only the
+  pre-existing TeleportSessionLifecycleTest timing flake (failed
+  under full-suite load and once in isolation at load average 21 on
+  this 1.5-CPU VM, passed on rerun — the AV-5-proven flake, not
+  chased).
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).
