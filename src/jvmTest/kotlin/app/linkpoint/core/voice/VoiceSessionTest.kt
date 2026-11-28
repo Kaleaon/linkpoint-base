@@ -1,0 +1,412 @@
+package app.linkpoint.core.voice
+
+import app.linkpoint.core.FakeHttp
+import app.linkpoint.core.llsd.Llsd
+import app.linkpoint.core.llsd.asLlsdMap
+import app.linkpoint.core.net.HttpResponse
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+/** The voice session state machine against a fake engine and fake caps — no network, no sockets. */
+class VoiceSessionTest {
+
+    private class FakeDataChannel : VoiceDataChannel {
+        override var listener: VoiceDataChannelListener? = null
+        override var isOpen: Boolean = false
+        val sent = CopyOnWriteArrayList<String>()
+        var closed = false
+        override fun send(text: String): Boolean {
+            if (!isOpen) return false
+            sent += text
+            return true
+        }
+        override fun close() {
+            closed = true
+            isOpen = false
+        }
+        fun open() {
+            isOpen = true
+            listener?.onOpen()
+        }
+        fun incoming(text: String) = listener?.onMessage(text)
+    }
+
+    private class FakePeer : VoicePeerConnection {
+        override var listener: VoicePeerListener? = null
+        val calls = CopyOnWriteArrayList<String>()
+        val channel = FakeDataChannel()
+        var localSdp: String? = null
+        var remoteSdp: String? = null
+        var micEnabled: Boolean? = null
+        var closed = false
+        /** Hook fired inside createOffer, to gather ICE before the answer exists. */
+        var duringOffer: (() -> Unit)? = null
+
+        override fun createDataChannel(label: String): VoiceDataChannel {
+            calls += "createDataChannel:$label"
+            return channel
+        }
+        override fun addMicrophoneTrack() {
+            calls += "addMicrophoneTrack"
+        }
+        override suspend fun createOffer(): String {
+            calls += "createOffer"
+            duringOffer?.invoke()
+            return OFFER_SDP
+        }
+        override suspend fun setLocalDescription(sdp: String) {
+            calls += "setLocalDescription"
+            localSdp = sdp
+        }
+        override suspend fun setRemoteDescription(sdp: String) {
+            calls += "setRemoteDescription"
+            remoteSdp = sdp
+        }
+        override fun setMicrophoneEnabled(enabled: Boolean) {
+            micEnabled = enabled
+        }
+        override fun close() {
+            closed = true
+        }
+        fun iceCandidate(candidate: String) = listener?.onIceCandidate(VoiceCandidate(candidate, "0", 0))
+        fun iceComplete() = listener?.onIceGatheringComplete()
+        fun iceFailed() = listener?.onIceConnectionFailed()
+    }
+
+    private class FakeEngine : VoiceEngine {
+        val peers = CopyOnWriteArrayList<FakePeer>()
+        var lastIceServers: List<IceServerConfig>? = null
+        var configure: (FakePeer) -> Unit = {}
+        override fun createPeerConnection(iceServers: List<IceServerConfig>): VoicePeerConnection {
+            lastIceServers = iceServers
+            val peer = FakePeer()
+            configure(peer)
+            peers += peer
+            return peer
+        }
+    }
+
+    private val caps = mapOf(
+        "ProvisionVoiceAccountRequest" to "https://sim/provision",
+        "ParcelVoiceInfoRequest" to "https://sim/parcelvoice",
+        "VoiceSignalingRequest" to "https://sim/signaling",
+    )
+
+    private val parcelReply = mapOf(
+        "parcel_local_id" to 42,
+        "region_name" to "Test Region",
+        "voice_credentials" to mapOf(
+            "channel_uri" to "sip:channel",
+            "channel_credentials" to "cred",
+            "voice_server_type" to "webrtc",
+        ),
+    )
+
+    private val answerReply = mapOf(
+        "viewer_session" to "vs-123",
+        "jsep" to mapOf("type" to "answer", "sdp" to ANSWER_SDP),
+        "ice_servers" to listOf(mapOf("urls" to listOf("stun:server.example:3478"))),
+    )
+
+    private fun ok(map: Map<String, Any?>) = HttpResponse(200, Llsd.toXml(map).toByteArray())
+
+    private fun http(parcel: Map<String, Any?> = parcelReply, provisionStatus: Int = 200) = FakeHttp { url, body ->
+        when {
+            url == "https://sim/parcelvoice" -> ok(parcel)
+            url == "https://sim/provision" && body.contains("logout") -> ok(emptyMap())
+            url == "https://sim/provision" -> if (provisionStatus == 200) ok(answerReply) else HttpResponse(provisionStatus, ByteArray(0))
+            url == "https://sim/signaling" -> ok(emptyMap())
+            else -> HttpResponse(404, ByteArray(0))
+        }
+    }
+
+    private fun scope() = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private fun session(http: FakeHttp, engine: FakeEngine, sc: CoroutineScope) = VoiceChannelSession(
+        signaling = VoiceSignaling(http),
+        caps = { caps },
+        engine = engine,
+        parentScope = sc,
+        gridKey = { "agni" },
+        trickleFlushIntervalMs = 20,
+        spatialIntervalMs = 20,
+    )
+
+    private suspend fun <T> eventually(timeoutMs: Long = 5000, f: () -> T?): T {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            f()?.let { return it }
+            delay(25)
+        }
+        throw AssertionError("condition not met in ${timeoutMs}ms")
+    }
+
+    private fun bodies(http: FakeHttp, url: String): List<Map<String, Any?>> =
+        http.requests.filter { it.first == url }.map { Llsd.parseXml(it.second).asLlsdMap()!! }
+
+    @Test fun joinLocalConnectsInTheMandatoryOrder() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+
+        assertEquals(VoiceSessionState.CONNECTED, s.state.value)
+        val peer = engine.peers.single()
+        // SLData exists before the offer; the mic track too.
+        assertEquals(
+            listOf("createDataChannel:SLData", "addMicrophoneTrack", "createOffer", "setLocalDescription", "setRemoteDescription"),
+            peer.calls,
+        )
+        // The offer was munged before it was applied locally and before it was provisioned.
+        assertTrue(peer.localSdp!!.contains("a=rtpmap:111 opus/48000/2"))
+        assertTrue(peer.localSdp!!.contains("stereo=1"))
+        assertEquals(ANSWER_SDP, peer.remoteSdp)
+        val provision = bodies(http, "https://sim/provision").single()
+        assertEquals("local", provision["channel_type"])
+        assertEquals(42, provision["parcel_local_id"])
+        assertEquals("webrtc", provision["voice_server_type"])
+        // The provisioned SDP is the munged offer (compared line-ending-insensitively:
+        // LLSD XML transport normalises CRLF, as it does for the real viewer too).
+        assertEquals(
+            peer.localSdp!!.replace("\r\n", "\n"),
+            (provision["jsep"].asLlsdMap()!!["sdp"] as String).replace("\r\n", "\n"),
+        )
+        // The parcel was asked before provisioning.
+        assertEquals("https://sim/parcelvoice", http.requests.first().first)
+        assertEquals(42, s.parcelVoice.value!!.parcelLocalId)
+        assertEquals(listOf("stun:server.example:3478"), s.provisionedIceServers.value.single().urls)
+        // Grid STUN defaults configured the peer connection.
+        assertEquals(3, engine.lastIceServers!!.size)
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun candidatesGatheredBeforeTheAnswerTrickleOnlyAfterProvisioning() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        engine.configure = { peer -> peer.duringOffer = { peer.iceCandidate("candidate:early") } }
+        val s = session(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+
+        val trickle = eventually { bodies(http, "https://sim/signaling").firstOrNull() }
+        assertEquals("vs-123", trickle["viewer_session"])
+        val candidates = trickle["candidates"] as List<*>
+        assertEquals("candidate:early", candidates[0].asLlsdMap()!!["candidate"])
+        // Provisioning strictly precedes the first trickle.
+        val urls = http.requests.map { it.first }
+        assertTrue(urls.indexOf("https://sim/provision") < urls.indexOf("https://sim/signaling"))
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun gatheringCompletionSendsTheSentinelAlone() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        engine.peers.single().iceComplete()
+        val sentinel = eventually {
+            bodies(http, "https://sim/signaling").firstOrNull { it["candidate"].asLlsdMap()?.get("completed") == true }
+        }
+        assertFalse(sentinel.containsKey("candidates"))
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun joinFrameFollowsChannelOpenAndPrimarySwapResends() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        val channel = engine.peers.single().channel
+        channel.open()
+        eventually { channel.sent.firstOrNull { it == "{\"j\":{\"p\":true}}" } }
+        s.setPrimary(false)
+        eventually { channel.sent.firstOrNull { it == "{\"j\":{\"p\":false}}" } }
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun inboundFramesDriveTheParticipantList() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        val channel = engine.peers.single().channel
+        channel.open()
+        val peerId = UUID(7, 8)
+        channel.incoming("{\"$peerId\":{\"j\":{\"p\":true}}}")
+        eventually { s.participants.value[peerId] }
+        channel.incoming("{\"$peerId\":{\"p\":40.0,\"V\":true}}")
+        val p = eventually { s.participants.value[peerId]?.takeIf { it.speaking } }
+        assertEquals(0.38f, p.level, 0.001f)
+        channel.incoming("{\"m\":{\"$peerId\":true}}")
+        eventually { s.participants.value[peerId]?.takeIf { it.muted } }
+        channel.incoming("{\"$peerId\":{\"l\":true}}")
+        eventually { if (s.participants.value.isEmpty()) Unit else null }
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun spatialUpdatesFlowOnTheTicker() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        val channel = engine.peers.single().channel
+        channel.open()
+        val pos = SlData.GlobalPos(100, 200, 300)
+        val heading = SlData.Heading(0, 0, 0, 100)
+        s.updateSpatial(pos, heading, pos, heading)
+        eventually { channel.sent.firstOrNull { it.startsWith("{\"sp\":") } }
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun leaveSendsLogoutAndIsIdempotent() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        val peer = engine.peers.single()
+        peer.channel.open()
+        eventually { peer.channel.sent.firstOrNull { it.contains("\"p\":true") } }
+        s.leave()
+        assertEquals(VoiceSessionState.CLOSED, s.state.value)
+        assertTrue(peer.closed)
+        assertTrue(peer.channel.sent.contains("{\"l\":true}"))
+        val logouts = bodies(http, "https://sim/provision").filter { it["logout"] == true }
+        assertEquals(1, logouts.size)
+        assertEquals("vs-123", logouts.single()["viewer_session"])
+        val before = http.requests.size
+        s.leave()
+        assertEquals(before, http.requests.size)
+        sc.cancel()
+    }
+
+    @Test fun provisionFailureFailsTheSessionAndClosesThePeer() = runBlocking {
+        val http = http(provisionStatus = 500); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        try {
+            s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+            fail("join should have thrown")
+        } catch (e: VoiceException) {
+            // expected
+        }
+        assertEquals(VoiceSessionState.FAILED, s.state.value)
+        assertNotNull(s.failure.value)
+        assertTrue(engine.peers.single().closed)
+        sc.cancel()
+    }
+
+    @Test fun parcelVoiceDisabledFailsBeforeAnyEngineWork() = runBlocking {
+        val disabled = parcelReply.toMutableMap()
+        disabled["voice_credentials"] = mapOf("channel_uri" to "", "channel_credentials" to "", "voice_server_type" to "webrtc")
+        val http = http(parcel = disabled); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        try {
+            s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+            fail("join should have thrown")
+        } catch (e: VoiceException) {
+            assertTrue(e.message!!.contains("disabled"))
+        }
+        assertTrue(engine.peers.isEmpty())
+        sc.cancel()
+    }
+
+    @Test fun aVivoxParcelRefusesTheJoin() = runBlocking {
+        val vivox = parcelReply.toMutableMap()
+        vivox["voice_credentials"] = mapOf("channel_uri" to "sip:channel", "channel_credentials" to "cred", "voice_server_type" to "vivox")
+        val http = http(parcel = vivox); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        try {
+            s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+            fail("join should have thrown")
+        } catch (e: VoiceException) {
+            // expected
+        }
+        assertTrue(engine.peers.isEmpty())
+        sc.cancel()
+    }
+
+    @Test fun theGateRefusesBeforeAnythingIsTouched() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        try {
+            s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.Unavailable("vivox region"))
+            fail("join should have thrown")
+        } catch (e: VoiceException) {
+            assertEquals("vivox region", e.message)
+        }
+        assertEquals(VoiceSessionState.FAILED, s.state.value)
+        assertTrue(engine.peers.isEmpty())
+        assertTrue(http.requests.isEmpty())
+        sc.cancel()
+    }
+
+    @Test fun iceFailureTearsTheSessionDownWithALogout() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        engine.peers.single().iceFailed()
+        eventually { if (s.state.value == VoiceSessionState.FAILED) Unit else null }
+        eventually { bodies(http, "https://sim/provision").firstOrNull { it["logout"] == true } }
+        assertTrue(engine.peers.single().closed)
+        sc.cancel()
+    }
+
+    @Test fun multiagentProvisioningSkipsTheParcel() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        s.join(VoiceChannelSpec.Multiagent("chan-1", "cred-1"), primary = true, availability = VoiceAvailability.WebRtc)
+        assertEquals(VoiceSessionState.CONNECTED, s.state.value)
+        assertTrue(http.requests.none { it.first == "https://sim/parcelvoice" })
+        val provision = bodies(http, "https://sim/provision").single { it["logout"] != true }
+        assertEquals("multiagent", provision["channel_type"])
+        assertEquals("chan-1", provision["channel"])
+        assertEquals("cred-1", provision["credentials"])
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun microphoneStateSetBeforeJoinIsAppliedToThePeer() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc)
+        s.setMicrophoneEnabled(false)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        assertEquals(false, engine.peers.single().micEnabled)
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun controllerRefusesWithoutAnEngineAndAppliesTheGate() = runBlocking {
+        val http = FakeHttp { url, body ->
+            when {
+                url == "https://sim/seed" -> ok(mapOf("SimulatorFeatures" to mapOf("VoiceServerType" to "webrtc")))
+                url == "https://sim/parcelvoice" -> ok(parcelReply)
+                url == "https://sim/provision" && body.contains("logout") -> ok(emptyMap())
+                url == "https://sim/provision" -> ok(answerReply)
+                url == "https://sim/signaling" -> ok(emptyMap())
+                else -> HttpResponse(404, ByteArray(0))
+            }
+        }
+        val sc = scope()
+        val controller = VoiceController(http, sc) { caps }
+        try {
+            controller.joinLocal()
+            fail("join should have thrown")
+        } catch (e: VoiceException) {
+            assertTrue(e.message!!.contains("No voice engine"))
+        }
+        controller.onRegionEntered("https://sim/seed")
+        assertEquals(VoiceAvailability.WebRtc, controller.availability.value)
+
+        val engine = FakeEngine()
+        controller.engine = engine
+        controller.joinLocal()
+        eventually { if (controller.state.value == VoiceSessionState.CONNECTED) Unit else null }
+        controller.leave()
+        assertEquals(VoiceSessionState.IDLE, controller.state.value)
+        sc.cancel()
+    }
+
+    companion object {
+        private const val ANSWER_SDP = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n"
+        private const val OFFER_SDP = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/1\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n" +
+            "m=application 9 DTLS/SCTP 5000\r\na=sctp-port:5000\r\n"
+    }
+}

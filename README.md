@@ -58,6 +58,9 @@ of the whole module remain unverified.
   stack.
 - `docs/CORE-MIGRATION.md` — what migrated from Linkpoint-Android's
   core, the layout decisions, and the seams still owed.
+- `docs/VOICE-SIGNALING.md` — WebRTC voice: the SimulatorFeatures gate,
+  the cap signaling flow, the SLData channel, the app-facing API on
+  `ViewerSession.voice`, and the platform engine boundary.
 
 ## Licence
 

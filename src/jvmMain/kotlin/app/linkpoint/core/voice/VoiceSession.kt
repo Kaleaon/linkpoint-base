@@ -1,0 +1,421 @@
+package app.linkpoint.core.voice
+
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * One WebRTC voice channel session: one engine peer connection, one
+ * "SLData" channel, one region (or one multiagent channel).
+ *
+ * Negotiation order is the mandatory sequence (official viewer
+ * `llvoicewebrtc.cpp`): parcel info first for local channels, peer
+ * connection created, "SLData" created BEFORE createOffer(), Opus-munged
+ * offer, provision POST, answer applied, only then ICE trickle —
+ * candidates gathered earlier are queued, never sent early (premature
+ * trickle without a viewer_session is a known HTTP 400/500 cause).
+ *
+ * Threading: engine callbacks arrive on engine threads and only append
+ * to the ICE deque (a small synchronized block — candidates are few and
+ * small) or funnel onto the session scope. Nothing here runs on, or
+ * allocates in, an audio callback; capture/render live inside the
+ * engine. The fastest path is the 100 ms spatial ticker, which reads a
+ * single-slot AtomicReference (latest position wins — backpressure by
+ * construction).
+ */
+class VoiceChannelSession(
+    private val signaling: VoiceSignaling,
+    private val caps: () -> Map<String, String>,
+    private val engine: VoiceEngine,
+    parentScope: CoroutineScope,
+    private val gridKey: () -> String?,
+    private val trickleFlushIntervalMs: Long = TRICKLE_FLUSH_INTERVAL_MS,
+    private val spatialIntervalMs: Long = SlData.POSITION_UPDATE_INTERVAL_MS,
+) {
+    private val scope: CoroutineScope =
+        CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
+
+    private val _state = MutableStateFlow(VoiceSessionState.IDLE)
+    val state: StateFlow<VoiceSessionState> = _state
+
+    private val _failure = MutableStateFlow<String?>(null)
+    /** Why the session reached FAILED, when it did. */
+    val failure: StateFlow<String?> = _failure
+
+    private val _participants = MutableStateFlow<Map<UUID, VoiceParticipant>>(emptyMap())
+    val participants: StateFlow<Map<UUID, VoiceParticipant>> = _participants
+
+    private val _parcelVoice = MutableStateFlow<ParcelVoiceInfo?>(null)
+    /** The parcel voice info this session's join negotiated from, when it asked. */
+    val parcelVoice: StateFlow<ParcelVoiceInfo?> = _parcelVoice
+
+    private val _provisionedIceServers = MutableStateFlow<List<IceServerConfig>>(emptyList())
+    /** ICE servers from the provision answer; they configure reconnects (they arrive too late for the peer connection that made the offer). */
+    val provisionedIceServers: StateFlow<List<IceServerConfig>> = _provisionedIceServers
+
+    private val _events = MutableSharedFlow<VoiceEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<VoiceEvent> = _events
+
+    @Volatile
+    var isPrimary: Boolean = true
+        private set
+
+    @Volatile
+    private var microphoneEnabled: Boolean = true
+
+    private var peer: VoicePeerConnection? = null
+    private var dataChannel: VoiceDataChannel? = null
+    private var viewerSession: String? = null
+    @Volatile private var remoteDescriptionSet = false
+    @Volatile private var iceGatheringComplete = false
+    @Volatile private var joinSent = false
+
+    /** Candidates gathered before the answer lands; drained by the flush loop. */
+    private val pendingIce = ArrayDeque<VoiceCandidate>()
+
+    private data class SpatialUpdate(
+        val sp: SlData.GlobalPos, val sh: SlData.Heading,
+        val lp: SlData.GlobalPos, val lh: SlData.Heading,
+    )
+
+    /** Latest spatial update awaiting the ticker; single slot, latest wins. */
+    private val pendingSpatial = AtomicReference<SpatialUpdate?>(null)
+    private var lastSentSpatial: SpatialUpdate? = null
+
+    // ------------------------------------------------------------------
+    // Lifecycle
+    // ------------------------------------------------------------------
+
+    /**
+     * Join [spec]. [availability] is the controller's current gate state:
+     * an explicit non-WebRTC answer is a hard refusal; Unknown proceeds
+     * and lets the parcel check (and ultimately the provision POST)
+     * decide, for grids that never answer SimulatorFeatures.
+     */
+    suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true, availability: VoiceAvailability) {
+        check(_state.value == VoiceSessionState.IDLE) { "Voice session is not idle" }
+        if (availability is VoiceAvailability.Unavailable) {
+            fail(availability.reason)
+            throw VoiceException(availability.reason)
+        }
+        isPrimary = primary
+        _state.value = VoiceSessionState.CONNECTING
+        try {
+            val provisionUrl = caps()["ProvisionVoiceAccountRequest"]
+                ?: throw VoiceException("ProvisionVoiceAccountRequest cap not granted")
+            val channelFields = LinkedHashMap<String, Any?>()
+
+            when (spec) {
+                is VoiceChannelSpec.Local -> {
+                    channelFields["channel_type"] = "local"
+                    var parcelId = spec.parcelLocalId
+                    // Ask the parcel first — it can veto voice (empty
+                    // channel_uri) and supplies the parcel id.
+                    val parcelCap = caps()["ParcelVoiceInfoRequest"]
+                    if (parcelCap != null) {
+                        val info = signaling.parcelVoiceInfo(parcelCap)
+                        if (info != null) {
+                            _parcelVoice.value = info
+                            if (info.voiceServerType.isNotEmpty() &&
+                                info.voiceServerType != WEBRTC_VOICE_SERVER_TYPE
+                            ) {
+                                throw VoiceException("Parcel voice server is ${info.voiceServerType}, not WebRTC")
+                            }
+                            if (info.channelUri.isEmpty()) {
+                                throw VoiceException("Voice is disabled on this parcel")
+                            }
+                            if (parcelId == null && info.parcelLocalId != 0) {
+                                parcelId = info.parcelLocalId
+                            }
+                        }
+                    }
+                    if (parcelId != null) {
+                        channelFields["parcel_local_id"] = parcelId
+                    }
+                }
+                is VoiceChannelSpec.Multiagent -> {
+                    channelFields["channel_type"] = "multiagent"
+                    channelFields["channel"] = spec.channel
+                    channelFields["credentials"] = spec.credentials
+                }
+            }
+
+            val pc = engine.createPeerConnection(IceServerConfig.defaultStunServers(gridKey()))
+            peer = pc
+            pc.listener = peerListener
+
+            // SLData BEFORE createOffer, or the offer has no SCTP m-line
+            // and the voice server rejects spatial control.
+            val dc = pc.createDataChannel("SLData")
+            dataChannel = dc
+            dc.listener = channelListener
+
+            pc.addMicrophoneTrack()
+            pc.setMicrophoneEnabled(microphoneEnabled)
+
+            val offer = pc.createOffer()
+            val munged = SdpMunger.mungeSecondLifeOpusSdp(offer)
+            pc.setLocalDescription(munged)
+
+            val answer = signaling.provision(provisionUrl, channelFields, munged)
+                ?: throw VoiceException("ProvisionVoiceAccountRequest failed")
+            viewerSession = answer.viewerSession
+            // The answer's ice_servers arrived too late to configure this
+            // peer connection (it had to exist before the offer); they
+            // are recorded for any future session or reconnect.
+            _provisionedIceServers.value = answer.iceServers
+            pc.setRemoteDescription(answer.answerSdp)
+            remoteDescriptionSet = true
+            _state.value = VoiceSessionState.CONNECTED
+            maybeSendJoin()
+            startTrickleFlush()
+            startSpatialTicker()
+        } catch (e: VoiceException) {
+            fail(e.message ?: "Voice failed")
+            closePeer()
+            throw e
+        } catch (e: Exception) {
+            fail(e.message ?: "Voice failed")
+            closePeer()
+            throw VoiceException(e.message ?: "Voice failed")
+        }
+    }
+
+    /** Idempotent. Sends the SLData leave frame and the logout POST (404 benign), then frees the peer. */
+    suspend fun leave() {
+        when (_state.value) {
+            VoiceSessionState.CLOSED, VoiceSessionState.CLOSING -> return
+            else -> Unit
+        }
+        _state.value = VoiceSessionState.CLOSING
+        // NonCancellable: a caller being cancelled mid-leave (a region
+        // switch cancelling the caps job is the realistic case) must not
+        // strand the engine peer half-closed.
+        withContext(NonCancellable) {
+            try {
+                if (dataChannel?.isOpen == true) sendData(SlData.leaveFrame())
+            } catch (e: Exception) { /* channel already gone */ }
+            val session = viewerSession
+            val provisionUrl = caps()["ProvisionVoiceAccountRequest"]
+            if (session != null && provisionUrl != null) {
+                try {
+                    signaling.logout(provisionUrl, session)
+                } catch (e: Exception) { /* teardown continues regardless */ }
+            }
+            closePeer()
+            _state.value = VoiceSessionState.CLOSED
+            scope.cancel()
+        }
+    }
+
+    private fun fail(reason: String) {
+        _failure.value = reason
+        _state.value = VoiceSessionState.FAILED
+    }
+
+    private fun closePeer() {
+        try {
+            dataChannel?.close()
+        } catch (e: Exception) { /* already gone */ }
+        try {
+            peer?.close()
+        } catch (e: Exception) { /* already gone */ }
+        dataChannel = null
+        peer = null
+    }
+
+    // ------------------------------------------------------------------
+    // Controls (callable from any thread)
+    // ------------------------------------------------------------------
+
+    fun setMicrophoneEnabled(enabled: Boolean) {
+        microphoneEnabled = enabled
+        peer?.setMicrophoneEnabled(enabled)
+    }
+
+    /** Region-crossing primary swap: a frame, not a renegotiation. */
+    fun setPrimary(primary: Boolean) {
+        if (isPrimary == primary) return
+        isPrimary = primary
+        joinSent = false
+        maybeSendJoin()
+    }
+
+    fun setPeerMuted(agentId: UUID, muted: Boolean) {
+        sendData(SlData.muteFrame(agentId, muted))
+    }
+
+    /** [initialJoin] selects the viewer's x200 join scale vs the x220 slider scale. */
+    fun setPeerVolume(agentId: UUID, volume: Float, initialJoin: Boolean) {
+        sendData(SlData.gainFrame(agentId, volume, initialJoin))
+    }
+
+    /**
+     * Offer the latest spatial state. Cheap to call at render cadence:
+     * one AtomicReference swap; the 100 ms ticker does the sending and
+     * drops intermediate values by design (the viewer does the same).
+     */
+    fun updateSpatial(
+        sp: SlData.GlobalPos, sh: SlData.Heading,
+        lp: SlData.GlobalPos, lh: SlData.Heading,
+    ) {
+        pendingSpatial.set(SpatialUpdate(sp, sh, lp, lh))
+    }
+
+    // ------------------------------------------------------------------
+    // Internals
+    // ------------------------------------------------------------------
+
+    private fun sendData(frame: String): Boolean {
+        val dc = dataChannel ?: return false
+        if (!dc.isOpen) return false
+        return dc.send(frame)
+    }
+
+    private fun maybeSendJoin() {
+        if (joinSent || _state.value != VoiceSessionState.CONNECTED) return
+        if (sendData(SlData.joinFrame(isPrimary))) {
+            joinSent = true
+        }
+    }
+
+    private fun startSpatialTicker() {
+        scope.launch {
+            while (isActive) {
+                delay(spatialIntervalMs)
+                val update = pendingSpatial.get() ?: continue
+                if (update == lastSentSpatial) continue
+                if (sendData(SlData.spatialFrame(update.sp, update.sh, update.lp, update.lh))) {
+                    lastSentSpatial = update
+                }
+            }
+        }
+    }
+
+    private fun startTrickleFlush() {
+        scope.launch {
+            val signalingUrl = caps()["VoiceSignalingRequest"]
+            if (signalingUrl == null) {
+                // Cap absent -> trickle is silently dropped, exactly the
+                // viewer's behaviour. Media still flows for candidates
+                // the server gathers itself; nothing to do.
+                synchronized(pendingIce) { pendingIce.clear() }
+                return@launch
+            }
+            while (isActive) {
+                delay(trickleFlushIntervalMs)
+                flushIce(signalingUrl)
+                if (iceGatheringComplete) {
+                    flushIce(signalingUrl)
+                    val session = viewerSession ?: return@launch
+                    signaling.trickle(signalingUrl, session, candidates = null, completed = true)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private suspend fun flushIce(signalingUrl: String) {
+        val session = viewerSession ?: return
+        val batch: List<VoiceCandidate>
+        synchronized(pendingIce) {
+            if (pendingIce.isEmpty()) return
+            batch = ArrayList(pendingIce)
+            pendingIce.clear()
+        }
+        if (!signaling.trickle(signalingUrl, session, batch, completed = false)) {
+            // The viewer restarts the connection on trickle HTTP failure
+            // (VOICE_STATE_SESSION_RETRY). Session-level retry policy
+            // belongs to the app/client layer; here we only report it.
+            _events.tryEmit(VoiceEvent.TrickleFailed("ICE trickle POST failed"))
+        }
+    }
+
+    private fun onInbound(events: List<SlData.Inbound>) {
+        for (e in events) {
+            when (e) {
+                is SlData.Inbound.PeerJoined ->
+                    _participants.update { it + (e.agentId to (it[e.agentId] ?: VoiceParticipant(e.agentId))) }
+                is SlData.Inbound.PeerLeft ->
+                    _participants.update { it - e.agentId }
+                is SlData.Inbound.PeerLevel ->
+                    _participants.update {
+                        val p = it[e.agentId] ?: VoiceParticipant(e.agentId)
+                        it + (e.agentId to p.copy(level = e.level, speaking = e.speaking))
+                    }
+                is SlData.Inbound.ModeratorMute ->
+                    _participants.update {
+                        val p = it[e.agentId] ?: VoiceParticipant(e.agentId)
+                        it + (e.agentId to p.copy(muted = e.muted))
+                    }
+                is SlData.Inbound.ModeratorGain ->
+                    _participants.update {
+                        val p = it[e.agentId] ?: VoiceParticipant(e.agentId)
+                        it + (e.agentId to p.copy(gain = e.gain))
+                    }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Engine callbacks (engine threads — enqueue only, never block)
+    // ------------------------------------------------------------------
+
+    private val peerListener = object : VoicePeerListener {
+        override fun onIceCandidate(candidate: VoiceCandidate) {
+            synchronized(pendingIce) { pendingIce.addLast(candidate) }
+        }
+
+        override fun onIceGatheringComplete() {
+            iceGatheringComplete = true
+        }
+
+        override fun onIceConnectionFailed() {
+            scope.launch {
+                if (_state.value == VoiceSessionState.CONNECTED) {
+                    _events.tryEmit(VoiceEvent.IceConnectionFailed)
+                    fail("ICE connection failed")
+                    // The viewer logs the voice session out on ICE failure.
+                    val session = viewerSession
+                    val provisionUrl = caps()["ProvisionVoiceAccountRequest"]
+                    if (session != null && provisionUrl != null) {
+                        try {
+                            signaling.logout(provisionUrl, session)
+                        } catch (e: Exception) { /* teardown continues */ }
+                    }
+                    closePeer()
+                    scope.cancel()
+                }
+            }
+        }
+    }
+
+    private val channelListener = object : VoiceDataChannelListener {
+        override fun onOpen() {
+            scope.launch { maybeSendJoin() }
+        }
+
+        override fun onMessage(text: String) {
+            val events = SlData.parseInbound(text)
+            if (events.isNotEmpty()) onInbound(events)
+        }
+    }
+
+    companion object {
+        /** ICE batching window: candidates trickle in small batches. */
+        const val TRICKLE_FLUSH_INTERVAL_MS: Long = 150L
+    }
+}

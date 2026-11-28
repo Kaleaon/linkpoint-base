@@ -49,13 +49,14 @@ order.*
 
 ## After the seams
 
-- **Voice signaling (WebRTC)** — IN PROGRESS (main session at Joe's
-  direction, 2026-11-28) — consume the voice caps the session already
-  requests (`ProvisionVoiceAccountRequest`, `ParcelVoiceInfoRequest`,
-  `VoiceSignalingRequest`), gate on the `SimulatorFeatures`
-  `VoiceServerType`, and implement the SDP/ICE signaling state machine
-  with a platform engine boundary (the media engine stays
-  platform-side). Design + API: docs/VOICE-SIGNALING.md.
+- **Voice signaling (WebRTC)** — DONE (main session at Joe's
+  direction, 2026-11-28) — the voice caps the session requests are now
+  consumed (`ProvisionVoiceAccountRequest`, `ParcelVoiceInfoRequest`,
+  `VoiceSignalingRequest`), gated on the `SimulatorFeatures`
+  `VoiceServerType`, with the SDP/ICE signaling state machine and a
+  platform engine boundary (the media engine stays platform-side).
+  Design + API: docs/VOICE-SIGNALING.md. Remaining for a live call:
+  platform engines behind the boundary + app wiring.
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).

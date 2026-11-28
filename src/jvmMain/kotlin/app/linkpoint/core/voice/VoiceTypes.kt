@@ -1,0 +1,127 @@
+package app.linkpoint.core.voice
+
+import java.util.UUID
+
+/**
+ * WebRTC voice for Second Life grids: HTTPS LLSD capability signaling in
+ * this core, the media engine on the platform side. The full design —
+ * flow, gate, app-facing API and the engine boundary — is
+ * docs/VOICE-SIGNALING.md. Protocol behaviour follows the official viewer
+ * (`llvoicewebrtc.cpp`); nothing here speaks Vivox (removed at Joe's
+ * direction, Nov 25, 2026).
+ */
+
+/** The only voice server type this core will ever initialise. */
+const val WEBRTC_VOICE_SERVER_TYPE: String = "webrtc"
+
+/** One ICE server, as parsed from a provision answer's `ice_servers`. */
+data class IceServerConfig(
+    val urls: List<String>,
+    val username: String? = null,
+    val credential: String? = null,
+) {
+    companion object {
+        /**
+         * Grid-default STUN servers when provisioning returns no
+         * `ice_servers`: Agni has three hosts, every other Second Life
+         * grid two. [gridKey] is the grid's x-grid-info name ("agni",
+         * "aditi", …); null or blank yields no defaults (the platform
+         * engine's own defaults, if any, then apply).
+         */
+        fun defaultStunServers(gridKey: String?): List<IceServerConfig> {
+            val grid = gridKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+            val hosts = if (grid == "agni") 3 else 2
+            return (1..hosts).map { IceServerConfig(listOf("stun:stun$it.$grid.secondlife.io:3478")) }
+        }
+    }
+}
+
+/** Result of ParcelVoiceInfoRequest: what voice the current parcel offers. */
+data class ParcelVoiceInfo(
+    val parcelLocalId: Int,
+    val regionName: String,
+    /** Empty when parcel voice is disabled — spatial local voice must not join. */
+    val channelUri: String,
+    val channelCredentials: String,
+    /** The parcel's own report of its voice server type; may be empty. */
+    val voiceServerType: String,
+)
+
+/** Result of a successful ProvisionVoiceAccountRequest offer POST. */
+data class ProvisionAnswer(
+    val viewerSession: String,
+    val answerSdp: String,
+    /** Server-provided ICE servers; empty -> grid STUN defaults. Arrives with the answer, so it configures reconnects, not the peer connection that made the offer. */
+    val iceServers: List<IceServerConfig>,
+)
+
+/** One local ICE candidate, in VoiceSignalingRequest wire shape. */
+data class VoiceCandidate(
+    val candidate: String,
+    val sdpMid: String?,
+    val sdpMLineIndex: Int,
+)
+
+/** What kind of voice channel a session joins. */
+sealed interface VoiceChannelSpec {
+    /** Spatial region/parcel voice. Null parcel id = region-wide channel (the parcel is still asked first; it can veto). */
+    data class Local(val parcelLocalId: Int? = null) : VoiceChannelSpec
+
+    /** Group / conference / P2P call; channel + credentials come from ChatSessionRequest, which is app/session work above this layer. */
+    data class Multiagent(val channel: String, val credentials: String) : VoiceChannelSpec
+}
+
+/** Lifecycle of one voice channel session. */
+enum class VoiceSessionState { IDLE, CONNECTING, CONNECTED, CLOSING, CLOSED, FAILED }
+
+/**
+ * Whether voice may be initialised in the current region, from the
+ * SimulatorFeatures `VoiceServerType` gate. Voice is initialised only
+ * for [WebRtc]; any other server type (in practice "vivox") is a clean
+ * unavailable state, never a second stack.
+ */
+sealed interface VoiceAvailability {
+    /** SimulatorFeatures have not been fetched for this region yet. */
+    object Unknown : VoiceAvailability
+
+    /** VoiceServerType == "webrtc": the WebRTC stack may initialise. */
+    object WebRtc : VoiceAvailability
+
+    /** The region answered with something else (or no voice at all). */
+    data class Unavailable(val reason: String) : VoiceAvailability
+
+    companion object {
+        /** The gate itself: strictly the VoiceServerType value, nothing else. */
+        fun fromFeatures(features: Map<String, Any?>?): VoiceAvailability {
+            if (features == null) return Unknown
+            return when (val type = features["VoiceServerType"] as? String) {
+                WEBRTC_VOICE_SERVER_TYPE -> WebRtc
+                null -> Unavailable("The region does not advertise a voice server type")
+                else -> Unavailable("The region's voice server is \"$type\", not WebRTC")
+            }
+        }
+    }
+}
+
+/** One participant of the current voice channel, from SLData mixer frames. */
+data class VoiceParticipant(
+    val agentId: UUID,
+    /** UI level in [0,1] on the official viewer's meter curve. */
+    val level: Float = 0f,
+    val speaking: Boolean = false,
+    /** A moderator (or the local user, via the same frame) muted this participant. */
+    val muted: Boolean = false,
+    /** Last per-participant gain the server reported for this participant, if any. */
+    val gain: Int? = null,
+)
+
+/** Notable voice happenings an app may want to surface; state flows carry the rest. */
+sealed interface VoiceEvent {
+    /** ICE trickle POST failed; the session stays up (the viewer retries the whole session from its own policy layer). */
+    data class TrickleFailed(val message: String) : VoiceEvent
+
+    /** The engine reported an ICE connection failure; the session has been torn down. */
+    object IceConnectionFailed : VoiceEvent
+}
+
+class VoiceException(message: String) : Exception(message)

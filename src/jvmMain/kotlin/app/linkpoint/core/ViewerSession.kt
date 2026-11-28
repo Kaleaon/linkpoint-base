@@ -89,6 +89,14 @@ class ViewerSession(
     private val _capabilities = MutableStateFlow<Map<String, String>>(emptyMap())
     val capabilities: StateFlow<Map<String, String>> = _capabilities
 
+    /**
+     * WebRTC voice: the gate, the active channel and its participants.
+     * The app installs a platform engine on it (`voice.engine`) and calls
+     * its join/leave functions; see docs/VOICE-SIGNALING.md.
+     */
+    val voice: app.linkpoint.core.voice.VoiceController =
+        app.linkpoint.core.voice.VoiceController(http, scope) { _capabilities.value }
+
     /** Objects of the current region, kept up to date from the simulator's object messages. */
     val scene = SceneStore()
 
@@ -415,6 +423,9 @@ class ViewerSession(
             try {
                 val caps = Caps.fetch(http, seed)
                 _capabilities.value = caps
+                // Voice gate: SimulatorFeatures are fetched per region
+                // entry; entering a region leaves the old region's voice.
+                launch { voice.onRegionEntered(seed) }
                 caps["ExtEnvironment"]?.let { url ->
                     launch {
                         try {
@@ -836,6 +847,7 @@ class ViewerSession(
     }
 
     private suspend fun teardown() {
+        voice.onDisconnected()
         jobs.forEach { it.cancel() }; jobs.clear()
         capsJob?.cancel()
         circuitJobs.forEach { it.cancel() }; circuitJobs.clear()
