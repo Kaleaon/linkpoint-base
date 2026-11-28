@@ -248,7 +248,7 @@ class SessionRobustnessTest {
     @Test fun duplicateReliablePacketsAreDeliveredOnceButAckedEachTime() = runBlocking {
         val sim = DatagramSocket(0, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 2000 }
         val sc = scope()
-        val c = Circuit(sc, InetSocketAddress("127.0.0.1", sim.localPort), ackIntervalMs = 50)
+        val c = Circuit.to(sc, "127.0.0.1", sim.localPort, ackIntervalMs = 50)
         c.start()
         val got = java.util.concurrent.CopyOnWriteArrayList<Int>()
         sc.launch(start = CoroutineStart.UNDISPATCHED) { c.messages.collect { got += it.id } }
@@ -278,7 +278,7 @@ class SessionRobustnessTest {
     @Test fun unackedReliableMessagesAreReportedLostAfterTheLastResend() = runBlocking {
         val sim = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         val sc = scope()
-        val c = Circuit(sc, InetSocketAddress("127.0.0.1", sim.localPort), resendIntervalMs = 60, maxResends = 2, ackIntervalMs = 30)
+        val c = Circuit.to(sc, "127.0.0.1", sim.localPort, resendIntervalMs = 60, maxResends = 2, ackIntervalMs = 30)
         c.start()
         val lost = sc.async(start = CoroutineStart.UNDISPATCHED) { withTimeoutOrNull(3000) { c.lost.first() } }
         c.send(Messages.useCircuitCode(1, UUID.randomUUID(), UUID.randomUUID()))
@@ -289,7 +289,7 @@ class SessionRobustnessTest {
     @Test fun anAckStopsResends() = runBlocking {
         val sim = DatagramSocket(0, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 400 }
         val sc = scope()
-        val c = Circuit(sc, InetSocketAddress("127.0.0.1", sim.localPort), resendIntervalMs = 100, maxResends = 5, ackIntervalMs = 30)
+        val c = Circuit.to(sc, "127.0.0.1", sim.localPort, resendIntervalMs = 100, maxResends = 5, ackIntervalMs = 30)
         c.start()
         c.send(Messages.useCircuitCode(1, UUID.randomUUID(), UUID.randomUUID()))
         val first = DatagramPacket(ByteArray(2048), 2048); sim.receive(first)

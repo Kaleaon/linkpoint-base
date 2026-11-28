@@ -1,7 +1,5 @@
 package app.linkpoint.core.net
 
-import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
@@ -22,15 +20,20 @@ class Received(val id: Int, val body: ByteArray)
 /**
  * One UDP circuit to a simulator: sequence numbers, reliable delivery (acks and resends), ping
  * replies and duplicate suppression. Decoding of the messages themselves is left to the caller.
+ *
+ * The socket is injected (seam #2): [Circuit.to] builds it via [createUdpSocket] + connect, so
+ * the transport stays swappable per platform while all reliability logic lives here. [remote] is
+ * the resolved peer endpoint, kept for the source filter's peer identity and for callers that
+ * compare circuits by endpoint (ViewerSession's child-circuit dedup).
  */
 class Circuit(
     private val scope: CoroutineScope,
     val remote: InetSocketAddress,
+    private val socket: UdpSocket,
     private val resendIntervalMs: Long = 1_000,
     private val maxResends: Int = 5,
     private val ackIntervalMs: Long = 200,
 ) {
-    private val socket = DatagramSocket().apply { soTimeout = 500 }
     private val sequence = AtomicInteger(0)
     private class Pending(var bytes: ByteArray, var sentAt: Long, var tries: Int, val id: Int)
     private val pending = ConcurrentHashMap<Int, Pending>()
@@ -64,18 +67,21 @@ class Circuit(
     }
 
     private fun transmit(bytes: ByteArray) {
-        try { socket.send(DatagramPacket(bytes, bytes.size, remote)) } catch (_: java.io.IOException) { /* socket closed or network down; resend logic covers reliable messages */ }
+        // Send failure is ignored here; the resend logic covers reliable messages.
+        socket.send(bytes)
     }
 
     private fun receiveLoop() {
         val buf = ByteArray(2048)
         while (!closed) {
-            val dp = DatagramPacket(buf, buf.size)
-            try { socket.receive(dp) } catch (_: java.net.SocketTimeoutException) { continue } catch (_: java.io.IOException) { if (closed) return else continue }
-            // Only accept datagrams from the simulator this circuit talks to.
-            if (dp.address != remote.address || dp.port != remote.port) continue
+            // Null on timeout or error — the loop continues unless closed.
+            val r = socket.receive(buf) ?: continue
+            // Only accept datagrams from the simulator this circuit talks to, compared
+            // against the *resolved* peer the socket is connected to (never the typed
+            // host string — a hostname resolves to an IP literal on the wire).
+            if (r.senderHost != socket.remoteHost || r.senderPort != socket.remotePort) continue
             lastReceivedAt = System.currentTimeMillis()
-            val packet = try { PacketCodec.decode(buf, dp.length) } catch (_: IllegalArgumentException) { continue }
+            val packet = try { PacketCodec.decode(buf, r.length) } catch (_: IllegalArgumentException) { continue }
             handle(packet)
         }
     }
@@ -135,6 +141,23 @@ class Circuit(
     }
 
     companion object {
-        fun to(scope: CoroutineScope, host: String, port: Int) = Circuit(scope, InetSocketAddress(InetAddress.getByName(host), port))
+        /**
+         * Build a circuit to [host]:[port]. Resolves the host once and connects the socket
+         * to the resolved literal, so the socket's peer and [remote] can never disagree
+         * (and the send path never resolves again).
+         */
+        fun to(
+            scope: CoroutineScope,
+            host: String,
+            port: Int,
+            resendIntervalMs: Long = 1_000,
+            maxResends: Int = 5,
+            ackIntervalMs: Long = 200,
+        ): Circuit {
+            val address = InetAddress.getByName(host)
+            val socket = createUdpSocket()
+            socket.connect(address.hostAddress, port)
+            return Circuit(scope, InetSocketAddress(address, port), socket, resendIntervalMs, maxResends, ackIntervalMs)
+        }
     }
 }

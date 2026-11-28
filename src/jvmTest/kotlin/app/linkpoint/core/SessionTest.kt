@@ -158,7 +158,7 @@ class SessionTest {
     @Test fun reliableMessagesAreResentUntilAcked() = runBlocking {
         val sock = DatagramSocket(0, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 3000 }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val c = Circuit(scope, java.net.InetSocketAddress("127.0.0.1", sock.localPort), resendIntervalMs = 100, maxResends = 3)
+        val c = Circuit.to(scope, "127.0.0.1", sock.localPort, resendIntervalMs = 100, maxResends = 3)
         c.start()
         c.send(Messages.useCircuitCode(1, UUID.randomUUID(), UUID.randomUUID()))
         val buf = ByteArray(2048)
@@ -176,7 +176,7 @@ class SessionTest {
         val sim = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         val intruder = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val c = Circuit(scope, java.net.InetSocketAddress("127.0.0.1", sim.localPort))
+        val c = Circuit.to(scope, "127.0.0.1", sim.localPort)
         c.start()
         val got = scope.async { withTimeoutOrNull(700) { c.messages.first() } }
         delay(100)
