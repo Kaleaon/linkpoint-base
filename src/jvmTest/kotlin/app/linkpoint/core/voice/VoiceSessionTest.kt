@@ -167,7 +167,8 @@ class VoiceSessionTest {
         // The offer was munged before it was applied locally and before it was provisioned.
         assertTrue(peer.localSdp!!.contains("a=rtpmap:111 opus/48000/2"))
         assertTrue(peer.localSdp!!.contains("stereo=1"))
-        assertEquals(ANSWER_SDP, peer.remoteSdp)
+        // (Line endings normalised: LLSD XML transport does that, as for the real viewer.)
+        assertEquals(ANSWER_SDP.replace("\r\n", "\n"), peer.remoteSdp!!.replace("\r\n", "\n"))
         val provision = bodies(http, "https://sim/provision").single()
         assertEquals("local", provision["channel_type"])
         assertEquals(42, provision["parcel_local_id"])
