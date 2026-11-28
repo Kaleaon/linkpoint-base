@@ -36,8 +36,11 @@ order.*
    5-step migration plan there, one bounded chunk each. Steps 1–3 landed
    (sessions 203/204, remote `1931a4f5` — interface + JVM actual +
    Circuit injection + POSIX/WinSock actuals).
-3. **HTTP seam** — `HttpURLConnection` behind an expect/actual client
-   (or Ktor); caps calls are the consumers.
+3. **HTTP seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `HttpURLConnection` behind an expect/actual client
+   (or Ktor); caps calls are the consumers. Design landed as
+   docs/HTTP-SEAM-DESIGN.md (session 213): `Http` + `HttpResponse` move
+   to commonMain verbatim, expect/actual `createHttp()`, NSURLSession
+   Apple actual, no Ktor.
 4. **XML seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `org.w3c.dom` parsing (XML-RPC login, LLSD XML) to a
    common parser or expect/actual. Design landed as docs/XML-SEAM-DESIGN.md (session 210): hand-rolled common `XmlLite` parser, no library, no expect/actual DOMs; Base64 moves with this seam.
 5. **MessageDigest seam** — expect/actual digests for login hashing.

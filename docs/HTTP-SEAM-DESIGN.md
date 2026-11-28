@@ -1,0 +1,261 @@
+# HTTP seam — decision and migration plan
+
+LANDED 2026-11-28 (Apple goal, session 213) as `docs/HTTP-SEAM-DESIGN.md`,
+claimed as WORK-QUEUE item 3. Drafted in session 208; audit re-verified
+against the tree at local HEAD `1171b93` (remote `53faf50`, same tree
+`8e231295` — AV-6 landed and pushed by the Android-side session at
+22:16:45 UTC). The HTTP landing had been deferred four times (sessions
+209–212) while the shared tree held uncommitted AV-6 work; the tree is
+clean now and the remote tree matches local, so the claim + landing went
+ahead in this session. Body verbatim from the session 208 draft except
+this header and the verification section.
+
+## Decision
+
+The HTTP seam is already half-built by accident, and the design follows
+the shape the code already has — the same expect/actual shape as the UDP
+seam (item 2, `docs/UDP-SEAM-DESIGN.md`):
+
+- `Http` + `HttpResponse` move from `src/jvmMain/.../net/Http.kt` to
+  `commonMain`, **verbatim**. The interface uses only common types
+  (`String`, `ByteArray`, `Map<String, String>`, `suspend`, default
+  arguments) — nothing in it is JVM-specific. `HttpResponse.text`
+  (`Charsets.UTF_8`) is common-safe.
+- `UrlConnectionHttp` stays in `jvmMain` as the JVM/Android actual: it is
+  the only `java.net` use in main code besides the UDP seam's files, and
+  its own file comment records why it exists ("available on every Android
+  version without extra dependencies").
+- One `expect fun createHttp(): Http` in `commonMain`, one actual per
+  platform family, for the platform edge (app entry / session factory).
+  All in-core consumers already take `Http` by constructor injection, so
+  no consumer rewiring is needed — the seam is the interface, and it
+  already exists.
+- **No Ktor.** Considered and set aside: the core's `commonMain`
+  dependencies today are only JetBrains libraries
+  (kotlinx-coroutines-core 1.10.2, kotlinx-serialization-core/json 1.8.1).
+  Ktor would add a third-party client + one engine per platform (Darwin,
+  OkHttp, CIO) and a versioning commitment for a surface that is 54 lines
+  on JVM today. Per-platform actuals stay small and dependency-free.
+  Revisit only if a native actual proves harder than the sketch below.
+- HTTP-related failure throws migrate to a common exception type (new
+  `HttpException` in `commonMain`, carrying the status where known) as
+  each consumer moves. `java.io.IOException` throws that are NOT about
+  HTTP (handshake timeout, region lookup in `ViewerSession`) stay JVM
+  until their files move — they are not this seam's business.
+
+## Audit — the complete HTTP surface (2026-11-28, tree at 92c2a1b)
+
+`java.net` in main code (excluding tests): exactly four files.
+
+| File | Use | Seam |
+| --- | --- | --- |
+| `net/Http.kt` (54 lines) | `HttpURLConnection`, `java.net.URL` — `UrlConnectionHttp` only | **This seam (#3)** |
+| `net/UdpSocketJvm.kt` | `DatagramSocket`/`DatagramPacket`/`SocketTimeoutException` | #2 (step 3 done) |
+| `net/Circuit.kt` | `InetAddress`, `InetSocketAddress` (resolve in `Circuit.to`) | #2 (step 3 done; `Circuit` moves when 7+8 land) |
+| `core/ViewerSession.kt:14` | `InetSocketAddress` (MockGrid-adjacent? verify at move time) | #2 |
+| `tools/Contacts.kt:3,59` | `java.net.URI` — parsing a URI out of pasted text | #9, NOT this seam |
+
+The `Http` interface's consumers — every one already injects it, none
+constructs it:
+
+- `ViewerSession(http, scope, ...)` — session root; also owns the
+  `circuitFactory` default (`Circuit.to`).
+- `Caps.fetch(http, seedUrl)` + `EventQueue(http, url)` (`net/Caps.kt`).
+- `LoginClient.login(http, req)` (`login/Login.kt:162`).
+- `AssetFetcher`, `AnimationFetcher` (`scene/`), `SoundFetcher`
+  (`audio/`), `TextureData` (`image/`), `CentralBake`, `BakeController`
+  (`scene/`), `VoiceSignaling`, `VoiceController` (`voice/`).
+- 9 of the 11 import `app.linkpoint.core.net.Http`; `ViewerSession` and
+  `Caps` are in the same package and need no import.
+- `AisClient` (`commonMain/inventory/`) does NOT use `Http` — it takes a
+  transport lambda (`OkHttpAisTransport`) and is already common. Do not
+  unify it into this seam; it is a separate, already-common shape.
+- Nothing in main code constructs `UrlConnectionHttp` — only tests do
+  (`MockGridTest`, `MockGridSoundTest`, the `OpenSimLive*` tests, the
+  `SecondLifeLiveTest`). The platform edge that constructs it for real
+  use lives in Linkpoint-Android (confirm the construction site there
+  before the enabling chunk — open point 1).
+
+Tests: `FakeHttp` is defined per-file in `jvmTest` (`LoginTest.kt:12`,
+package-level, shared by the voice tests via import; a second private
+one in `AnimationPlayerTest.kt:167`; `DummyHttp` in
+`TeleportSessionLifecycleTest.kt:13`). 8 jvmTest files import `Http` /
+`HttpResponse`. The fake moves to `commonTest` with the interface, as
+`FakeUdpSocket` did for seam #2.
+
+`MockGrid` (`jvmTest/.../mock/MockGrid.kt`) serves HTTP via
+`com.sun.net.httpserver.HttpServer` on ephemeral ports — test-only, stays
+JVM, and stays excluded from sandbox runs under the standing no-live-
+socket rule. Live HTTP verification goes against the OpenSim instance
+(fixed ports TCP/UDP 9000), where the `OpenSimLive*` tests already use
+`UrlConnectionHttp` against `127.0.0.1:9000`.
+
+## The contract (commonMain — sketch; code lands in the enabling chunk)
+
+```kotlin
+class HttpResponse(val status: Int, val body: ByteArray) {
+    val text: String get() = body.toString(Charsets.UTF_8)
+    val ok: Boolean get() = status in 200..299
+}
+
+interface Http {
+    suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000): HttpResponse
+    suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000): HttpResponse
+}
+
+expect fun createHttp(): Http
+```
+
+Behaviour the actuals must preserve (audited from `UrlConnectionHttp`
++ its callers — this is the contract, not a wish list):
+
+- Only `http`/`https` URLs; anything else is rejected before sending.
+- `timeoutMs` is BOTH the connect and the read timeout (today:
+  `connectTimeout` = `readTimeout` = `timeoutMs`; default 30 s).
+  `EventQueue` long-polls with 100 s — the timeout must be honoured per
+  request, not per client.
+- Redirects are followed (`instanceFollowRedirects = true` today) —
+  caps/asset URLs redirect to CDNs.
+- On status >= 400 the ERROR body is returned, not an empty body and
+  not a thrown exception (today: `errorStream`); the status is the
+  signal, `HttpResponse.ok` is `200..299`. Callers decide: `Caps`
+  throws on `!ok`, `EventQueue` treats 404 as terminal and 499/502/504
+  as "poll timed out, retry", asset fetchers throw `IOException`
+  (→ `HttpException` after the move) on `!ok`.
+- POST sends the body with the given `Content-Type`, defaulting to
+  `application/octet-stream` when null; GET sends no body.
+- Headers are set verbatim, including `Accept: application/llsd+xml`
+  on caps posts. No client-added headers beyond the platform default.
+- The client is stateless across calls (no cookies, no connection
+  reuse contract) — `UrlConnectionHttp` disconnects per request today.
+  An actual MAY reuse connections internally, but must not change
+  observable behaviour (no cookie jar, no auth persistence).
+- `HttpResponse.body` is the complete body as bytes; no streaming
+  surface is needed — the largest bodies are textures/meshes/sounds
+  fetched whole today, with per-fetcher size caps enforced by the
+  CALLER (`SoundFetcher`'s `maxBytesPerSound`), not the client.
+
+## Platform actuals
+
+- **JVM/Android (`jvmMain`) — keep `UrlConnectionHttp` as-is**, renamed
+  only if the enabling chunk wants the actual to read as the JVM
+  `createHttp()` actual. `withContext(Dispatchers.IO)` stays — it is
+  JVM-only code. Zero new dependencies, which is why this file exists.
+- **Apple (`appleMain`, via the `posixMain` intermediate set where it
+  fits — HTTP is not POSIX, so the actual lives in `appleMain` proper)
+  — `NSURLSession`.** System framework, no bundling, ATS-compliant,
+  HTTP/2, follows redirects by default. cinterop against Foundation;
+  `NSURLSessionDataTask` with a semaphore-free suspend bridge (the
+  UDP seam's native tester pattern — a self-checking native binary —
+  applies here too: drive the actual against the local OpenSim
+  instance, fixed port 9000). Per-request `timeoutIntervalForRequest`
+  = `timeoutMs / 1000`; `timeoutIntervalForResource` must be longer
+  than the 100 s event-queue poll. No background sessions — foreground
+  data tasks only.
+- **Linux (`linuxMain`) — libcurl via cinterop.** `CURLOPT_FOLLOWLOCATION`,
+  `CURLOPT_TIMEOUT_MS` for both connect and transfer, error body read
+  on >= 400. libcurl is the system library on the distros that run the
+  Linux shell.
+- **Windows (`mingwMain`) — WinHTTP (system, no bundling) preferred;
+  libcurl bundled is the fallback.** Decide at the Windows actual
+  chunk; do not guess now. Note the asymmetry that kills the "one C
+  library everywhere" idea: **iOS ships no public system libcurl**,
+  so libcurl cannot be the cross-native answer — Apple gets
+  `NSURLSession`, the others get their own system client.
+- **Dispatching on Native:** each actual owns its threading (the
+  NSURLSession completion handler, libcurl's easy handle on a worker
+  thread). `Dispatchers.IO` exists in kotlinx-coroutines-core on
+  Native, but the actuals should not depend on its exact backing —
+  record the choice in the actual chunk.
+
+## Open points for the enabling chunk (do not guess)
+
+1. **Who calls `createHttp()`?** Confirm the construction site in
+   Linkpoint-Android (where `UrlConnectionHttp()` is passed into
+   `ViewerSession` today) and mirror it for the Apple/macOS shells.
+   If Android constructs it in app code, `createHttp()` is the
+   multiplatform spelling of that one call site.
+2. **Exception type.** `HttpException(message, status: Int?)` in
+   `commonMain` is the proposal; the alternative is an expect/actual
+   exception. Decide in the enabling chunk — but the migration must
+   not change any message string the tests assert on (check
+   `LoginTest` / `SessionRobustnessTest` for asserted messages first).
+3. **Consumer move order is gated, not free.** Moving the interface
+   does NOT move any consumer: `Caps`/`EventQueue` parse LLSD XML
+   (`Llsd.kt` is `jvmMain`, `org.w3c.dom` — seam #4); `ViewerSession`
+   needs seams 7+8; `Login` needs seam #4 (`XmlRpc.kt` is `jvmMain`).
+   The enabling chunk moves the interface + factory + fake + contract
+   tests only. Consumer moves follow their own gates.
+4. **Timeout units.** `timeoutMs` is milliseconds everywhere in the
+   interface; `NSURLSession` wants seconds (`TimeInterval`) and
+   libcurl wants ms — the conversion lives inside each actual, never
+   in the interface.
+5. **EventQueue's 499/502/504 retry is caller logic**, not client
+   behaviour — the actual must surface those statuses unchanged, never
+   retry or map them.
+6. **`Contacts.kt`'s `URI` is out of scope** (seam #9); do not fold a
+   URI type into this seam.
+
+## Migration plan (later sessions, one bounded chunk each)
+
+1. **Enabling chunk:** move `Http` + `HttpResponse` to `commonMain`
+   verbatim; add `expect fun createHttp()` + JVM actual (the existing
+   `UrlConnectionHttp`); move `FakeHttp` to `commonTest` (one shared
+   fake — delete the per-file duplicates); contract tests in
+   `commonTest` mirroring `UdpSocketContractTest` (redirect? — needs a
+   local server; fake-based contract only: timeouts default, `ok`
+   range, `text` UTF-8, error-body passthrough). JVM suite stays green
+   (non-socket 122/122 baseline).
+2. **Common exception:** land `HttpException`; migrate the HTTP-related
+   `IOException` throws in `Caps` only (the file that can move
+   earliest); leave the rest for their files' own moves.
+3. **Caps + EventQueue → commonMain**, once seam #4 (XML) lands —
+   they need `Llsd.parseXml` common first.
+4. **Login / AssetFetcher / AnimationFetcher / SoundFetcher /
+   TextureData / CentralBake / BakeController / Voice* → commonMain**,
+   each when its own gates clear (XML for login, nothing else for
+   most asset fetchers — verify per file at move time).
+5. **Apple actual:** `NSURLSession` in `appleMain`; verify with the
+   native tester pattern against the local OpenSim instance
+   (`http://127.0.0.1:9000/` login + a caps seed fetch). Apple-side
+   proof stays UNVERIFIED-ON-APPLE until real Apple tooling runs it.
+6. **Linux actual:** libcurl in `linuxMain`; same OpenSim verification.
+7. **Windows actual:** WinHTTP (or libcurl) in `mingwMain`; verify on
+   Joe's PC via the tester pattern, as the UDP seam did.
+8. **`ViewerSession` → commonMain** last for this seam (needs 7+8);
+   when it moves, the HTTP seam is done — every consumer common, one
+   actual per platform family.
+
+## Verification of this chunk (the landing)
+
+- Audit re-verified by grep against the tree at local `1171b93`
+  (remote `53faf50`, tree `8e231295`): `java.net` in main code is
+  exactly the five files above (`Http.kt` 3 refs, `UdpSocketJvm.kt` 4,
+  `Circuit.kt` 2, `ViewerSession.kt` 1, `Contacts.kt` 1); `Http.kt`
+  still 54 lines; no main-code construction of `UrlConnectionHttp`;
+  `Llsd.kt`/`XmlRpc.kt` confirmed `jvmMain` (seam #4 gate is real);
+  no Ktor dependency in the build files.
+- Collision check clean throughout: remote HEAD stayed `53faf50`
+  (tree `8e231295` == local) until the push; newest tree mtime was
+  `docs/WORK-QUEUE.md` at 22:16:29 UTC (the AV-6 claim commit), nothing
+  modified inside this session window (started 22:30 UTC) — no live
+  editing per R208.1.
+- Design-only chunk: no code changed, no tests to run. Push via the
+  Git Database API route; local commit recorded below on landing.
+
+## Session rules added (session 208, kept with the design)
+
+- **R208.1:** A file mtime inside the session window is live-edit
+  evidence: `KeyframeMotionTest.kt` was modified at 15:08 CST, one
+  minute into session 208 — treat the other side as actively editing
+  and do not attempt any push or tree write, even if the remote HEAD
+  condition holds. Re-check mtimes, not just `git status`, before
+  deciding a push is safe.
+- **R208.2:** A seam whose interface already exists in `jvmMain` with
+  only common types moves verbatim to `commonMain` — audit the
+  interface's imports, not the file's location, to decide. The enabling
+  chunk moves the interface + factory + fake + contract tests only;
+  consumer moves are gated on each consumer's own remaining JVM
+  couplings (for HTTP: XML seam #4 gates `Caps`/`EventQueue`/`Login`).
+  Record the gate in the design doc so a later session does not try to
+  move consumers early.
