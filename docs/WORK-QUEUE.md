@@ -74,7 +74,28 @@ order.*
   decoded weights, raw TextureEntry block (baked-ID decoding is
   AV-4), attachments, hover, and the viewer's strict appearance
   version gate (block/param agreement, 0 < v <= 1, <= 1 param
-  discarded, self-avatar stale-COF drop). AV-4 next.
+  discarded, self-avatar stale-COF drop).
+  AV-4 DONE (2026-11-28): baked-texture reader + BoM tables + the
+  central-bake flow. A NEW reader for the appearance TextureEntry
+  block (`AppearanceTextureEntry` — the prim parser is a different
+  face model and is not reused); the BoM dictionary (`BakedTextures`:
+  45 `TextureIndex` slots, 11 `BakedTexture` channels with locals /
+  sizes / IMG_USE_BAKED_* magic ids, `WearableType`); accepted
+  appearances now carry decoded per-slot textures
+  (`AvatarAppearanceStore.textures`). Own-avatar baking is central
+  only: `CentralBake` POSTs the scalar cof_version to
+  `UpdateAvatarAppearance` (the cap is now in `Caps.WANTED`;
+  `UploadBakedTexture` requested-but-unused, as in the official
+  viewer — no viewer-side bake upload exists), and `BakeController`
+  (exposed as `ViewerSession.centralBake`) runs the viewer's B6 COF
+  guards, the B5 not-baked-yet check (head/upper/lower/eyes slots
+  zero or IMG_DEFAULT_AVATAR) and the pow(2, n) − 1 retry policy.
+  Remaining in this area: the ExpectedMismatch resync needs a
+  GenericMessage sender ("avatartexturesrequest") the core does not
+  have yet, and the appearance-service URL is supplied by the
+  app/login layer (the viewer's mAppearanceServiceURL setter call
+  site was never located — AV-6 open detail). 28 AV-4 tests;
+  non-socket suite 262 green.
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).

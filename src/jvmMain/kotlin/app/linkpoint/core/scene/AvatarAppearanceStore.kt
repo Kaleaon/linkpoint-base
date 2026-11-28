@@ -10,17 +10,21 @@ import kotlinx.coroutines.flow.update
 /**
  * One agent's appearance as last accepted from AvatarAppearance: decoded
  * visual-param weights (param id -> weight, via [VisualParams]), the raw
- * baked TextureEntry block (decoding it into baked texture IDs is AV-4's
- * new reader — the prim TextureEntry parser must NOT be reused for it),
- * the worn attachment list, the hover offset, and the version data the
- * gate resolved. Flags are read-and-ignore, exactly as the viewer treats
- * them (its read is commented out; no bit semantics exist to implement).
+ * baked TextureEntry block (kept for AV-6's repack) and its AV-4 decoding
+ * into per-slot texture IDs ([textures], via [AppearanceTextureEntry] —
+ * the prim TextureEntry parser is a different face model and is never
+ * used for this block), the worn attachment list, the hover offset, and
+ * the version data the gate resolved. Flags are read-and-ignore, exactly
+ * as the viewer treats them (its read is commented out; no bit semantics
+ * exist to implement).
  */
 data class AvatarAppearanceState(
     val agentId: UUID,
     val isTrial: Boolean,
     val weights: Map<Int, Float>,
     val textureEntry: ByteArray,
+    /** [textureEntry] decoded: texture IDs per [TextureIndex], baked channels included. */
+    val textures: AppearanceTextures,
     /** (attachment object id, attachment point) pairs. */
     val attachments: List<Pair<UUID, Int>>,
     /** The AppearanceHover block's vector, when the message carried one. */
@@ -69,6 +73,9 @@ class AvatarAppearanceStore(private val selfId: () -> UUID?) {
     @Volatile
     private var lastSelfCofVersion: Int? = null
 
+    /** The newest CofVersion accepted for our own avatar (the central-bake guard's "last received"). */
+    val selfCofVersion: Int? get() = lastSelfCofVersion
+
     fun appearance(agentId: UUID): AvatarAppearanceState? = _appearances.value[agentId]
     fun animation(agentId: UUID): AvatarAnimationState? = _animations.value[agentId]
 
@@ -101,6 +108,7 @@ class AvatarAppearanceStore(private val selfId: () -> UUID?) {
             isTrial = message.isTrial,
             weights = weights,
             textureEntry = message.textureEntry,
+            textures = AppearanceTextureEntry.parse(message.textureEntry),
             attachments = message.attachments,
             hoverOffset = message.hoverHeights.firstOrNull(),
             appearanceVersion = version,

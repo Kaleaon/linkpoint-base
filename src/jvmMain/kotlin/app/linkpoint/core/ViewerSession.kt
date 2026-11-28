@@ -100,6 +100,15 @@ class ViewerSession(
     /** Per-agent appearance + animation state (AV-3), fed by the AvatarAppearance/AvatarAnimation messages. */
     val appearances = app.linkpoint.core.scene.AvatarAppearanceStore { selfId }
 
+    /**
+     * Central (server-side) baking of our own avatar (AV-4): the app calls
+     * `centralBake.requestBake(cofVersion)` when the outfit changes and
+     * sets `centralBake.appearanceServiceUrl` from its login layer; see
+     * [app.linkpoint.core.scene.BakeController].
+     */
+    val centralBake: app.linkpoint.core.scene.BakeController =
+        app.linkpoint.core.scene.BakeController(http, { _capabilities.value }, { appearances.selfCofVersion })
+
     /** Objects of the current region, kept up to date from the simulator's object messages. */
     val scene = SceneStore()
 
@@ -853,6 +862,7 @@ class ViewerSession(
 
     private suspend fun teardown() {
         appearances.clear()
+        centralBake.onDisconnected()
         voice.onDisconnected()
         jobs.forEach { it.cancel() }; jobs.clear()
         capsJob?.cancel()

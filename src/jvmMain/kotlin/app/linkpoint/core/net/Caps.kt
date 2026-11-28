@@ -9,7 +9,10 @@ import kotlinx.coroutines.isActive
 
 /** Capabilities: HTTP endpoints a simulator hands out through its seed capability. */
 object Caps {
-    val WANTED = listOf("EventQueueGet", "GetTexture", "ViewerAsset", "GetMesh", "GetMesh2", "FetchInventoryDescendents2", "ExtEnvironment", "ParcelVoiceInfoRequest", "ProvisionVoiceAccountRequest", "VoiceSignalingRequest", "SimulatorFeatures", "ChatSessionRequest", "RenderMaterials")
+    // UpdateAvatarAppearance is the central-bake cap (AV-4). UploadBakedTexture is
+    // requested-but-unused, exactly as in the official viewer (its legacy upload
+    // survives only in Firestorm); the name is requested for parity, never called.
+    val WANTED = listOf("EventQueueGet", "GetTexture", "ViewerAsset", "GetMesh", "GetMesh2", "FetchInventoryDescendents2", "ExtEnvironment", "ParcelVoiceInfoRequest", "ProvisionVoiceAccountRequest", "VoiceSignalingRequest", "SimulatorFeatures", "ChatSessionRequest", "RenderMaterials", "UpdateAvatarAppearance", "UploadBakedTexture")
 
     suspend fun fetch(http: Http, seedUrl: String, names: List<String> = WANTED): Map<String, String> {
         val r = http.post(seedUrl, Llsd.toXml(names).toByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
