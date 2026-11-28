@@ -24,10 +24,52 @@ class LoginTest {
 
     private fun ok(xml: String) = HttpResponse(200, xml.toByteArray())
 
-    @Test fun passwordIsHashedFromFirst16Chars() {
-        assertEquals(LoginClient.hashPassword("0123456789abcdef"), LoginClient.hashPassword("0123456789abcdefEXTRA"))
+    @Test fun passwordHashMatchesLegacyForShortPasswords() {
+        // "$1$" + md5("secret"): the exact value the pre-fix code produced. Passwords of 16
+        // characters or fewer hash identically in both modes, so Second Life logins do not change.
+        assertEquals("$1$5ebe2294ecd0e0f08eab7690d2a6ee69", LoginClient.hashPassword("secret"))
+        assertEquals(LoginClient.hashPassword("secret"), LoginClient.hashPassword("secret", truncate = false))
         assertTrue(LoginClient.hashPassword("x").startsWith("$1$"))
         assertEquals(3 + 32, LoginClient.hashPassword("x").length)
+    }
+
+    @Test fun secondLifeTruncatesToFirst16Chars() {
+        // "$1$" + md5("0123456789abcdef"): Second Life's login server reads only that many characters.
+        assertEquals("$1$4032af8d61035123906e58e067140cc5", LoginClient.hashPassword("0123456789abcdefEXTRA"))
+        assertEquals(LoginClient.hashPassword("0123456789abcdef"), LoginClient.hashPassword("0123456789abcdefEXTRA"))
+    }
+
+    @Test fun openSimHashesTheWholePassword() {
+        // "$1$" + md5("LinkpointTest2026"): the 17-character password the local OpenSim test account
+        // was created with. Its truncated form is what the grid rejected with reason "key" pre-fix.
+        assertEquals("$1$097a1d489af583af9dddce3bc6933add", LoginClient.hashPassword("LinkpointTest2026", truncate = false))
+        assertNotEquals(LoginClient.hashPassword("LinkpointTest2026"), LoginClient.hashPassword("LinkpointTest2026", truncate = false))
+    }
+
+    @Test fun alreadyHashedPasswordPassesThrough() {
+        val hashed = "$1$5ebe2294ecd0e0f08eab7690d2a6ee69"
+        assertEquals(hashed, LoginClient.hashPassword(hashed))
+        assertEquals(hashed, LoginClient.hashPassword(hashed, truncate = false))
+    }
+
+    @Test fun secondLifeLoginServerDetection() {
+        assertTrue(LoginClient.isSecondLifeLoginServer(Grid.AGNI.loginUrl))
+        assertTrue(LoginClient.isSecondLifeLoginServer(Grid.ADITI.loginUrl))
+        assertTrue(LoginClient.isSecondLifeLoginServer("https://login.secondlife.com/"))
+        assertFalse(LoginClient.isSecondLifeLoginServer(Grid.OSGRID.loginUrl))
+        assertFalse(LoginClient.isSecondLifeLoginServer(Grid.KITELY.loginUrl))
+        assertFalse(LoginClient.isSecondLifeLoginServer("http://127.0.0.1:9000/"))
+        assertFalse(LoginClient.isSecondLifeLoginServer("https://lindenlab.com.evil.example/"))
+        assertFalse(LoginClient.isSecondLifeLoginServer("https://notlindenlab.com/"))
+        assertFalse(LoginClient.isSecondLifeLoginServer("not a url"))
+    }
+
+    @Test fun requestHashesByGrid() {
+        val longPw = "0123456789abcdefEXTRA"
+        val sl = LoginClient.buildParams(LoginRequest(Grid.AGNI, "Test Resident", longPw, deviceId = "dev-1"))
+        val os = LoginClient.buildParams(LoginRequest(Grid.OSGRID, "Test Resident", longPw, deviceId = "dev-1"))
+        assertEquals("$1$4032af8d61035123906e58e067140cc5", sl["passwd"])
+        assertEquals(LoginClient.hashPassword(longPw, truncate = false), os["passwd"])
     }
 
     @Test fun namesAreParsed() {

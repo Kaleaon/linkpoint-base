@@ -88,8 +88,35 @@ object LoginClient {
     fun md5Hex(text: String): String =
         MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
-    /** The grid hashes only the first 16 characters of the password. */
-    fun hashPassword(password: String): String = "$1$" + md5Hex(password.take(16))
+    /** How many characters of a password Second Life's login server takes into account. */
+    const val MAX_PASSWORD_LENGTH = 16
+
+    /**
+     * The password as it goes to a login server: "$1$" plus the MD5 hex of the password.
+     *
+     * Truncation parity (LibreMetaverse `LoginRequest.HashPassword`, cross-proved live against a
+     * local OpenSim on Nov 28, 2026): only Second Life's login server reads just the first
+     * [MAX_PASSWORD_LENGTH] characters, so only there is the password truncated before hashing.
+     * Other grids — OpenSim keeps a hash of the whole password as created — reject a hash of the
+     * first 16 characters, so the previous unconditional truncation made every OpenSim login with
+     * a password longer than 16 characters fail with reason "key". For passwords of 16 characters
+     * or fewer both forms are identical, so Second Life logins are byte-for-byte unchanged.
+     * A value that already looks hashed (35 characters, or carrying the "$1$" prefix) passes
+     * through untouched, as clients have always decided it.
+     */
+    fun hashPassword(password: String, truncate: Boolean = true): String {
+        if (password.length == 35 || password.startsWith("$1$")) return password
+        return "$1$" + md5Hex(if (truncate && password.length > MAX_PASSWORD_LENGTH) password.take(MAX_PASSWORD_LENGTH) else password)
+    }
+
+    /** Whether a login URL is Linden Lab's (Second Life main or beta grid), as opposed to an OpenSim or other grid. */
+    fun isSecondLifeLoginServer(loginUrl: String): Boolean {
+        val host = runCatching { java.net.URI(loginUrl).host }.getOrNull() ?: return false
+        return isHostOrSubdomain(host, "lindenlab.com") || isHostOrSubdomain(host, "secondlife.com")
+    }
+
+    private fun isHostOrSubdomain(host: String, domain: String): Boolean =
+        host.equals(domain, ignoreCase = true) || host.endsWith(".$domain", ignoreCase = true)
 
     /** Split a typed name into first and last. Separators are space, dot or underscore. */
     fun parseName(username: String): Pair<String, String> {
@@ -128,7 +155,7 @@ object LoginClient {
         val params = LinkedHashMap<String, Any?>()
         params["first"] = first
         params["last"] = last
-        params["passwd"] = hashPassword(req.password)
+        params["passwd"] = hashPassword(req.password, truncate = isSecondLifeLoginServer(req.grid.loginUrl))
         params["start"] = normalizeStart(req.start)
         params["channel"] = ViewerIdentity.CHANNEL
         params["version"] = ViewerIdentity.VERSION
