@@ -28,24 +28,32 @@ Design authority for everything the apps show:
 
 ## Status
 
-Founding skeleton, v0.1.0 (Nov 28, 2026): project layout, the language
-decision, and the first shared types (`Uuid`, the `platformName`
-expect/actual seam). The protocol core migrates here from
+v0.1.0 (Nov 28, 2026). The protocol core has migrated here from
 Linkpoint-Android's `core/` module — the only Linkpoint code verified
-against a real grid (210 tests, real OpenSim 0.9.3) — keeping its tests
-as it moves. JVM-target compilation of the skeleton is verified;
-native-target builds are the first work item and are unverified until
-they run on a machine with a full Gradle + Kotlin/Native toolchain.
+against a real grid (real OpenSim 0.9.3) — byte-identical, with its
+test suite: 46 main files split into 12 platform-neutral files in
+`commonMain` and 34 JVM-coupled files in `jvmMain`, 33 test-side files
+in `jvmTest`. Full detail, the seams still owed, and the verification
+record: [docs/CORE-MIGRATION.md](docs/CORE-MIGRATION.md). JVM-target
+compilation and the non-socket tests are verified; the socket tests
+cannot run in the build sandbox (its loopback is restricted), and
+native-target builds are unverified until they run on a machine with a
+full Gradle + Kotlin/Native toolchain.
 
 ## Layout
 
 - `src/commonMain` — platform-neutral Kotlin. No platform imports, ever.
 - `src/jvmMain`, `src/nativeMain`, … — the `actual` side of each seam,
   one per platform family.
+- `src/jvmTest` — the migrated core test suite (JUnit 4), including
+  the mock-grid fixtures.
+- `test-vectors/` — protocol conformance vectors the wire tests load.
 - `docs/LANGUAGE.md` — the language decision and target matrix.
 - `docs/PERFORMANCE.md` — the performance contract: how the base stays
   out of the frame loop and every platform keeps its fastest native
   stack.
+- `docs/CORE-MIGRATION.md` — what migrated from Linkpoint-Android's
+  core, the layout decisions, and the seams still owed.
 
 ## Licence
 
