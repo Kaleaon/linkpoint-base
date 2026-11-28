@@ -1,0 +1,70 @@
+package app.linkpoint.core.scene
+
+import app.linkpoint.core.net.Http
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+
+/**
+ * Downloads animation assets from the region's ViewerAsset capability
+ * (`?animatn_id=<uuid>` — the asset-type query the viewer's asset
+ * storage and LibreMetaverse both build) and decodes them with
+ * [KeyframeMotion]. Results (including failures) are remembered so an
+ * animation is requested once; [AnimationPlayer] layers its
+ * retry-after-30s policy on top for the failures.
+ *
+ * Animations are runtime-fetched grid assets — including the 118
+ * built-ins — and are never bundled with the viewer.
+ */
+class AnimationFetcher(
+    private val http: Http,
+    private val scope: CoroutineScope,
+    private val capability: () -> String?,
+    maxConcurrent: Int = 4,
+) {
+    private val gate = Semaphore(maxConcurrent)
+    private val cache = ConcurrentHashMap<UUID, Deferred<Result<KeyframeAnimation>>>()
+
+    /** The decoded animation if it has arrived, null while pending, failed or unavailable. */
+    fun peek(id: UUID): KeyframeAnimation? {
+        val d = cache[id] ?: return null
+        if (!d.isCompleted) return null
+        return d.getCompleted().getOrNull()
+    }
+
+    /** Start (or join) the download + decode. Cheap to call repeatedly; it is a no-op once started. */
+    fun request(id: UUID): Deferred<Result<KeyframeAnimation>>? {
+        cache[id]?.let { return it }
+        val cap = capability() ?: return null
+        val job = scope.async {
+            gate.withPermit {
+                runCatching {
+                    val sep = if (cap.contains('?')) '&' else '?'
+                    val r = http.get("$cap${sep}animatn_id=$id", mapOf("Accept" to "application/octet-stream"), 30_000)
+                    if (!r.ok) throw java.io.IOException("Animation $id: HTTP ${r.status}")
+                    KeyframeMotion.decode(r.body, id)
+                        ?: throw java.io.IOException("Animation $id: not a valid .anim asset")
+                }
+            }
+        }
+        val prior = cache.putIfAbsent(id, job)
+        if (prior != null) {
+            job.cancel()
+            return prior
+        }
+        return job
+    }
+
+    fun failure(id: UUID): Throwable? {
+        val d = cache[id] ?: return null
+        return if (d.isCompleted) d.getCompleted().exceptionOrNull() else null
+    }
+
+    fun clear() {
+        cache.clear()
+    }
+}

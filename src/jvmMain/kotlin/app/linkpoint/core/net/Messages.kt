@@ -205,6 +205,19 @@ object Messages {
     fun logoutRequest(agentId: UUID, sessionId: UUID) =
         Outgoing(Msg.LogoutRequest, agentData(agentId, sessionId).toByteArray(), true)
 
+    /**
+     * Start/stop animations on our own avatar (AgentAnimation, High 5): one
+     * AnimationList entry per (animation, start) toggle, and the
+     * PhysicalAvatarEventList carried as a single empty TypeData block —
+     * the viewer sends 0-byte TypeData; nothing is invented for it.
+     */
+    fun agentAnimation(agentId: UUID, sessionId: UUID, toggles: List<Pair<UUID, Boolean>>): Outgoing {
+        val w = agentData(agentId, sessionId).u8(toggles.size)
+        for ((animId, start) in toggles) w.uuid(animId.toBase()).bool(start)
+        w.u8(1).bin1(ByteArray(0))
+        return Outgoing(Msg.AgentAnimation, w.toByteArray(), true)
+    }
+
     fun completePingCheck(pingId: Int) = Outgoing(Msg.CompletePingCheck, WireWriter().u8(pingId).toByteArray(), false)
 
     fun packetAck(sequences: List<Int>): Outgoing {

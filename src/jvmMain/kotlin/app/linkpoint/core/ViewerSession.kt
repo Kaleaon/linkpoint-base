@@ -109,6 +109,22 @@ class ViewerSession(
     val centralBake: app.linkpoint.core.scene.BakeController =
         app.linkpoint.core.scene.BakeController(http, { _capabilities.value }, { appearances.selfCofVersion })
 
+    /** Animation asset downloads (AV-5): `.anim` files fetched by UUID through the ViewerAsset cap. */
+    val animationAssets: app.linkpoint.core.scene.AnimationFetcher =
+        app.linkpoint.core.scene.AnimationFetcher(http, scope, { _capabilities.value["ViewerAsset"] })
+
+    /**
+     * Animation playback (AV-5): per-subject playing sets fed by the
+     * AvatarAnimation messages; renderers sample
+     * `animationPlayer.pose(agentId)` for the blended joint poses.
+     */
+    val animationPlayer: app.linkpoint.core.scene.AnimationPlayer =
+        app.linkpoint.core.scene.AnimationPlayer(
+            loader = { id -> animationAssets.request(id)?.await()?.getOrNull() },
+            scope = scope,
+            clock = { System.nanoTime() / 1e9 },
+        )
+
     /** Objects of the current region, kept up to date from the simulator's object messages. */
     val scene = SceneStore()
 
@@ -135,7 +151,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear()
         _groups.value = emptyList(); _parcel.value = null; _offers.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
@@ -670,7 +686,13 @@ class ViewerSession(
             }
             is Incoming.ParcelMediaCommand -> applyMediaCommand(m)
             is Incoming.AvatarAppearance -> appearances.apply(m)
-            is Incoming.AvatarAnimation -> appearances.apply(m)
+            is Incoming.AvatarAnimation -> {
+                appearances.apply(m)
+                animationPlayer.setAnimations(
+                    m.agentId,
+                    m.animations.map { app.linkpoint.core.scene.AnimationPlayer.Request(it.animId, it.sequenceId) },
+                )
+            }
             is Incoming.Unhandled -> Unit
         }
     }
@@ -862,6 +884,8 @@ class ViewerSession(
 
     private suspend fun teardown() {
         appearances.clear()
+        animationPlayer.clear()
+        animationAssets.clear()
         centralBake.onDisconnected()
         voice.onDisconnected()
         jobs.forEach { it.cancel() }; jobs.clear()

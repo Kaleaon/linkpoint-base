@@ -96,19 +96,39 @@ order.*
   app/login layer (the viewer's mAppearanceServiceURL setter call
   site was never located — AV-6 open detail). 28 AV-4 tests;
   non-socket suite 262 green.
-  AV-5 IN PROGRESS (main session at Joe's direction, 2026-11-28):
-  animation state + `.anim` playback — the AvatarAnimation handler
-  semantics over AV-3's signaled state (a `processAnimationStateChanges`
-  equivalent: sequence-id change restarts, removals ease out, zero
-  UUIDs skipped), the LLKeyframeMotion decoder (little-endian v1.0,
-  U16-quantized compressed quaternions, the legacy 0.1 Euler path, the
-  viewer's rejection rules), the motion timing model (loop wrap,
-  ease-in/out), the viewer's blend rule (per-channel capped running
-  weighted average, newest-first within equal priority, at most 6
-  joint states per joint per frame), an `AnimationFetcher` over the
-  ViewerAsset cap (animations are runtime-fetched grid assets, never
-  bundled), and the outbound `AgentAnimation` sender with 0-byte
-  TypeData.
+  AV-5 DONE (2026-11-28): animation state + `.anim` playback. The
+  LLKeyframeMotion decoder (`KeyframeMotion`: little-endian v1.0 plus
+  the legacy 0.1 Euler path, U16-quantized compressed quaternions with
+  the viewer's unpack rule, duplicate-time key collapse, IK
+  constraints carried as data) applies the viewer's acceptance rules —
+  version / duration / priority gates, base priority clamped below
+  ADDITIVE, `mScreen`/`mRoot` reject the file, the SL-17206 loop
+  carve-out — with kit note O8's corrections: joint lookup is
+  exact-name only (no alias resolution on this path) and unknown
+  joints are tolerated as inert dummies by default (both live viewer
+  call sites use allow_invalid_joints=true). Sampling follows the
+  viewer's curves (raw key on exact / single / past-last, `nlerp`
+  with the `slerp` branch between keys); timing wraps loops with
+  fmod, finishes a stopped loop's current pass before running to the
+  end, and eases in/out with `cubic_step`. `AnimationPlayer` (exposed
+  as `ViewerSession.animationPlayer`, fed by every AvatarAnimation
+  message) is the `processAnimationStateChanges` equivalent:
+  sequence-id change restarts, removals ease out, zero UUIDs skipped,
+  failed loads retried after 30 s (max 3) while still wanted;
+  `AnimationBlending` applies the viewer's blend rule (per-channel
+  capped running weighted average, newest-first within equal
+  priority, 6 joint states per joint per frame; the O4 note's
+  position table transposes its shares against its own quoted
+  llpose.cpp formula — the formula governs). Assets are
+  runtime-fetched via `AnimationFetcher` over the ViewerAsset cap
+  (`?animatn_id=`) — never bundled; all 118 built-in fixtures decode
+  locally (118/118, 1,946 joint entries, exactly the kit's 4 dummy
+  entries). Outbound: `Messages.agentAnimation` with 0-byte TypeData.
+  Not in AV-5: IK constraint application, hand-pose / emote delivery
+  to a character layer, renderer consumption (AV-8). 38 AV-5 tests;
+  non-socket suite 300 tests with only the pre-existing
+  TeleportSessionLifecycleTest timing flake (proven against the
+  pre-AV-5 baseline under the same load).
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).
