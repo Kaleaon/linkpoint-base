@@ -62,7 +62,13 @@ order.*
   (Low 158, zerocoded) + `Msg.AvatarAnimation` (High 20, unencoded)
   constants and `Messages.parse` arms; live-grid appearance traffic
   is no longer dropped as `Unhandled`. Spec:
-  linkpoint-design/avatar-kit/IMPLEMENTATION.md. AV-2 next.
+  linkpoint-design/avatar-kit/IMPLEMENTATION.md.
+  AV-2 DONE (2026-11-28): the full 133-bone Bento skeleton + 26
+  collision volumes (`AvatarSkeleton`, generated from the official
+  skeleton XML; the trunk's BACK volume is dropped — it is not in
+  the official file) and the 253-param transmitted table
+  (`VisualParams`: ascending-ID wire order, group 0 + group 3, the
+  shared 664 Pop_Eye twin excluded, viewer quantization). AV-3 next.
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).

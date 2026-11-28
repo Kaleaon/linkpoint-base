@@ -107,7 +107,8 @@ class RiggedMeshTest {
 
     @Test fun jointsOutsideTheStandardSkeletonAreReportedNotRejected() {
         val m = LlMesh.decode(Wire.riggedLimbMesh(listOf("mPelvis", "L_UPPER_ARM", "tail_01", "mFaceJaw")))
-        assertEquals(listOf("tail_01", "mFaceJaw"), m.skin!!.unknownJoints)
+        // Since AV-2's full Bento table, mFaceJaw is a standard joint; only the invented tail_01 is outside.
+        assertEquals(listOf("tail_01"), m.skin!!.unknownJoints)
         assertTrue(AvatarSkeleton.isKnown("mHead")); assertTrue(AvatarSkeleton.isKnown("BELLY")); assertFalse(AvatarSkeleton.isKnown("nonsense"))
     }
 
