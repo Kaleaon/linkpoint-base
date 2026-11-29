@@ -148,7 +148,14 @@ order.*
    (item 6's chunk, main session, 2026-11-28): `LlsdBinary` moved
    to commonMain with the ByteBuffer codec — see item 6's landing
    note; its `'u'` values are the common `Uuid`, matching this
-   item's `Llsd` value model.
+   item's `Llsd` value model. Step-4 Windlight remainder —
+   bundled-resource loader seam — IN PROGRESS (main session at
+   Joe's direction, 2026-11-28): design landed in-repo as
+   docs/RESOURCE-LOADER-DESIGN.md (Apple-goal session 223 draft);
+   one `readBundledResource` expect (the tree's 4th) + JVM /
+   Apple / Linux / mingw actuals, then `Windlight` +
+   `RegionEnvironment` move to commonMain — the last step-4
+   files still gated.
 5. **MessageDigest seam** — DONE (main session at Joe's direction, 2026-11-28; design + initial claim: goal:linkpoint-viewer-for-apple-platforms-continual-development, session 215) — hand-rolled common MD5 + SHA-256 (`app.linkpoint.core.digest.Digests`), no expect/actual, no third-party lib; MD5 is wire-mandated, SHA-256 is a storage key. `AccountKey` moved to commonMain on `Digests.sha256Hex`, its test to commonTest with the pinned storage vector (`35e7e6f1…`) now asserted. `LoginClient.md5Hex` delegates to `Digests` and the design §6 wire vectors are pinned in `LoginTest` — `Login.kt` itself stays in jvmMain until seams #3/#4 let it move, but no `java.security.MessageDigest` remains anywhere in main code (grep-verified, so the design's step-3 end-state is reached). Published vectors all pass: RFC 1321 suite + million-'a', FIPS 180-4 examples, the §6 boundary/wire vectors, and the password fix's cross-checks (full password `097a1d48…`, truncated form `a7e79b56…`). Non-socket suite 397 tests green.
 6. **ByteBuffer codec seam** — LANDED (main session at Joe's direction, 2026-11-28) — the message codec's `ByteBuffer` use to
    a common byte buffer abstraction. Design + implementation-landing
