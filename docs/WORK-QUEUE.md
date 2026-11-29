@@ -169,6 +169,16 @@ order.*
    seam-queue item 1–9 has landed its surface; the remaining
    commonMain move work is the ViewerSession chunk and its
    dependency web — the queue's last move chunk.
+   **ViewerSession chunk CLAIMED (main session at Joe's
+   direction, 2026-11-28) — IN PROGRESS:** step 8 of this item
+   (= seam #3's step 8): `ViewerSession` and its dependency web
+   (`Models`, `ObjectDecoder`, `SceneStore`, the `SoundScene`
+   cluster incl. `SoundFetcher`'s move, `Circuit`, `Messages`,
+   and the scene leftovers they gate) → commonMain, in
+   dependency order, each file on its landed seams (#1 UUID
+   ride-alongs, #6 cursor, #7 clock swaps, #8 concurrency
+   surface, #9 exception precedent). Per-file audit first; only
+   files the audit proves ungated move.
 5. **MessageDigest seam** — DONE (main session at Joe's direction, 2026-11-28; design + initial claim: goal:linkpoint-viewer-for-apple-platforms-continual-development, session 215) — hand-rolled common MD5 + SHA-256 (`app.linkpoint.core.digest.Digests`), no expect/actual, no third-party lib; MD5 is wire-mandated, SHA-256 is a storage key. `AccountKey` moved to commonMain on `Digests.sha256Hex`, its test to commonTest with the pinned storage vector (`35e7e6f1…`) now asserted. `LoginClient.md5Hex` delegates to `Digests` and the design §6 wire vectors are pinned in `LoginTest` — `Login.kt` itself stays in jvmMain until seams #3/#4 let it move, but no `java.security.MessageDigest` remains anywhere in main code (grep-verified, so the design's step-3 end-state is reached). Published vectors all pass: RFC 1321 suite + million-'a', FIPS 180-4 examples, the §6 boundary/wire vectors, and the password fix's cross-checks (full password `097a1d48…`, truncated form `a7e79b56…`). Non-socket suite 397 tests green.
 6. **ByteBuffer codec seam** — LANDED (main session at Joe's direction, 2026-11-28) — the message codec's `ByteBuffer` use to
    a common byte buffer abstraction. Design + implementation-landing
