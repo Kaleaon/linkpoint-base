@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.datetime.Clock
 
 /** A downloaded sound: the Ogg Vorbis file itself (for the platform's decoder) and what we learned from its headers. */
 class Sound(val id: UUID, val bytes: ByteArray, val info: OggInfo)
@@ -26,14 +27,15 @@ class SoundFetcher(
     private val maxCacheBytes: Long = 24L * 1024 * 1024,
     private val maxBytesPerSound: Int = 4 * 1024 * 1024,
     private val retryAfterMs: Long = 30_000,
-    private val clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     maxConcurrent: Int = 4,
 ) : SoundAssets {
     private val gate = Semaphore(maxConcurrent)
     // Seam #8's lock form (docs/CONCURRENCY-SEAM-DESIGN.md §3), applied
-    // in place: this file's move to commonMain still waits on the
-    // SoundAssets interface's home (SoundScene) and its
-    // System::currentTimeMillis default clock (seam #7).
+    // in place, and seam #7's clock default above
+    // (docs/DATETIME-SEAM-DESIGN.md §4 rule 1): this file's move to
+    // commonMain now waits only on the SoundAssets interface's home
+    // (SoundScene, gated on the jvmMain scene model).
     private val lock = SynchronizedObject()
     private class Entry(val result: CompletableDeferred<Result<Sound>>, var at: Long = 0L)
     private val entries = object : LinkedHashMap<UUID, Entry>(64, 0.75f, true) {}

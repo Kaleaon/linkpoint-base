@@ -1,5 +1,6 @@
 package app.linkpoint.core.tools
 
+import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -74,7 +75,9 @@ object Contacts {
     fun encode(list: Collection<Contact>): String = json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Contact.serializer()), list.toList())
 
     /** Stored data is not trusted: unusable records are dropped, fields are clamped, links re-validated. */
-    fun decode(text: String?, now: Long = System.currentTimeMillis()): List<Contact> {
+    // Seam #7 (docs/DATETIME-SEAM-DESIGN.md §4 rule 1): the wall-clock
+    // default is Clock.System epoch millis; the value stays a Long.
+    fun decode(text: String?, now: Long = Clock.System.now().toEpochMilliseconds()): List<Contact> {
         if (text.isNullOrBlank()) return emptyList()
         val raw = try { json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Contact.serializer()), text) } catch (_: Exception) { return emptyList() }
         val seen = HashSet<String>()

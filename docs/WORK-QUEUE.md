@@ -185,16 +185,36 @@ order.*
    re-run clean; the documented TextureTest load flake fired
    once, green in isolation); live-verified against the local
    OpenSim (login + 10 caps).
-7. **java.time → kotlinx-datetime** — IN PROGRESS (main session at
-   Joe's direction, 2026-11-28) — design landed in-repo with the
-   claim: docs/DATETIME-SEAM-DESIGN.md (reconciling the Apple-goal
-   session-214/225 draft and the Windows-goal session-7 draft;
-   version pin verified at landing: kotlinx-datetime 0.6.2, the
-   last stable of the designed API line, SHA-1-checked against
-   Maven Central). Scope: the dependency + `Ics`, `Contacts`,
-   `Particles`, `ErrorRecoveryManager` → commonMain +
-   `SoundFetcher`'s clock default in place; Circuit / Models /
-   ViewerSession swaps ride their own moves.
+7. **java.time → kotlinx-datetime** — LANDED (main session at Joe's
+   direction, 2026-11-28) — design: docs/DATETIME-SEAM-DESIGN.md
+   (reconciling the Apple-goal session-214/225 draft and the
+   Windows-goal session-7 draft; its implementation-landing
+   section is the full record). Dependency:
+   `org.jetbrains.kotlinx:kotlinx-datetime:0.6.2` in commonMain
+   (the last stable of the designed API line — 0.7+ re-bases on
+   kotlin.time stdlib types; the JVM jar was fetched from Maven
+   Central and SHA-1-verified against the published checksum).
+   Moved to commonMain: `Ics` (kotlinx `Instant`/`Clock`, manual
+   UTC field formatting, the code-point fold rewrite),
+   `Contacts` (epoch-millis default), `Particles` (monotonic
+   seed from a shared `TimeSource` origin mark + its seam-#1
+   UUID ride-along), `ErrorRecoveryManager` (kotlinx timestamps,
+   `Uuid.random()` ids, seam-#8 `SynchronizedObject` queue lock,
+   common `simpleName`). Applied in place: `SoundFetcher`'s
+   clock default — its move now waits only on the `SoundScene`
+   web (the jvmMain scene model). Tests: the Ics + Contacts
+   halves of `ToolsTest` moved to commonTest as `ToolsCommonTest`
+   (assertions verbatim) + the design's §6 date vectors and the
+   fold corpus (astral pairs, lone surrogates); a differential
+   probe ran the JVM original against the rewrite over 524 fold
+   cases + 13 date vectors + 10 `Instant.toString` shapes —
+   byte-identical. Still riding their own moves (one-line swaps,
+   design §5 step 2): Circuit ×4, `Models.startedAt`,
+   ViewerSession's animation-clock lambda. **ViewerSession has
+   no unlanded seam left** — items 1–9 have all landed their
+   surfaces; its move is its own chunk's in-file work (see the
+   design doc §7). Non-socket suite 462 (460 + 2 net new);
+   live-verified against the local OpenSim (login + 10 caps).
 8. **Concurrency primitives** — LANDED (main session at Joe's direction, 2026-11-28) — `ConcurrentHashMap` / atomics to
    common equivalents. Design: docs/CONCURRENCY-SEAM-DESIGN.md
    (Windows-goal session 8 draft, landed in-repo with the claim;
@@ -235,8 +255,9 @@ order.*
    call). Still gated, with the design doc's §5 corrected:
    `LlMesh` + `AssetFetcher` on `LlsdBinary` (items 1 + 6 —
    AssetFetcher's ConcurrentHashMap caches ride its own move
-   chunk); `Particles`/`Contacts` on item 7 clock defaults (their
-   #9 swaps landed in place). Non-socket suite 446 (423 + 23 new);
+   chunk); `Particles`/`Contacts` were on item 7 clock defaults
+   (their #9 swaps landed in place) — both moved with item 7's
+   landing, below. Non-socket suite 446 (423 + 23 new);
    live-verified against the local OpenSim (login + 10 caps).
 
 ## After the seams

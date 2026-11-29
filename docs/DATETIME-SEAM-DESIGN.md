@@ -252,3 +252,95 @@ rather than silently shifting every calendar notice by a timezone.
   Gradle-capable host, and the mingwX64/linuxX64 standalone
   native compile of the moved files, follow the established
   owed-check pattern of the prior seams.
+
+## Implementation landing (2026-11-28, main session)
+
+Landed as designed, with the §3 reconciliations. Claim commit
+landed this doc + the WORK-QUEUE claim first, per the pattern.
+
+**Dependency.** `kotlinx-datetime:0.6.2` declared in
+`build.gradle.kts` commonMain; the JVM jar sits in `build-jars/`
+(SHA-1 `f177b43c…`, matching Maven Central's published checksum,
+fetched at landing). Maven Central metadata at landing listed
+the line up to 0.8.0; §3 records why the designed API line's
+last stable (0.6.2) is the pin.
+
+**Moved to commonMain** (all `git mv`, edits only as listed):
+
+- `tools/Ics.kt` — kotlinx `Instant` + `Clock.System.now()`
+  default; `date()` is §3's manual UTC field formatting;
+  `end.isAfter(start)` → `end > start`; `fold()` is the §4
+  rule-6 unit walk (`unitAt`: pair = 2 chars/4 bytes, unpaired
+  surrogate = 1 byte, `setLength(0)` → `clear()`).
+- `tools/Contacts.kt` — the `now` default is
+  `Clock.System.now().toEpochMilliseconds()` (rule 1); nothing
+  else changed (seam #9's `WebAddress` was already in place).
+- `scene/Particles.kt` — seed default reads the file-private
+  `seedOrigin.elapsedNow().inWholeNanoseconds` (rule 5, §3's
+  correction of the draft formula); the seam-#1 ride-along took
+  `textureId`/`targetId` and `Cursor.uuid()` to the common
+  `Uuid`. The two test assertions on `textureId`
+  (`MeshAndSceneTest`, `ObjectCodecTest`) bridge via
+  `Uuid.toJava()`; `ObjectDecoder` (jvmMain) consumes `parse()`
+  unchanged.
+- `net/ErrorRecoveryManager.kt` — timestamps →
+  `Clock.System.now().toString()`, ids → `Uuid.random().toString()`,
+  the six `synchronized(retryQueue)` blocks → seam #8's
+  `SynchronizedObject` form, `e::class.java.simpleName` →
+  `e::class.simpleName`. Its test stays in jvmTest unchanged.
+
+**Applied in place:** `audio/SoundFetcher.kt`'s clock default →
+`{ Clock.System.now().toEpochMilliseconds() }`, and its seam
+comment updated: the move now waits only on the `SoundScene`
+web (`SceneStore`/`SimObject`, jvmMain scene model).
+
+**Tests.** jvmTest `ToolsTest` split: the two Ics tests and the
+three Contacts tests moved to commonTest as `ToolsCommonTest`
+(kotlin.test forms, assertions verbatim; `Instant.EPOCH` →
+`Instant.fromEpochSeconds(0)`; the fold byte count via
+`encodeToByteArray()`), plus two new tests — `icsDateVectors`
+(the §6 table + the sub-second drop) and
+`icsFoldHandlesAstralAndLoneSurrogates` (pair straddling the
+boundary wraps whole, pair landing exactly on 75 does not fold,
+lone surrogate counts 1 byte, folding is lossless). `ToolsTest`
+keeps only the MapTiles test.
+
+**Differential probe (pre-landing, the §4 rule-6 proof).** The
+JVM original (from git) and the rewrite ran side by side over
+524 fold cases (hand corpus: ASCII boundaries at 74/75/76, é,
+CJK, combining marks, astral pairs at every boundary position,
+lone high/low surrogates, plus 500 seeded fuzz strings over a
+unit alphabet including unpaired surrogates), 13 date vectors
+(the §6 table, leap days incl. 2000-02-29, 1900-03-01,
+fractional seconds, years 1000/9999, pre-epoch) and 10
+`Instant.toString` fractional shapes (0/1/2/3/4/6/9 digits,
+trailing-zero forms) — **all byte-identical**. Probe kept at
+`~/workspace/linkpoint-seam7/` (Probe.kt, OldIcs.kt).
+
+**Verification.** Common-source audit: commonMain compiled
+alone shows exactly the three by-design `expect` errors
+(`platformName`, `createHttp`, `createUdpSocket`) — no moved
+file touches a JVM type. Non-socket suite, run once with the
+standing exclusions: **OK (462 tests)** — 460 baseline, the
+five moved ToolsTest methods out of jvmTest, seven
+ToolsCommonTest tests in (+2 net). Neither known flake fired.
+Live proof: production `LoginClient.login` + `Caps.fetch`
+against the local OpenSim with the moved code — agent
+`602328bc-15b7-4a9b-b81a-27005d389ff4`, 20 skeleton folders,
+exactly the 10 expected caps, first attempt. Post-landing grep:
+`java.time` / `System.currentTimeMillis` / `System.nanoTime`
+remain only at the §5 step-2 ride-along sites (Circuit ×4,
+Models ×1, ViewerSession ×1) plus comments. Native compilation
+of the moved files remains JVM-verified only —
+UNVERIFIED-ON-NATIVE, per the standing label; Gradle resolution
+of the pin is owed (§8).
+
+**ViewerSession gate statement (design §7, verified at
+landing).** Every seam ViewerSession was gated on has landed:
+HTTP step 8's prerequisites (items 7 + 8) are both in. What
+remains for its move is in-file work in its own chunk — its
+four `IOException` throws (→ `HttpException`, seam-#9
+precedent), the rule-4 clock lambda, and the file moves of its
+dependency web (`Models.kt`, `ObjectDecoder`, `SceneStore`,
+`SoundScene`) with their UUID ride-alongs. No unlanded seam
+stands in front of it.

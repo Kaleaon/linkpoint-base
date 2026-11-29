@@ -210,7 +210,7 @@ class MeshAndSceneTest {
         assertEquals(86, w.toByteArray().size)
         assertEquals(0.5f, p.burstRate, 1e-4f); assertEquals(1f, p.burstSpeedMin, 1e-4f); assertEquals(2f, p.burstSpeedMax, 1e-4f)
         assertEquals(3, p.burstPartCount); assertEquals(-1f, p.partAcceleration.z, 1e-4f)
-        assertEquals(UUID(3, 4), p.textureId); assertTrue(p.interpColor && p.interpScale && p.emissive)
+        assertEquals(UUID(3, 4), p.textureId.toJava()); assertTrue(p.interpColor && p.interpScale && p.emissive)
         assertEquals(2f, p.partMaxAge, 1e-4f); assertEquals(2f, p.endScaleX, 1e-4f)
         assertNull(ParticleParams.parse(ByteArray(10)))
     }

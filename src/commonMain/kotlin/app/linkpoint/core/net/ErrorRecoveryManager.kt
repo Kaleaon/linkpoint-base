@@ -8,12 +8,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.util.UUID
+import app.linkpoint.base.Uuid
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.datetime.Clock
 
+// Seam #7 (docs/DATETIME-SEAM-DESIGN.md §4 rules 2 + 7): timestamps are
+// kotlinx-datetime Clock.System ISO strings and ids are the common
+// Uuid.random() — both keep the exact string shapes the java.time /
+// java.util versions produced. The retry queue's monitor is seam #8's
+// SynchronizedObject form (docs/CONCURRENCY-SEAM-DESIGN.md §3).
 data class TelemetryEntry(
-    val id: String = UUID.randomUUID().toString(),
-    val timestamp: String = Instant.now().toString(),
+    val id: String = Uuid.random().toString(),
+    val timestamp: String = Clock.System.now().toString(),
     val category: String,
     val code: String,
     val message: String,
@@ -25,12 +32,12 @@ data class DiagnosticError(
     val category: String,
     val message: String,
     val attempts: Int,
-    val timestamp: String = Instant.now().toString(),
+    val timestamp: String = Clock.System.now().toString(),
     val details: Map<String, String>? = null,
 )
 
 data class RetryTask(
-    val id: String = UUID.randomUUID().toString(),
+    val id: String = Uuid.random().toString(),
     val category: String,
     val code: String,
     val description: String,
@@ -53,6 +60,7 @@ class ErrorRecoveryManager(
     val telemetryLogs: StateFlow<List<TelemetryEntry>> = _telemetryLogs.asStateFlow()
 
     private val retryQueue = mutableListOf<RetryTask>()
+    private val retryLock = SynchronizedObject()
 
     companion object {
         private val SENSITIVE_KEYS = setOf(
@@ -129,7 +137,7 @@ class ErrorRecoveryManager(
             action = action,
         )
 
-        synchronized(retryQueue) {
+        synchronized(retryLock) {
             retryQueue.add(task)
         }
 
@@ -170,8 +178,8 @@ class ErrorRecoveryManager(
 
             try {
                 task.action()
-                synchronized(retryQueue) { retryQueue.remove(task) }
-                _isRetrying.value = synchronized(retryQueue) { retryQueue.isNotEmpty() }
+                synchronized(retryLock) { retryQueue.remove(task) }
+                _isRetrying.value = synchronized(retryLock) { retryQueue.isNotEmpty() }
                 logTelemetry(task.category, "${task.code}_SUCCESS", "Task ${task.description} succeeded")
 
                 if (_activeError.value?.code == task.code) {
@@ -183,7 +191,7 @@ class ErrorRecoveryManager(
                     task.category,
                     "${task.code}_FAILURE",
                     "Attempt ${task.attempts} failed for ${task.description}: ${e.message}",
-                    mapOf("error" to (e.message ?: e::class.java.simpleName))
+                    mapOf("error" to (e.message ?: e::class.simpleName))
                 )
 
                 if (task.attempts < task.maxRetries) {
@@ -192,8 +200,8 @@ class ErrorRecoveryManager(
             }
         }
 
-        synchronized(retryQueue) { retryQueue.remove(task) }
-        _isRetrying.value = synchronized(retryQueue) { retryQueue.isNotEmpty() }
+        synchronized(retryLock) { retryQueue.remove(task) }
+        _isRetrying.value = synchronized(retryLock) { retryQueue.isNotEmpty() }
 
         val error = DiagnosticError(
             code = task.code,
@@ -208,7 +216,7 @@ class ErrorRecoveryManager(
     }
 
     suspend fun processRetryQueue() {
-        val tasks = synchronized(retryQueue) { retryQueue.toList() }
+        val tasks = synchronized(retryLock) { retryQueue.toList() }
         if (tasks.isEmpty() || !_isOnline.value) return
 
         for (task in tasks) {

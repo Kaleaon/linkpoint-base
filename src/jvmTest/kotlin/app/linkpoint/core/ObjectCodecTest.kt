@@ -2,6 +2,7 @@ package app.linkpoint.core
 
 import app.linkpoint.core.mock.*
 import app.linkpoint.core.net.Msg
+import app.linkpoint.core.net.toJava
 import app.linkpoint.core.scene.*
 import java.util.UUID
 import org.junit.Assert.*
@@ -39,7 +40,7 @@ class ObjectCodecTest {
             check(o, s)
             assertEquals("label", o.text)
             assertEquals(UUID(8, 8), o.sculpt!!.assetId); assertEquals(SculptKind.MESH, o.sculpt!!.kind)
-            assertEquals(UUID(9, 9), o.particles!!.textureId)
+            assertEquals(UUID(9, 9), o.particles!!.textureId.toJava())
             val te = o.textures!!
             assertEquals(UUID(1, 2), te.face(0).textureId); assertEquals(2f, te.face(0).repeatU, 1e-4f)
             assertEquals(0.5f, te.face(2).color[3], 0.01f); assertTrue(te.face(2).fullbright); assertFalse(te.face(0).fullbright)

@@ -1,11 +1,21 @@
 package app.linkpoint.core.scene
 
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlin.math.PI
 import kotlin.random.Random
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.time.TimeSource
+
+/**
+ * Seam #7 (docs/DATETIME-SEAM-DESIGN.md §4 rule 5): the monotonic seed
+ * origin — one process-wide mark; a default seed is the monotonic
+ * nanoseconds elapsed since it, which is `System.nanoTime()`'s
+ * semantics. (A mark created at the call site would read ~0 elapsed
+ * and hand every emitter nearly the same seed.)
+ */
+private val seedOrigin = TimeSource.Monotonic.markNow()
 
 /** The legacy particle system block (PSBlock) of an object, decoded. */
 data class ParticleParams(
@@ -16,7 +26,7 @@ data class ParticleParams(
     val burstRate: Float, val burstRadius: Float, val burstSpeedMin: Float, val burstSpeedMax: Float,
     val burstPartCount: Int,
     val angularVelocity: Vec3, val partAcceleration: Vec3,
-    val textureId: UUID, val targetId: UUID,
+    val textureId: Uuid, val targetId: Uuid,
     val dataFlags: Long,
     val partMaxAge: Float,
     val startColor: FloatArray, val endColor: FloatArray,
@@ -78,11 +88,11 @@ data class ParticleParams(
         fun u8(): Int = d[pos++].toInt() and 0xFF
         fun u16(): Int = u8() or (u8() shl 8)
         fun u32(): Long = u16().toLong() or (u16().toLong() shl 16)
-        fun uuid(): UUID {
+        fun uuid(): Uuid {
             var msb = 0L; var lsb = 0L
             repeat(8) { msb = (msb shl 8) or u8().toLong() }
             repeat(8) { lsb = (lsb shl 8) or u8().toLong() }
-            return UUID(msb, lsb)
+            return Uuid(msb, lsb)
         }
         /** Fixed-point: signed values are stored offset by 2^intBits. */
         fun fixed(signed: Boolean, intBits: Int, fracBits: Int): Float {
@@ -104,7 +114,7 @@ class ParticleSprite(val x: Float, val y: Float, val z: Float, val r: Float, val
  * CPU simulation of one object's particle system. The grid sends the parameters; the viewer is
  * responsible for emitting and moving particles.
  */
-class ParticleEmitter(val params: ParticleParams, seed: Long = System.nanoTime(), private val maxLive: Int = 400) {
+class ParticleEmitter(val params: ParticleParams, seed: Long = seedOrigin.elapsedNow().inWholeNanoseconds, private val maxLive: Int = 400) {
     // Seam #9 (§2 9c): kotlin.random.Random — a different sequence than
     // java.util.Random, invisible here (values feed particle jitter only;
     // tests assert counts/ranges, never exact values).
