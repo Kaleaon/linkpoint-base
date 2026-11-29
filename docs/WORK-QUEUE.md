@@ -185,7 +185,16 @@ order.*
    re-run clean; the documented TextureTest load flake fired
    once, green in isolation); live-verified against the local
    OpenSim (login + 10 caps).
-7. **java.time → kotlinx-datetime.**
+7. **java.time → kotlinx-datetime** — IN PROGRESS (main session at
+   Joe's direction, 2026-11-28) — design landed in-repo with the
+   claim: docs/DATETIME-SEAM-DESIGN.md (reconciling the Apple-goal
+   session-214/225 draft and the Windows-goal session-7 draft;
+   version pin verified at landing: kotlinx-datetime 0.6.2, the
+   last stable of the designed API line, SHA-1-checked against
+   Maven Central). Scope: the dependency + `Ics`, `Contacts`,
+   `Particles`, `ErrorRecoveryManager` → commonMain +
+   `SoundFetcher`'s clock default in place; Circuit / Models /
+   ViewerSession swaps ride their own moves.
 8. **Concurrency primitives** — LANDED (main session at Joe's direction, 2026-11-28) — `ConcurrentHashMap` / atomics to
    common equivalents. Design: docs/CONCURRENCY-SEAM-DESIGN.md
    (Windows-goal session 8 draft, landed in-repo with the claim;
