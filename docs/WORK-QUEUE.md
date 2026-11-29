@@ -751,8 +751,33 @@ order.*
   ChangeUserRights (Low 321) + TerminateFriendship arms, a FriendRights
   bit model over the existing `Friend.rightsGiven`/`rightsHas`, and the
   ViewerSession surface (`removeFriend`, `setFriendRights`) with the
-  resulting friends-list/presence updates. **IN PROGRESS
-  2026-11-29 (main session deb2b928-254a-46f1-9057-8b50f23e45c3).**
+  resulting friends-list/presence updates. **LANDED 2026-11-29 (main
+  session deb2b928-254a-46f1-9057-8b50f23e45c3).** Wire shapes verified
+  field-by-field against message_template.msg; semantics against
+  LibreMetaverse's FriendsManager and OpenSim's FriendsModule /
+  LLClientView: rights bits are see-online 1, see-on-map 2,
+  modify-objects 4; a login buddy's `buddy_rights_given` is the set the
+  friend holds over us (`rightsGiven`), `buddy_rights_has` the set we
+  hold over them (`rightsHas`). Removal applies locally on send with a
+  friend-list guard (no confirmation exists); rights do NOT apply on
+  send — the grid's ChangeUserRights echo updates `rightsGiven`, and a
+  block naming us updates the granter's `rightsHas` (LibreMetaverse's
+  two-branch rule). Parity fix riding along: the friendship-accepted IM
+  arm now seeds the protocol defaults (see-online both ways, online =
+  true — LibreMetaverse + OpenSim agree) instead of 0/0/null. Suite 545
+  OK (+8: FriendCodecTest 7, FriendSessionTest 1 end-to-end over a
+  scripted socket). Live (local OpenSim; a second account "Linkpoint
+  Friend" seeded directly in the grid's SQLite with an accepted
+  friendship both ways): production login + 11 caps, the buddy list
+  carried the friend at given=1/has=1; via the native one-way UDP
+  helper (this VM refuses JVM UDP sends), GrantUserRights(5) stored
+  Flags=5 on the grid's Friends row and TerminateFriendship deleted
+  both rows; a fresh login's buddy list came back empty. Inbound legs
+  (a friend terminating or re-granting, arriving live) are covered by
+  the scripted-socket session test; live round-trip stays pending a
+  capable host. Shells consume `ViewerSession.friends` +
+  `removeFriend`/`setFriendRights` on their next builds; no shell
+  changes in this chunk.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
