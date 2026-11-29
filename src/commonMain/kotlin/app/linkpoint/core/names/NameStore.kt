@@ -61,16 +61,71 @@ data class PeopleHit(
 }
 
 /**
- * DirFindQuery's QueryFlags bits for the searches this chunk sends
- * (LibreMetaverse's DirFindFlags). The remaining bits (events, groups,
- * land…) belong to the directory-search entry (U-25), not to name
- * resolution.
+ * DirFindQuery's QueryFlags bits — the complete set, completed by
+ * U-25. The values are the official viewer's llqueryflags.h
+ * (DFQ_*), which LibreMetaverse's DirFindFlags matches bit for bit;
+ * both were checked against each other for every constant here.
+ * One query carries exactly one database bit (PEOPLE / EVENTS /
+ * GROUPS / DATE_EVENTS) plus modifiers: the maturity includes say
+ * which ratings may appear, the sort/limit bits steer the land and
+ * places forms.
  */
 object DirFindFlags {
     /** Query the people database. */
     const val PEOPLE = 1
     /** Restrict a people query to online agents. */
     const val ONLINE = 2
+    /** Query the events database (the pre-1.21 form; the modern events search uses [DATE_EVENTS]). */
+    const val EVENTS = 8
+    /** Query the groups database. */
+    const val GROUPS = 16
+    /** Query the events database by date — the events search form the viewer sends. */
+    const val DATE_EVENTS = 32
+    /** Land/places: only land owned by the querying agent. */
+    const val AGENT_OWNED = 64
+    /** Land: only parcels for sale. */
+    const val FOR_SALE = 128
+    /** Land/places: only land owned by a group. */
+    const val GROUP_OWNED = 256
+    /** Sort by dwell (traffic) — the places search always carries it (the viewer's queryCore adds it). */
+    const val DWELL_SORT = 1024
+    /** Only PG regions. */
+    const val PG_SIMS_ONLY = 2048
+    /** Only parcels with a snapshot picture. */
+    const val PICTURES_ONLY = 4096
+    /** Only PG events. */
+    const val PG_EVENTS_ONLY = 8192
+    /** Only Mature regions. */
+    const val MATURE_SIMS_ONLY = 16384
+    /** Sort ascending (land searches; results are otherwise pre-sorted descending). */
+    const val SORT_ASC = 32768
+    /** Sort by sale price (land searches). */
+    const val PRICES_SORT = 65536
+    /** Sort by price per square metre (land searches). */
+    const val PER_METER_SORT = 131072
+    /** Sort by parcel area (land searches). */
+    const val AREA_SORT = 262144
+    /** Sort by name (land searches). */
+    const val NAME_SORT = 524288
+    /** Land: only parcels at or under the query's price limit. */
+    const val LIMIT_BY_PRICE = 1048576
+    /** Land: only parcels at or over the query's area limit. */
+    const val LIMIT_BY_AREA = 2097152
+    /** Legacy mature filter; does not combine with the INCLUDE_* bits. */
+    const val FILTER_MATURE = 4194304
+    /** Legacy PG-parcels-only filter; does not combine with the INCLUDE_* bits. */
+    const val PG_ONLY = 8388608
+    /** Include PG-rated results (the 1.23+ maturity-include form). */
+    const val INCLUDE_PG = 16777216
+    /** Include Mature-rated results. */
+    const val INCLUDE_MATURE = 33554432
+    /** Include Adult-rated results. */
+    const val INCLUDE_ADULT = 67108864
+    /** Only Adult regions. */
+    const val ADULT_ONLY = 134217728
+
+    /** The maturity includes both references default a places or events search to. */
+    const val INCLUDE_ALL_MATURITIES = INCLUDE_PG or INCLUDE_MATURE or INCLUDE_ADULT
 }
 
 /**

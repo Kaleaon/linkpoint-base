@@ -1226,15 +1226,100 @@ order.*
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
 - **U-25 Directory search — people / places / events (design
-  §14) — IN PROGRESS 2026-11-29 (main session).** Completing
-  the DirFind family on top of U-17's people path: DirPlacesQuery
-  (Low 33) → DirPlacesReply (Low 35) and the events form of
-  DirFindQuery → DirEventsReply (Low 37), the full DirFindFlags
-  bit set, a DirectoryStore holding the latest page per kind,
-  and session verbs `searchPlaces` / `searchEvents` beside the
-  existing `searchPeople`. Groups / classifieds / land are not
-  named in §14's U-25 letter and stay out of this chunk
-  (recorded at landing).
+  §14) — LANDED 2026-11-29 (main session).** The Search
+  screen's core query path now exists for the three categories
+  §14 names. Reference behaviour, established from sources
+  before design (official viewer @ develop — llqueryflags.h,
+  llpaneldirplaces.cpp, llpaneldirevents.cpp, and the viewer's
+  current message_template.msg, fetched 2026-11-29 —
+  LibreMetaverse, and OpenSimulator 0.9.3; the viewer wins
+  every disagreement): directory search is a UDP-only
+  mechanism — no capability answers a directory query anywhere
+  in the references (LibreMetaverse's only search-named caps,
+  SearchStatRequest / SearchStatTracking, report web-search
+  result clicks and return nothing), and the local grid's live
+  cap set confirms it (12 caps, none search-related). People
+  and events share DirFindQuery (Low 31): people by the People
+  flag (U-17's path, unchanged), events by DateEvents with the
+  query text packed `"<day>|<category>|<text>"` exactly as
+  LLPanelDirEvents packs it (day "u" for upcoming, or a signed
+  relative-day count). Places have their own message,
+  DirPlacesQuery (Low 33), with the viewer's shape: flags
+  always carrying the maturity includes, a ParcelCategory S8
+  (Any = −1), SimName always empty (the viewer never queries
+  by region name), and empty text legitimate. Replies:
+  DirPeopleReply (Low 36, U-17), DirPlacesReply (Low 35 —
+  count-prefixed QueryData, the first QueryID wins),
+  DirEventsReply (Low 37 — QueryData is a SINGLE block: the
+  stale Linden template copy says Variable, but the viewer's
+  current template and LibreMetaverse's both say Single, and
+  a Variable parse would misalign every field after the query
+  id; viewer + libomv govern). StatusData carries the
+  STATUS_SEARCH_* bits (banned word / short string / found
+  none / search disabled, plus per-kind bits); the core
+  surfaces the raw status and the typed DirSearchStatus
+  predicates. Correlation is by query id against the
+  outstanding waits — a reply naming no live query is stale
+  and drops, as in the viewer ("data from an old query") and
+  libomv's handlers. Paging is QueryStart in steps of 100; a
+  reply page carries up to 101 hits and the 101st is the
+  more-pages signal (the viewer's showNextButton rule,
+  OpenSim's ≤101 slice). OpenSim support, from its sources:
+  BasicSearchModule answers DirFindQuery for PEOPLE and
+  GROUPS only; DirPlacesQuery is raised by LLClientView but
+  no module subscribes, so it is never answered; the events
+  flag has no branch and drops silently. Built: `DirFindFlags`
+  completed to the full llqueryflags.h set (it previously
+  carried only the people subset); a new
+  `core/directory/Directory.kt` — PlaceHit / EventHit /
+  DirEventFlags / ParcelCategory / EventCategory /
+  DirSearchStatus / DirectoryPage (hasMore = the extra hit) /
+  DirectoryStore holding the latest page per kind (a separate
+  store beside NameStore on purpose: an identity cache and a
+  search-results surface have different lifetimes and
+  consumers, and PeopleHit stays the one people model);
+  `Messages.dirPlacesQuery` plus DirPlacesReply /
+  DirEventsReply parsers (parse failures degrade to
+  Unhandled); session verbs `searchPlaces(text, queryStart,
+  category, flags)` and `searchEvents(text, queryStart, day,
+  category, flags)` returning `DirectoryPage` or null on the
+  15 s no-answer timeout (an answered empty page is a page,
+  not null), with `searchPeople` now also publishing its page
+  into the store. Deferred, NOT in §14's letter: groups
+  search (DirFindQuery Groups flag → DirGroupsReply Low 38),
+  classifieds (DirClassifiedQuery Low 39 / DirClassifiedReply
+  Low 41), and land (DirLandQuery Low 48 / DirLandReply
+  Low 50, reply UDPDeprecated) — the flags and message ids
+  are recorded here and in Directory.kt for the chunk that
+  takes them. Tests: 20 new (DirectoryCodecTest 12 — full
+  flag/category/status constants, places-query read-backs
+  incl. category −1 → 0xFF, the events text packing asserted
+  on the wire bytes, both reply parsers, a hand-assembled
+  67-byte golden DirPlacesReply, the first-QueryID /
+  first-Status rule against OpenSim's per-hit StatusData
+  shape, unsigned U32 widening; DirectoryStoreTest 2;
+  DirectorySessionTest 6 — scripted-socket round trips,
+  pagination with a zerocoded 101-hit reply in the shape a
+  grid actually sends, stale-reply drop, events defaults,
+  people publishing). Suite 675 → 695, counted from the
+  on-disk junit log (the full run's only two failures were
+  bugs in the new tests themselves — a NUL-inclusive length
+  assertion and a raw 101-hit packet no real grid sends —
+  both fixed and re-verified in a targeted 32-test run with
+  the neighbouring name tests). Native: konanc linux_x64
+  over all 103 sources, rc=0, 0 errors. Live legs against
+  the local grid: (A, JVM/HTTP) production login + caps fetch
+  with the U-25 code — the 12 known caps, none search-related;
+  (B, native helper) the three production-built queries sent
+  from the login's real circuit in one process; the
+  simulator's own log brackets the sends with the circuit
+  registration ("Adding new child scene presence … ViaLogin",
+  "Complete movement") and the closing logout for the same
+  session. The replies are simulator → viewer UDP, which
+  this VM never delivers, so the reply leg rests on the
+  scripted-socket tests — and on this grid places/events
+  replies do not exist to deliver (see the OpenSim support
+  note above). Next: U-26.
 - **U-24 Actionable offers and dialogs (design §14) — LANDED
   2026-11-29 (main session).** Everything another resident or
   object asks of us is now a pending offer with working

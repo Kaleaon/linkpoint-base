@@ -195,6 +195,22 @@ class ViewerSession(
     private val peopleWaits = SynchronizedMap<Uuid, CompletableDeferred<List<app.linkpoint.core.names.PeopleHit>>>()
 
     /**
+     * Directory search (U-25): the latest completed page per kind —
+     * people, places, events — published by [searchPeople],
+     * [searchPlaces] and [searchEvents] as their answers land; see
+     * [app.linkpoint.core.directory.DirectoryStore]. Shells render
+     * the Search screen's directory tabs from it (or just use the
+     * search calls' return values).
+     */
+    val directoryStore = app.linkpoint.core.directory.DirectoryStore()
+
+    /** Places searches in flight, by the query id the grid answers under: (hits, reply status). */
+    private val placesWaits = SynchronizedMap<Uuid, CompletableDeferred<Pair<List<app.linkpoint.core.directory.PlaceHit>, Int>>>()
+
+    /** Events searches in flight, by the query id the grid answers under: (hits, reply status). */
+    private val eventsWaits = SynchronizedMap<Uuid, CompletableDeferred<Pair<List<app.linkpoint.core.directory.EventHit>, Int>>>()
+
+    /**
      * Per-conversation unread counts and typing state (U-18), keyed by
      * the IM session id the chat entries carry; see
      * [app.linkpoint.core.im.ConversationStore] for the counting and
@@ -283,7 +299,7 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
-        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); conversationStore.clear(); transactionHistory.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
+        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); transactionHistory.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
@@ -823,6 +839,17 @@ class ViewerSession(
                 refreshFriendNames()
                 peopleWaits.remove(m.queryId)?.complete(m.hits)
             }
+            is Incoming.PlacesSearchResults -> {
+                // Query correlation is the wait map: a reply whose
+                // query id has no wait outstanding is stale (the
+                // search timed out, or a later page superseded it)
+                // and drops here, exactly as the viewer drops a
+                // reply whose query id names no live search.
+                placesWaits.remove(m.queryId)?.complete(m.hits to m.status)
+            }
+            is Incoming.EventsSearchResults -> {
+                eventsWaits.remove(m.queryId)?.complete(m.hits to m.status)
+            }
             is Incoming.CoarseLocations -> { coarse = m; applyCoarse(m) }
             is Incoming.MoneyBalance -> {
                 if (m.success) _balance.value = m.balance
@@ -1291,7 +1318,85 @@ class ViewerSession(
             peopleWaits.putIfAbsent(queryId, d) ?: d
         }
         circuit!!.send(Messages.dirFindQuery(agentId, sessionId, queryId, q, app.linkpoint.core.names.DirFindFlags.PEOPLE, queryStart))
-        return withTimeoutOrNull(15_000) { wait.await() } ?: run { peopleWaits.remove(queryId); null }
+        val hits = withTimeoutOrNull(15_000) { wait.await() } ?: run { peopleWaits.remove(queryId); return null }
+        // The page joins the directory store (U-25) so shells can
+        // render every search kind from one surface; people replies
+        // carry no StatusData, so the status is 0.
+        directoryStore.recordPeople(app.linkpoint.core.directory.DirectoryPage(queryId, queryStart, hits, 0))
+        return hits
+    }
+
+    /**
+     * Search the places directory for [text] (DirPlacesQuery): one
+     * page of parcel hits, or null when the grid does not answer in
+     * time — grids without a search service (stock OpenSim raises
+     * the query and no module answers it) simply never reply, so a
+     * null here means "search unavailable on this grid", never an
+     * empty result; an answered-but-empty page is a non-null page
+     * with no hits. [text] may be empty (the viewer's places panel
+     * opens with an all-Linden-places query that has none). The
+     * default [flags] are the ones both references send: dwell sort
+     * with all maturities included. Page forward with [queryStart]
+     * += [app.linkpoint.core.directory.DirectoryStore.PAGE_SIZE]
+     * while the returned page's `hasMore` holds. The completed page
+     * also lands in [directoryStore].
+     */
+    suspend fun searchPlaces(
+        text: String,
+        queryStart: Int = 0,
+        category: Int = app.linkpoint.core.directory.ParcelCategory.ANY,
+        flags: Int = app.linkpoint.core.names.DirFindFlags.DWELL_SORT or app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.PlaceHit>? {
+        requireConnected()
+        val queryId = Uuid.random()
+        val wait = placesWaits[queryId] ?: run {
+            val d = CompletableDeferred<Pair<List<app.linkpoint.core.directory.PlaceHit>, Int>>()
+            placesWaits.putIfAbsent(queryId, d) ?: d
+        }
+        circuit!!.send(Messages.dirPlacesQuery(agentId, sessionId, queryId, text.trim(), flags, category, "", queryStart))
+        val (hits, status) = withTimeoutOrNull(15_000) { wait.await() }
+            ?: run { placesWaits.remove(queryId); return null }
+        val page = app.linkpoint.core.directory.DirectoryPage(queryId, queryStart, hits, status)
+        directoryStore.recordPlaces(page)
+        return page
+    }
+
+    /**
+     * Search the events directory (DirFindQuery with the
+     * DateEvents flag): one page of event hits, or null when the
+     * grid does not answer in time (same unavailable-vs-empty rule
+     * as [searchPlaces]). The query text on the wire is the packed
+     * form both references send — `"<day>|<category>|<text>"` —
+     * where [day] is "u" for in-progress and upcoming events or a
+     * signed day offset from today as a decimal string ("0" today,
+     * "1" tomorrow, "-1" yesterday), and [category] an
+     * [app.linkpoint.core.directory.EventCategory] id. [flags] must
+     * keep [app.linkpoint.core.names.DirFindFlags.DATE_EVENTS] set —
+     * it is what makes the query an events query; the default adds
+     * all maturity includes, as the viewer's events panel does.
+     * Page forward like [searchPlaces]; the completed page also
+     * lands in [directoryStore].
+     */
+    suspend fun searchEvents(
+        text: String,
+        queryStart: Int = 0,
+        day: String = "u",
+        category: Int = app.linkpoint.core.directory.EventCategory.ALL,
+        flags: Int = app.linkpoint.core.names.DirFindFlags.DATE_EVENTS or app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.EventHit>? {
+        requireConnected()
+        val queryId = Uuid.random()
+        val wait = eventsWaits[queryId] ?: run {
+            val d = CompletableDeferred<Pair<List<app.linkpoint.core.directory.EventHit>, Int>>()
+            eventsWaits.putIfAbsent(queryId, d) ?: d
+        }
+        val packed = "$day|$category|${text.trim()}"
+        circuit!!.send(Messages.dirFindQuery(agentId, sessionId, queryId, packed, flags, queryStart))
+        val (hits, status) = withTimeoutOrNull(15_000) { wait.await() }
+            ?: run { eventsWaits.remove(queryId); return null }
+        val page = app.linkpoint.core.directory.DirectoryPage(queryId, queryStart, hits, status)
+        directoryStore.recordEvents(page)
+        return page
     }
 
     /**
@@ -2704,6 +2809,7 @@ class ViewerSession(
         appearances.clear()
         groupStore.clear()
         nameStore.clear()
+        directoryStore.clear()
         requestedNames.clear()
         animationPlayer.clear()
         animationAssets.clear()

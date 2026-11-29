@@ -4,6 +4,8 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.GroupInfo
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.money.MoneyTransaction
+import app.linkpoint.core.directory.EventHit
+import app.linkpoint.core.directory.PlaceHit
 import app.linkpoint.core.names.PeopleHit
 import app.linkpoint.core.model.GroupMember
 import app.linkpoint.core.model.GroupNoticeSummary
@@ -232,6 +234,26 @@ sealed class Incoming {
      * zero blocks for an empty or unmatched query.
      */
     data class PeopleSearchResults(val queryId: Uuid, val hits: List<PeopleHit>) : Incoming()
+
+    /**
+     * One packet of a places directory search (DirPlacesReply, Low
+     * 35, zerocoded): the [queryId] the search was started with, its
+     * hits in the dataserver's order, and the reply's [status] (a
+     * [app.linkpoint.core.directory.DirSearchStatus] bit set; the
+     * first StatusData block's value — the viewer reads block 0,
+     * and grids that send one block per hit repeat the value). An
+     * empty hit list is a real answer, as with people.
+     */
+    data class PlacesSearchResults(val queryId: Uuid, val hits: List<PlaceHit>, val status: Int) : Incoming()
+
+    /**
+     * One packet of an events directory search (DirEventsReply, Low
+     * 37, zerocoded): the [queryId] the search was started with, its
+     * hits in the dataserver's order, and the reply's [status] (a
+     * [app.linkpoint.core.directory.DirSearchStatus] bit set, read
+     * like the places one).
+     */
+    data class EventsSearchResults(val queryId: Uuid, val hits: List<EventHit>, val status: Int) : Incoming()
     data class CoarseLocations(val locations: List<IntArray>, val youIndex: Int, val ids: List<Uuid>) : Incoming()
     /**
      * A MoneyBalanceReply (Low 314): the agent's [balance] after the
@@ -472,6 +494,28 @@ object Messages {
             agentData(agentId, sessionId).uuid(queryId).str1(text).u32(flags.toLong() and 0xFFFFFFFFL).s32(queryStart).toByteArray(),
             true,
         )
+
+    /**
+     * Start a places directory query (DirPlacesQuery, Low 33,
+     * zerocoded in the template). QueryData order is the template's:
+     * QueryID, QueryText (Variable 1), QueryFlags U32, Category S8
+     * (a [app.linkpoint.core.directory.ParcelCategory] value),
+     * SimName (Variable 1), QueryStart S32. Places is the one
+     * directory family with its own query message; the official
+     * viewer's places panel sends exactly this shape, always with
+     * an empty SimName (queries by region name are no longer
+     * supported there) — LibreMetaverse's StartDirPlacesSearch
+     * matches it field for field.
+     */
+    fun dirPlacesQuery(
+        agentId: Uuid, sessionId: Uuid, queryId: Uuid, text: String,
+        flags: Int, category: Int, simName: String, queryStart: Int,
+    ) = Outgoing(
+        Msg.DirPlacesQuery,
+        agentData(agentId, sessionId).uuid(queryId).str1(text)
+            .u32(flags.toLong() and 0xFFFFFFFFL).u8(category).str1(simName).s32(queryStart).toByteArray(),
+        true,
+    )
 
     fun moneyBalanceRequest(agentId: Uuid, sessionId: Uuid) =
         Outgoing(Msg.MoneyBalanceRequest, agentData(agentId, sessionId).uuid(NULL_UUID).toByteArray(), true)
@@ -1050,6 +1094,43 @@ object Messages {
                 // QueryReplies order is the template's: AgentID,
                 // FirstName, LastName, Group, Online, Reputation.
                 Incoming.PeopleSearchResults(queryId, List(n) { PeopleHit(r.uuid(), r.str1(), r.str1(), r.str1(), r.bool(), r.s32()) })
+            }
+            Msg.DirPlacesReply -> {
+                r.uuid() // AgentData: our agent id
+                // QueryData is a Variable block in the template (the
+                // viewer's own copy agrees): a count, then that many
+                // QueryIDs of which the first is the query's.
+                val queryBlocks = r.u8()
+                require(queryBlocks > 0) { "DirPlacesReply with no QueryData block" }
+                val queryId = r.uuid()
+                repeat(queryBlocks - 1) { r.uuid() }
+                val n = r.u8()
+                // QueryReplies order is the template's: ParcelID,
+                // Name, ForSale, Auction, Dwell.
+                val hits = List(n) { PlaceHit(r.uuid(), r.str1(), r.bool(), r.bool(), r.f32()) }
+                // StatusData is Variable too; the status is block
+                // 0's (the viewer reads only it). Absent on a
+                // truncated packet — then the status is 0.
+                val status = if (r.remaining >= 1 && r.u8() > 0) r.s32() else 0
+                Incoming.PlacesSearchResults(queryId, hits, status)
+            }
+            Msg.DirEventsReply -> {
+                r.uuid() // AgentData: our agent id
+                // QueryData is a Single block here — no count byte.
+                // (The viewer's current template and LibreMetaverse
+                // agree; a stale Linden template copy says Variable,
+                // which would misalign every field after it.)
+                val queryId = r.uuid()
+                val n = r.u8()
+                // QueryReplies order is the template's: OwnerID,
+                // Name, EventID, Date, UnixTime, EventFlags. The
+                // U32s widen to Long unsigned — an event id or a
+                // timestamp must never go negative.
+                val hits = List(n) {
+                    EventHit(r.uuid(), r.str1(), r.u32(), r.str1(), r.u32(), r.s32())
+                }
+                val status = if (r.remaining >= 1 && r.u8() > 0) r.s32() else 0
+                Incoming.EventsSearchResults(queryId, hits, status)
             }
             Msg.CoarseLocationUpdate -> {
                 val n = r.u8()
