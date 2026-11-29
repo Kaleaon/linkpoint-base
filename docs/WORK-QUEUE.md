@@ -1225,6 +1225,24 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
+- **U-26 Profiles and picks (design §14) — IN PROGRESS
+  (main session, 2026-11-29).** The shared profile surface the
+  shells render: properties (with the first-life fields and
+  image ids the current decode drops), interests, avatar
+  groups, picks list + pick detail, classifieds list + detail,
+  and per-agent notes, behind `ViewerSession.requestProfile`
+  and a `ProfileStore`. Mechanism precedence per the official
+  viewer: the `AgentProfile` capability (GET {cap}/{id}, one
+  LLSD answer carrying properties + groups + picks + notes)
+  when the region offers it, else the UDP family
+  (AvatarPropertiesRequest → properties/interests/groups
+  replies; GenericMessage "avatarpicksrequest" /
+  "pickinforequest" / "avatarclassifiedsrequest" /
+  "avatarnotesrequest"; ClassifiedInfoRequest). Own-profile
+  editing (AvatarPropertiesUpdate / AvatarInterestsUpdate /
+  PickInfoUpdate / PickDelete / classified updates) is
+  outside §14 U-26's letter — inspection + picks + notes —
+  and is not built here.
 - **U-25 Directory search — people / places / events (design
   §14) — LANDED 2026-11-29 (main session).** The Search
   screen's core query path now exists for the three categories
