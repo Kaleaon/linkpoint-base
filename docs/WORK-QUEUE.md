@@ -746,6 +746,13 @@ order.*
   consume `ViewerSession.muteStore` + the session methods on their
   next builds (Mute List screen spec: MUTE LIST · 2050); no shell
   changes in this chunk.
+- **U-16 friend removal and rights (design §14)** — TerminateFriendship
+  (Low 300) + GrantUserRights (Low 320) builders, the inbound
+  ChangeUserRights (Low 321) + TerminateFriendship arms, a FriendRights
+  bit model over the existing `Friend.rightsGiven`/`rightsHas`, and the
+  ViewerSession surface (`removeFriend`, `setFriendRights`) with the
+  resulting friends-list/presence updates. **IN PROGRESS
+  2026-11-29 (main session deb2b928-254a-46f1-9057-8b50f23e45c3).**
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
