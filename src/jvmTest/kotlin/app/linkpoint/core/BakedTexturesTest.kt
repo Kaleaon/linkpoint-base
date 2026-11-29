@@ -60,10 +60,13 @@ class BakedTexturesTest {
             listOf(TextureIndex.TEX_EYES_IRIS, TextureIndex.TEX_EYES_TATTOO, TextureIndex.TEX_EYES_ALPHA),
             BakedTexture.BAKED_EYES.localTextures,
         )
-        // The aux / left-arm / left-leg channels are tattoo-only.
+        // The aux / left-arm / left-leg channels are tattoo-only — and the
+        // dictionary feeds those tattoo slots from WT_UNIVERSAL, not
+        // WT_TATTOO (llavatarappearancedefines.cpp at pin cc3888cf;
+        // corrected 2026-11-28 by the AV-8 baker cross-check).
         for (bake in listOf(BakedTexture.BAKED_LEFT_ARM, BakedTexture.BAKED_LEFT_LEG, BakedTexture.BAKED_AUX1, BakedTexture.BAKED_AUX2, BakedTexture.BAKED_AUX3)) {
             assertEquals(1, bake.localTextures.size)
-            assertEquals(WearableType.TATTOO, bake.localTextures[0].wearableType)
+            assertEquals(WearableType.UNIVERSAL, bake.localTextures[0].wearableType)
             assertFalse(bake.dictionaryUsed)
         }
         // Every local texture is fed by some wearable; no local is a baked output.
@@ -79,13 +82,13 @@ class BakedTexturesTest {
         assertEquals(WearableType.SHIRT, TextureIndex.TEX_UPPER_SHIRT.wearableType)
         assertEquals(WearableType.EYES, TextureIndex.TEX_EYES_IRIS.wearableType)
         assertEquals(WearableType.ALPHA, TextureIndex.TEX_HEAD_ALPHA.wearableType)
-        assertEquals(WearableType.TATTOO, TextureIndex.TEX_LEFT_LEG_TATTOO.wearableType)
+        assertEquals(WearableType.UNIVERSAL, TextureIndex.TEX_LEFT_LEG_TATTOO.wearableType)
         assertEquals(WearableType.UNIVERSAL, TextureIndex.TEX_UPPER_UNIVERSAL_TATTOO.wearableType)
         assertEquals(
             setOf(WearableType.SKIN, WearableType.TATTOO, WearableType.UNIVERSAL, WearableType.ALPHA),
             BakedTexture.BAKED_HEAD.wearableTypes,
         )
-        assertEquals(setOf(WearableType.TATTOO), BakedTexture.BAKED_AUX3.wearableTypes)
+        assertEquals(setOf(WearableType.UNIVERSAL), BakedTexture.BAKED_AUX3.wearableTypes)
         // WT_* ids: 0..16 in declaration order, COUNT 17.
         assertEquals(17, WearableType.COUNT)
         WearableType.entries.forEachIndexed { i, type -> assertEquals(i, type.id) }

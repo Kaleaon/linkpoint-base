@@ -206,6 +206,42 @@ order.*
   TeleportSessionLifecycleTest timing flake (failed in the full
   run, passed 3/3 in isolation — the AV-5-proven flake, not
   chased). Unblocked by Joe's §12.3 option-B pick.
+  AV-8 core side DONE (2026-11-28): the local Bakes-on-Mesh
+  compositing baker — design §14 U-12's core remainder — in
+  commonMain `scene/`. `BakeImage` is the core's minimal decoded
+  raster (1–4 components, row 0 = v0, TextureOps component
+  expansion, GL texel-centre bilinear sampling); `BakeModel` the
+  layer/param/instance types; `BakeTables` the generated tables
+  (all 11 LAD layer sets — 93 layers, 193 params — the three
+  global colours, per-slot wearable types, and each channel's
+  TextureEntry slot + IMG_USE_BAKED_* claim); `BakeCompositor`
+  the engine, reimplemented rule-by-rule from the viewer at pin
+  cc3888cf (lltexlayer.cpp / lltexlayerparams.cpp /
+  lltexglobalcolor.cpp / llrender.cpp / alphamaskF.glsl /
+  llimagetga.cpp): layer-set render order and the IMG_INVISIBLE
+  whole-set rule, findNetColor precedence, calculateTexLayerColor
+  (ADD / MULTIPLY / BLEND — the ramp reads the sex-adjusted
+  effective weight while OP_BLEND folds by the raw weight, the
+  source's asymmetry), the alpha-mask build (clear unless the
+  first param is multiply-blend; add ≈ max, multiply ≈ min;
+  texture-alpha multiply only for 4-component textures;
+  static-mask and net-alpha multiplies), byte-exact
+  decodeAndProcess, masked draws on (DEST_ALPHA,
+  ONE_MINUS_DEST_ALPHA), write_all_channels as BT_REPLACE, the
+  0.004 alpha-mask discard, and renderAlphaMaskTextures' final
+  alpha. Output per channel: the composited RGBA image + its
+  claim. No upload, no renderer work — platform consumption is
+  AV-8's shell side. The tables cross-check caught and fixed an
+  AV-4 transcription error: eight tattoo-named slots
+  (skirt/hair/eyes/left-arm/left-leg/aux1–3) are WT_UNIVERSAL in
+  the dictionary, not WT_TATTOO (BakedTextures.kt + its test
+  corrected). Honest gaps: float accumulation with one output
+  quantise (the viewer quantises per GL draw); the morph-mask
+  geometry readback stays with AV-7's apply path; fetched-texture
+  mask reads follow the viewer's static-mask convention
+  (llimagegl.cpp's GL format mapping was not readable at the
+  pin). 31 baker tests (per-rule hand-derived vectors + table
+  cross-checks); non-socket suite 385 tests, all passing.
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
   passes the same test suite).

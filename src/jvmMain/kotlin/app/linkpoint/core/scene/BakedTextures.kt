@@ -39,9 +39,13 @@ enum class WearableType(val id: Int) {
  * in the appearance TextureEntry block IS one of these ordinals.
  *
  * [wearableType] is the wearable that feeds the slot (`Textures::Textures()`):
- * body paints to WT_SKIN, the *_ALPHA slots to WT_ALPHA, plain *_TATTOO to
- * WT_TATTOO, *_UNIVERSAL_TATTOO to WT_UNIVERSAL. Baked-output slots are fed
- * by no wearable and carry null.
+ * body paints to WT_SKIN, the *_ALPHA slots to WT_ALPHA. The tattoo-named
+ * slots split in the dictionary: head/upper/lower *_TATTOO feed WT_TATTOO,
+ * while skirt/hair/eyes/left-arm/left-leg/aux *_TATTOO are assigned
+ * WT_UNIVERSAL, as are the *_UNIVERSAL_TATTOO slots (verified against
+ * llavatarappearancedefines.cpp at pin cc3888cf by the baker's table
+ * cross-check, AV-8 — an earlier transcription had all of them as
+ * WT_TATTOO). Baked-output slots are fed by no wearable and carry null.
  */
 enum class TextureIndex(val index: Int, val wearableType: WearableType?) {
     TEX_HEAD_BODYPAINT(0, WearableType.SKIN),
@@ -76,14 +80,14 @@ enum class TextureIndex(val index: Int, val wearableType: WearableType?) {
     TEX_HEAD_UNIVERSAL_TATTOO(29, WearableType.UNIVERSAL),
     TEX_UPPER_UNIVERSAL_TATTOO(30, WearableType.UNIVERSAL),
     TEX_LOWER_UNIVERSAL_TATTOO(31, WearableType.UNIVERSAL),
-    TEX_SKIRT_TATTOO(32, WearableType.TATTOO),
-    TEX_HAIR_TATTOO(33, WearableType.TATTOO),
-    TEX_EYES_TATTOO(34, WearableType.TATTOO),
-    TEX_LEFT_ARM_TATTOO(35, WearableType.TATTOO),
-    TEX_LEFT_LEG_TATTOO(36, WearableType.TATTOO),
-    TEX_AUX1_TATTOO(37, WearableType.TATTOO),
-    TEX_AUX2_TATTOO(38, WearableType.TATTOO),
-    TEX_AUX3_TATTOO(39, WearableType.TATTOO),
+    TEX_SKIRT_TATTOO(32, WearableType.UNIVERSAL),
+    TEX_HAIR_TATTOO(33, WearableType.UNIVERSAL),
+    TEX_EYES_TATTOO(34, WearableType.UNIVERSAL),
+    TEX_LEFT_ARM_TATTOO(35, WearableType.UNIVERSAL),
+    TEX_LEFT_LEG_TATTOO(36, WearableType.UNIVERSAL),
+    TEX_AUX1_TATTOO(37, WearableType.UNIVERSAL),
+    TEX_AUX2_TATTOO(38, WearableType.UNIVERSAL),
+    TEX_AUX3_TATTOO(39, WearableType.UNIVERSAL),
     TEX_LEFT_ARM_BAKED(40, null),
     TEX_LEFT_LEG_BAKED(41, null),
     TEX_AUX1_BAKED(42, null),
