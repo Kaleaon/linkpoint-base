@@ -14,6 +14,14 @@ import app.linkpoint.core.inventory.HttpAisTransport
 import app.linkpoint.core.inventory.InventoryOrphans
 import app.linkpoint.core.inventory.InventoryRepository
 import app.linkpoint.core.inventory.UdpInventoryDataSource
+import app.linkpoint.core.im.ScriptPermission
+import app.linkpoint.core.im.destinationFolderId
+import app.linkpoint.core.im.offerResponseDialog
+import app.linkpoint.core.im.parseAgentOfferBucket
+import app.linkpoint.core.im.parseGotoUrlBucket
+import app.linkpoint.core.im.parseGroupInviteBucket
+import app.linkpoint.core.im.parseTaskOfferBucket
+import app.linkpoint.core.im.toRawBytes
 import app.linkpoint.core.model.*
 import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.money.MoneyTransactionType
@@ -779,6 +787,9 @@ class ViewerSession(
                 ChatEntry(nextId(), if (m.sourceType == 2) ChatKind.OBJECT_IM else ChatKind.LOCAL, m.sourceId, m.fromName, m.message, m.chatType, null, false, clock()),
             )
             is Incoming.InstantMessage -> onInstantMessage(m)
+            is Incoming.ScriptDialog -> onScriptDialog(m)
+            is Incoming.ScriptQuestion -> onScriptQuestion(m)
+            is Incoming.LoadUrl -> onLoadUrl(m)
             is Incoming.RegionHandshake -> {
                 circuit?.send(Messages.regionHandshakeReply(agentId, sessionId))
                 circuit?.send(Messages.agentThrottle(agentId, sessionId, login!!.circuitCode))
@@ -1000,10 +1011,50 @@ class ViewerSession(
             // Inventory offers (4 = from an agent, 9 = from a task/object):
             // a muted sender's offers are not surfaced at all — the
             // protocol has no offers flag; the entry's existence is the
-            // block (see MuteFlags).
+            // block (see MuteFlags). A well-formed offer also becomes a
+            // pending offer the shell can accept or decline (U-24). A
+            // malformed agent-offer bucket (not the 17-byte shape) is
+            // dropped whole: the official viewer and LibreMetaverse
+            // both discard it without surfacing anything.
             4, 9 -> if (!muteStore.isMutedAny(from, m.fromName)) {
-                system("${m.fromName} offered you an item: $text")
+                val offer = if (m.dialog == ImDialog.INVENTORY_OFFERED) {
+                    parseAgentOfferBucket(m.binaryBucket)?.let { parsed ->
+                        PendingOffer.Inventory(m.sessionId, from, m.fromName, text, parsed.assetType, parsed.objectId, fromTask = false)
+                    }
+                } else {
+                    PendingOffer.Inventory(m.sessionId, from, m.fromName, text, parseTaskOfferBucket(m.binaryBucket), null, fromTask = true)
+                }
+                if (offer != null) {
+                    system("${m.fromName} offered you an item: $text")
+                    _offers.update { it + offer }
+                }
             }
+            // A group invitation (3): the bucket carries the fee and
+            // the role; a malformed bucket is dropped, as the viewer
+            // drops it. An invitation the grid stored while we were
+            // offline arrives with no transaction id (the session id
+            // is null) — its answer goes by capability, not IM (U-24).
+            3 -> if (!muteStore.isMutedAny(from, m.fromName)) {
+                parseGroupInviteBucket(m.binaryBucket)?.let { bucket ->
+                    val transactionId = m.sessionId.takeIf { it != Uuid.ZERO }
+                    _offers.update { it + PendingOffer.GroupInvite(
+                        transactionId ?: from, from, m.fromName, text, bucket.fee, bucket.roleId,
+                        transactionId, offline = transactionId == null && m.offline != 0,
+                    ) }
+                    system("${m.fromName} invited you to a group: $text")
+                }
+            }
+            // A system offer to open a web page (28): the URL rides
+            // NUL-terminated in the bucket. No protocol reply exists —
+            // accepting just hands the URL to the shell (U-24).
+            28 -> parseGotoUrlBucket(m.binaryBucket)?.let { url ->
+                _offers.update { it + PendingOffer.LoadUrl(Uuid.random(), from, m.fromName, text, url, null, ownerIsGroup = false) }
+                system("${m.fromName} sent a web page offer: $text")
+            }
+            // A message box (1) is display-only — the protocol has no
+            // answer for it — so it reaches the chat model as a system
+            // line and nothing more.
+            1 -> system(text)
             // GroupVote (7) is a proposal/vote notification from a group —
             // not a group notice (those are dialogs 32/37, below).
             7 -> system("Group vote from ${m.fromName}: $text")
@@ -1025,7 +1076,7 @@ class ViewerSession(
                 groupStore.forgetSession(m.sessionId)
                 conversationStore.clearTyping(m.sessionId)
             }
-            22 -> { system("${m.fromName} offered you a teleport: $text"); _offers.update { it + PendingOffer.Lure(m.sessionId, m.fromName, text) } }
+            22 -> { system("${m.fromName} offered you a teleport: $text"); _offers.update { it + PendingOffer.Lure(m.sessionId, from, m.fromName, text) } }
             // Group notices: 32 is a fresh push (announce it), 37 answers
             // our GroupNoticeRequest. Both feed the one notice store.
             32 -> app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { notice ->
@@ -1047,7 +1098,7 @@ class ViewerSession(
                 nameStore.put(app.linkpoint.core.names.AgentName.fromFullName(from, m.fromName))
             }
             40 -> system("${m.fromName} declined your friendship offer")
-            38 -> { system("${m.fromName} sent a friendship offer: $text"); _offers.update { it + PendingOffer.Friend(m.sessionId, m.fromName, text) } }
+            38 -> { system("${m.fromName} sent a friendship offer: $text"); _offers.update { it + PendingOffer.Friend(m.sessionId, from, m.fromName, text) } }
             // Typing indications (41 start / 42 stop, U-18): state for
             // the conversation store, never chat text. (Dialog 41 was
             // previously grouped with the friendship offer above —
@@ -1060,6 +1111,46 @@ class ViewerSession(
             }
             else -> Unit // the notice-attachment receipts (33/34) and unhandled dialogs are not shown
         }
+    }
+
+    /**
+     * A scripted object's dialog (U-24): the official viewer drops it
+     * silently when the object or its owner is muted; otherwise it
+     * becomes a pending offer for the shell to render as a dialog.
+     */
+    private fun onScriptDialog(m: Incoming.ScriptDialog) {
+        if (muteStore.isMutedAny(m.objectId, m.objectName)) return
+        if (m.ownerId != null && muteStore.isMutedAny(m.ownerId, null)) return
+        _offers.update { it + PendingOffer.ScriptDialog(
+            Uuid.random(), m.ownerId ?: m.objectId, m.objectName, m.message,
+            m.objectId, m.ownerId, m.chatChannel, m.buttons,
+        ) }
+    }
+
+    /**
+     * A script permission request (U-24): it becomes a pending offer
+     * the shell presents for a grant/deny answer. A muted object's
+     * questions are suppressed like its dialogs — the viewer purges
+     * queued questions from a source the moment it is muted.
+     */
+    private fun onScriptQuestion(m: Incoming.ScriptQuestion) {
+        if (muteStore.isMutedAny(m.taskId, m.objectName)) return
+        _offers.update { it + PendingOffer.ScriptPermissions(
+            Uuid.random(), m.taskId, m.objectName, m.objectOwner,
+            m.taskId, m.itemId, m.questions, m.experienceId,
+        ) }
+    }
+
+    /**
+     * An object's load-URL offer (U-24): dropped when the object or
+     * its owner is muted (the viewer's rule), else a pending offer.
+     */
+    private fun onLoadUrl(m: Incoming.LoadUrl) {
+        if (muteStore.isMutedAny(m.objectId, m.objectName)) return
+        if (muteStore.isMutedAny(m.ownerId, null)) return
+        _offers.update { it + PendingOffer.LoadUrl(
+            Uuid.random(), m.ownerId, m.objectName, m.message, m.url, m.objectId, m.ownerIsGroup,
+        ) }
     }
 
     /**
@@ -2330,6 +2421,13 @@ class ViewerSession(
         )
     }
 
+    /**
+     * Answer a pending offer with yes (U-24). Each kind sends the
+     * reply its protocol defines — see [declineOffer] for the mirror
+     * image, and the per-kind helpers below for the shapes. The offer
+     * leaves the list either way: offer transaction ids are
+     * single-use, exactly as the viewer's offer records are.
+     */
     fun acceptOffer(offer: PendingOffer) {
         requireConnected()
         when (offer) {
@@ -2343,14 +2441,153 @@ class ViewerSession(
                 val cards = inv.folders.values.firstOrNull { it.typeDefault == 2 }?.id ?: inv.rootId ?: Uuid.ZERO
                 circuit!!.send(Messages.acceptFriendship(agentId, sessionId, offer.id, cards))
             }
+            is PendingOffer.Inventory -> acceptInventoryOffer(offer)
+            is PendingOffer.GroupInvite -> respondToGroupInvite(offer, accept = true)
+            is PendingOffer.ScriptDialog -> respondToScriptDialog(offer, 0)
+            is PendingOffer.ScriptPermissions ->
+                circuit!!.send(Messages.scriptAnswerYes(agentId, sessionId, offer.taskId, offer.itemId, offer.questions))
+            is PendingOffer.LoadUrl -> Unit // no wire reply exists; the shell opens the URL
         }
         _offers.update { list -> list.filterNot { it.id == offer.id } }
     }
 
+    /**
+     * Answer a pending offer with no (U-24). Most kinds have a real
+     * wire form: a friendship decline, a lure decline (IM dialog 24 —
+     * the viewer and LibreMetaverse both send it; this core used to
+     * drop the offer locally only), an inventory decline (dialog +2,
+     * empty bucket), a group-invitation decline, and a permission
+     * denial (ScriptAnswerYes carrying no permissions — denial is a
+     * reply, not silence). Script dialogs and load-URL offers have
+     * no decline on the wire: dismissing them is local only.
+     */
     fun declineOffer(offer: PendingOffer) {
         requireConnected()
-        if (offer is PendingOffer.Friend) circuit!!.send(Messages.declineFriendship(agentId, sessionId, offer.id))
+        when (offer) {
+            is PendingOffer.Friend -> circuit!!.send(Messages.declineFriendship(agentId, sessionId, offer.id))
+            is PendingOffer.Lure -> circuit!!.send(Messages.instantMessage(
+                agentId, sessionId, login!!.fullName, offer.fromId, "",
+                dialog = ImDialog.DENY_TELEPORT, sessionIdForIm = offer.id,
+            ))
+            is PendingOffer.Inventory -> sendInventoryOfferResponse(offer, accept = false, destinationFolderId = null)
+            is PendingOffer.GroupInvite -> respondToGroupInvite(offer, accept = false)
+            is PendingOffer.ScriptPermissions ->
+                circuit!!.send(Messages.scriptAnswerYes(agentId, sessionId, offer.taskId, offer.itemId, ScriptPermission.NONE))
+            is PendingOffer.ScriptDialog -> Unit // dismissing a dialog sends nothing (the viewer's ignore path)
+            is PendingOffer.LoadUrl -> Unit
+        }
         _offers.update { list -> list.filterNot { it.id == offer.id } }
+    }
+
+    /**
+     * Choose one button of a script dialog offer (U-24): sends
+     * ScriptDialogReply with the button's index and label, and the
+     * offer leaves the list. An out-of-range index answers nothing.
+     */
+    fun respondToScriptDialog(offer: PendingOffer.ScriptDialog, buttonIndex: Int) {
+        requireConnected()
+        val label = offer.buttons.getOrNull(buttonIndex) ?: return
+        circuit!!.send(Messages.scriptDialogReply(agentId, sessionId, offer.objectId, offer.chatChannel, buttonIndex, label))
+        _offers.update { list -> list.filterNot { it.id == offer.id } }
+    }
+
+    /**
+     * Answer a group notice's inventory attachment (U-24): the same
+     * reply shape as an inventory offer, under the notice's own
+     * transaction id — dialog 33 on accept with the destination
+     * folder's id in the bucket, 34 with an empty bucket on decline.
+     * (The viewer's sendReceiveResponse maps a requested notice,
+     * dialog 37, onto the pushed-notice codes, so one path serves
+     * both.) The reply is addressed to the notice's sender id, which
+     * is how the base's notice model keys it ([GroupNotice.groupId]).
+     * A notice without an attachment answers nothing.
+     */
+    fun respondToGroupNoticeAttachment(notice: GroupNotice, accept: Boolean) {
+        requireConnected()
+        val attachment = notice.attachment ?: return
+        val destination = if (accept) destinationFolderId(_inventory.value, attachment.assetType) else null
+        val bucket = if (accept && destination != null) destination.toRawBytes() else ByteArray(0)
+        circuit!!.send(Messages.instantMessage(
+            agentId, sessionId, login!!.fullName, notice.groupId, "",
+            dialog = offerResponseDialog(ImDialog.GROUP_NOTICE, accept),
+            sessionIdForIm = notice.id, binaryBucket = bucket,
+        ))
+        if (accept && destination != null && destination != Uuid.ZERO) {
+            scope.launch { runCatching { fetchInventoryFolder(destination) } }
+        }
+    }
+
+    /**
+     * Accept an inventory offer (U-24): answer with the accept dialog
+     * and the destination folder's id in the bucket, then fetch that
+     * folder so the item joins the local model — for an agent's offer
+     * the grid has already placed the item; for an object's, the
+     * accept is what creates it.
+     */
+    private fun acceptInventoryOffer(offer: PendingOffer.Inventory) {
+        val destination = destinationFolderId(_inventory.value, offer.assetType) ?: Uuid.ZERO
+        sendInventoryOfferResponse(offer, accept = true, destinationFolderId = destination)
+        if (destination != Uuid.ZERO) scope.launch { runCatching { fetchInventoryFolder(destination) } }
+    }
+
+    /**
+     * The one inventory-offer reply shape (the viewer's
+     * `LLOfferInfo::sendReceiveResponse`; LibreMetaverse's Self_IM
+     * answer is the same): an IM to the offerer under the offer's
+     * transaction id, dialog = the offer's dialog + 1 on accept or
+     * + 2 on decline, the bucket the destination folder's raw id on
+     * accept and empty on decline.
+     */
+    private fun sendInventoryOfferResponse(offer: PendingOffer.Inventory, accept: Boolean, destinationFolderId: Uuid?) {
+        val offerDialog = if (offer.fromTask) ImDialog.TASK_INVENTORY_OFFERED else ImDialog.INVENTORY_OFFERED
+        val bucket = if (accept && destinationFolderId != null) destinationFolderId.toRawBytes() else ByteArray(0)
+        circuit!!.send(Messages.instantMessage(
+            agentId, sessionId, login!!.fullName, offer.fromId, "",
+            dialog = offerResponseDialog(offerDialog, accept),
+            sessionIdForIm = offer.id, binaryBucket = bucket,
+        ))
+    }
+
+    /**
+     * Answer a group invitation (U-24). An online invitation is
+     * answered with an IM to the group (dialog 35 accept / 36
+     * decline) — the viewer sends the literal from-name "name" and
+     * text "message", a quirk LibreMetaverse's handler copies, so we
+     * keep it. An invitation that arrived offline has no transaction
+     * id to answer: the viewer posts `{group}` to the
+     * AcceptGroupInvite / DeclineGroupInvite capability instead, and
+     * can do nothing when the region offers neither — the failure is
+     * surfaced as a notice, not hidden.
+     */
+    private fun respondToGroupInvite(offer: PendingOffer.GroupInvite, accept: Boolean) {
+        val transactionId = offer.transactionId
+        if (transactionId != null || !offer.offline) {
+            circuit!!.send(Messages.instantMessage(
+                agentId, sessionId, "name", offer.fromId, "message",
+                dialog = if (accept) ImDialog.GROUP_INVITATION_ACCEPT else ImDialog.GROUP_INVITATION_DECLINE,
+                sessionIdForIm = transactionId ?: Uuid.ZERO,
+            ))
+            return
+        }
+        val cap = _capabilities.value[if (accept) "AcceptGroupInvite" else "DeclineGroupInvite"]
+        if (cap == null) {
+            _notices.tryEmit(ViewerNotice.Error("This region cannot answer an offline group invitation"))
+            return
+        }
+        scope.launch {
+            try {
+                val body = Llsd.toXml(mapOf("group" to offer.fromId))
+                val r = http.post(cap, body.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
+                val result = if (r.ok) runCatching { Llsd.parseXml(r.body) as? Map<*, *> }.getOrNull() else null
+                if (!r.ok || result?.get("success") == false) {
+                    _notices.tryEmit(ViewerNotice.Error("The group invitation answer was refused (HTTP ${r.status})"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notices.tryEmit(ViewerNotice.Error("Could not answer the group invitation: ${e.message}"))
+            }
+        }
     }
 
     fun refreshBalance() { requireConnected(); circuit!!.send(Messages.moneyBalanceRequest(agentId, sessionId)) }

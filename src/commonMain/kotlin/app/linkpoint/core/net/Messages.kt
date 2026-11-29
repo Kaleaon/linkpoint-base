@@ -28,6 +28,8 @@ object ImDialog {
     /** A group vote / proposal notification. (Not a group notice: notices are 32/37.) */
     const val GROUP_VOTE = 7
     const val TASK_INVENTORY_OFFERED = 9
+    const val TASK_INVENTORY_ACCEPTED = 10
+    const val TASK_INVENTORY_DECLINED = 11
     const val SESSION_ADD = 13
     const val SESSION_OFFLINE_ADD = 14
     /** Start (or join) a group chat session; the session id is the group id. */
@@ -43,6 +45,8 @@ object ImDialog {
     const val ACCEPT_TELEPORT = 23
     const val DENY_TELEPORT = 24
     const val REQUEST_LURE = 26
+    /** A system offer to open a web page; the URL rides in the binary bucket, NUL-terminated. */
+    const val GOTO_URL = 28
     /** A group notice, pushed by the grid. The notice id is the IM session id. */
     const val GROUP_NOTICE = 32
     const val GROUP_NOTICE_INVENTORY_ACCEPTED = 33
@@ -72,6 +76,34 @@ sealed class Incoming {
         val fromGroup: Boolean, val fromAgentId: Uuid, val toAgentId: Uuid, val regionId: Uuid,
         val position: FloatArray, val offline: Int, val dialog: Int, val sessionId: Uuid,
         val timestamp: Long, val fromName: String, val message: String, val binaryBucket: ByteArray,
+    ) : Incoming()
+
+    /**
+     * A scripted object's dialog (ScriptDialog, Low 190): no agent
+     * block — the object names itself in [firstName]/[lastName] and
+     * [objectName]. [ownerId] is null when the grid sent no OwnerData
+     * block (older OpenSim shapes omit it).
+     */
+    data class ScriptDialog(
+        val objectId: Uuid, val firstName: String, val lastName: String, val objectName: String,
+        val message: String, val chatChannel: Int, val imageId: Uuid,
+        val buttons: List<String>, val ownerId: Uuid?,
+    ) : Incoming()
+
+    /**
+     * A script permission request (ScriptQuestion, Low 188):
+     * [questions] is a `ScriptPermission` bit field. [experienceId]
+     * is zero for an ordinary request.
+     */
+    data class ScriptQuestion(
+        val taskId: Uuid, val itemId: Uuid, val objectName: String, val objectOwner: String,
+        val questions: Int, val experienceId: Uuid,
+    ) : Incoming()
+
+    /** An object's offer to open a web page (LoadURL, Low 194). */
+    data class LoadUrl(
+        val objectName: String, val objectId: Uuid, val ownerId: Uuid, val ownerIsGroup: Boolean,
+        val message: String, val url: String,
     ) : Incoming()
 
     data class RegionHandshake(
@@ -375,6 +407,29 @@ object Messages {
 
     fun declineFriendship(agentId: Uuid, sessionId: Uuid, transactionId: Uuid) =
         Outgoing(Msg.DeclineFriendship, agentData(agentId, sessionId).uuid(transactionId).toByteArray(), true)
+
+    /**
+     * Answer a scripted object's dialog (ScriptDialogReply, Low 191):
+     * the object, the channel the dialog listens on, and the chosen
+     * button's index and label (message_template.msg; the official
+     * viewer's callback_script_dialog sends exactly these fields).
+     */
+    fun scriptDialogReply(agentId: Uuid, sessionId: Uuid, objectId: Uuid, chatChannel: Int, buttonIndex: Int, buttonLabel: String) =
+        Outgoing(
+            Msg.ScriptDialogReply,
+            agentData(agentId, sessionId).uuid(objectId).s32(chatChannel).s32(buttonIndex).str1(buttonLabel).toByteArray(),
+            true,
+        )
+
+    /**
+     * Answer a script permission request (ScriptAnswerYes, Low 132):
+     * the permissions being granted, as a `ScriptPermission` bit
+     * field. Denial is this same message with [questions] == 0 — the
+     * official viewer replies either way, and LibreMetaverse's
+     * ScriptQuestionReply agrees.
+     */
+    fun scriptAnswerYes(agentId: Uuid, sessionId: Uuid, taskId: Uuid, itemId: Uuid, questions: Int) =
+        Outgoing(Msg.ScriptAnswerYes, agentData(agentId, sessionId).uuid(taskId).uuid(itemId).s32(questions).toByteArray(), true)
 
     /**
      * End the friendship with [otherId] (TerminateFriendship, Low 300):
@@ -926,6 +981,29 @@ object Messages {
                     fromAgentId = sender,
                 )
             }
+            Msg.ScriptDialog -> {
+                // No AgentData block: the Data block leads. The
+                // OwnerData block is variable and may be absent
+                // entirely on older OpenSim shapes.
+                val objectId = r.uuid()
+                val firstName = r.str1(); val lastName = r.str1(); val objectName = r.str1()
+                val message = r.str2(); val chatChannel = r.s32(); val imageId = r.uuid()
+                val buttons = List(r.u8()) { r.str1() }
+                val ownerId = if (r.remaining > 0) {
+                    val count = r.u8()
+                    if (count > 0) r.uuid().also { repeat(count - 1) { r.uuid() } } else null
+                } else null
+                Incoming.ScriptDialog(objectId, firstName, lastName, objectName, message, chatChannel, imageId, buttons, ownerId)
+            }
+            Msg.ScriptQuestion -> {
+                val taskId = r.uuid(); val itemId = r.uuid()
+                val objectName = r.str1(); val objectOwner = r.str1(); val questions = r.s32()
+                // The Experience block is a single block in the
+                // template; tolerate its absence in older packets.
+                val experienceId = if (r.remaining >= 16) r.uuid() else Uuid.ZERO
+                Incoming.ScriptQuestion(taskId, itemId, objectName, objectOwner, questions, experienceId)
+            }
+            Msg.LoadURL -> Incoming.LoadUrl(r.str1(), r.uuid(), r.uuid(), r.bool(), r.str1(), r.str1())
             Msg.RegionHandshake -> {
                 val flags = r.u32(); val access = r.u8(); val name = r.str1()
                 r.uuid(); r.bool()

@@ -216,7 +216,7 @@ class RegionSwitchTest {
     @Test fun teleportHomeAndLureRequireAConnection() {
         val s = ViewerSession(Caps().http(), CoroutineScope(Dispatchers.Default))
         assertThrows(IllegalStateException::class.java) { s.teleportHome() }
-        assertThrows(IllegalStateException::class.java) { s.acceptOffer(PendingOffer.Lure(Uuid.random(), "x", "y")) }
+        assertThrows(IllegalStateException::class.java) { s.acceptOffer(PendingOffer.Lure(Uuid.random(), Uuid.random(), "x", "y")) }
     }
 
     private fun enableSimulator(sim: FakeSim) =

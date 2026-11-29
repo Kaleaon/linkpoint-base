@@ -229,13 +229,104 @@ data class MediaPlayback(val state: MediaState = MediaState.STOPPED, val timeSec
 
 data class AvatarProfile(val id: Uuid, val about: String, val bornOn: String, val partnerId: Uuid?, val profileUrl: String, val flags: Long)
 
-/** Something another resident asked of us that needs an answer. */
+/**
+ * Something another resident, group, or object asked of us that needs
+ * an answer (U-24). The session collects these in `ViewerSession.offers`;
+ * a shell renders them and answers through `acceptOffer` / `declineOffer`
+ * (plus `respondToScriptDialog` for a dialog's individual buttons and
+ * `respondToGroupNoticeAttachment` for notice attachments, which live
+ * in the group store rather than here).
+ *
+ * [id] is the offer's key in the offers list. Where the protocol gives
+ * the offer a transaction id (teleport lures, friendship, inventory
+ * offers, online group invitations) the key is that id — the viewer's
+ * offer records are single-use in exactly the same way. The script and
+ * URL kinds carry no transaction id, so their key is a local random id
+ * and the protocol identifiers ride along as fields.
+ */
 sealed class PendingOffer {
     abstract val id: Uuid
+    /** Who the offer came from: an agent, a group, or an object, by kind. */
+    abstract val fromId: Uuid
     abstract val fromName: String
     abstract val text: String
-    data class Lure(override val id: Uuid, override val fromName: String, override val text: String) : PendingOffer()
-    data class Friend(override val id: Uuid, override val fromName: String, override val text: String) : PendingOffer()
+
+    /** A teleport lure (IM dialog 22). Accept teleports; decline answers with IM dialog 24. */
+    data class Lure(
+        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
+    ) : PendingOffer()
+
+    /** A friendship offer (IM dialog 38); [id] is the offer's transaction id. */
+    data class Friend(
+        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
+    ) : PendingOffer()
+
+    /**
+     * An inventory offer: dialog 4 from an agent ([fromTask] false,
+     * [objectId] the offered item or folder) or dialog 9 from an
+     * in-world object ([fromTask] true; the protocol names no item id,
+     * so [objectId] is null). [id] is the offer's transaction id.
+     * Accept files the item into its type's folder; decline answers
+     * with the decline dialog and an empty bucket.
+     */
+    data class Inventory(
+        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
+        val assetType: Int, val objectId: Uuid?, val fromTask: Boolean,
+    ) : PendingOffer()
+
+    /**
+     * An invitation to join a group (IM dialog 3), sent from the group
+     * itself: [fromId] is the group id and [fromName] the inviting
+     * member's name as the grid sent it. [fee] and [roleId] decode
+     * from the invitation's binary bucket. An invitation that arrived
+     * offline carries no transaction id ([transactionId] null, and
+     * [id] falls back to the group id as the list key); when
+     * [offline] is set the answer goes through the AcceptGroupInvite
+     * / DeclineGroupInvite capabilities instead of an instant
+     * message — the viewer's rule (offline + no transaction id).
+     */
+    data class GroupInvite(
+        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
+        val fee: Int, val roleId: Uuid, val transactionId: Uuid?, val offline: Boolean,
+    ) : PendingOffer()
+
+    /**
+     * A scripted object's dialog (ScriptDialog, Low 190): [text] is
+     * the dialog's message, [buttons] its button labels in order.
+     * Answering sends ScriptDialogReply with the chosen button's
+     * index and label; dismissing sends nothing (the viewer's
+     * "ignore" path). [fromId] is the object's owner when the grid
+     * sent one, else the object itself.
+     */
+    data class ScriptDialog(
+        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
+        val objectId: Uuid, val ownerId: Uuid?, val chatChannel: Int, val buttons: List<String>,
+    ) : PendingOffer()
+
+    /**
+     * A script permission request (ScriptQuestion, Low 188): the
+     * object [fromName] (task [taskId], script item [itemId]) asks
+     * for the [questions] permission bits (`ScriptPermission`).
+     * Granting and denying both answer with ScriptAnswerYes — denial
+     * is a reply carrying no permissions, not silence. A non-zero
+     * [experienceId] marks an experience-permissions request.
+     */
+    data class ScriptPermissions(
+        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
+        val taskId: Uuid, val itemId: Uuid, val questions: Int, val experienceId: Uuid,
+    ) : PendingOffer()
+
+    /**
+     * An offer to open a web page: from a scripted object (LoadURL,
+     * Low 194 — [objectId] set, [fromId] the owner) or from the
+     * system (IM dialog 28 — [objectId] null). Neither form has a
+     * protocol reply: accepting means the shell opens [url], and the
+     * offer simply leaves the list either way.
+     */
+    data class LoadUrl(
+        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
+        val url: String, val objectId: Uuid?, val ownerIsGroup: Boolean,
+    ) : PendingOffer()
 }
 
 enum class TeleportPhase {

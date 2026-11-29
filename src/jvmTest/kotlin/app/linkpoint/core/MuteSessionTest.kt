@@ -144,10 +144,10 @@ class MuteSessionTest {
             packet(++seq, Msg.ChatFromSimulator, WireWriter().str1(name).uuid(sourceId).uuid(ownerId)
                 .u8(sourceType).u8(1).u8(1).vec3(0f, 0f, 0f).str2(text).toByteArray())
 
-        fun im(dialog: Int, from: Uuid, name: String, text: String, sessionForIm: Uuid) =
+        fun im(dialog: Int, from: Uuid, name: String, text: String, sessionForIm: Uuid, bucket: ByteArray = ByteArray(0)) =
             packet(++seq, Msg.ImprovedInstantMessage, WireWriter().uuid(from).uuid(sessionId)
                 .bool(false).uuid(agent).u32(0).uuid(Uuid.ZERO).vec3(0f, 0f, 0f)
-                .u8(0).u8(dialog).uuid(sessionForIm).u32(0).str1(name).str2(text).bin2(ByteArray(0)).toByteArray())
+                .u8(0).u8(dialog).uuid(sessionForIm).u32(0).str1(name).str2(text).bin2(bucket).toByteArray())
 
         // Local chat: text-muted avatar is dropped, sound-only-muted avatar is not,
         // an unmuted avatar is not, and the flags-0 object's chat is dropped.
@@ -165,8 +165,12 @@ class MuteSessionTest {
         assertTrue(session.chat.value.none { it.text == "muted im" })
 
         // An inventory offer from the text-muted avatar is not surfaced; the friend's is.
-        socket.enqueue(im(4, chatty, "Chatty Resident", "junk item", Uuid(5L, 6L)))
-        socket.enqueue(im(4, friend, "Friendly Resident", "nice item", Uuid(7L, 8L)))
+        // (U-24: a dialog-4 offer needs its 17-byte bucket — type byte + item id — to be a
+        // well-formed offer at all; both senders get valid buckets so the mute gate is
+        // what decides.)
+        val offerBucket = WireWriter().u8(0).uuid(Uuid(9L, 9L)).toByteArray()
+        socket.enqueue(im(4, chatty, "Chatty Resident", "junk item", Uuid(5L, 6L), offerBucket))
+        socket.enqueue(im(4, friend, "Friendly Resident", "nice item", Uuid(7L, 8L), offerBucket))
         await("friend offer surfaced") { session.chat.value.any { it.text.contains("nice item") } }
         assertTrue(session.chat.value.none { it.text.contains("junk item") })
 

@@ -1225,23 +1225,125 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
-- **U-24 Actionable offers and dialogs (design §14) — IN PROGRESS
-  (main session, 2026-11-29).** Everything another resident or
-  object asks of us becomes a pending offer with working
-  response verbs: inventory offers (IM dialogs 4/9, today only
-  a chat system line), group invitations (dialog 3, today
-  dropped), group-notice attachments (dialogs 32/37, parsed
-  by U-14 but not answerable), script dialogs (ScriptDialog
-  Low 190, not parsed), script permission requests
-  (ScriptQuestion Low 188, not parsed), load-URL offers
-  (LoadURL Low 194 and IM dialog 28, both dropped), and the
-  teleport-lure decline (today local-only; the viewer and
-  LibreMetaverse both send IM dialog 24). Reference behaviour
-  established from the official viewer @ develop
-  (llviewermessage.cpp / llimprocessing.cpp /
-  llinstantmessage.h / llfoldertype.cpp, fetched 2026-11-29)
-  and LibreMetaverse before design; the landing note records
-  it, including where the two disagree.
+- **U-24 Actionable offers and dialogs (design §14) — LANDED
+  2026-11-29 (main session).** Everything another resident or
+  object asks of us is now a pending offer with working
+  response verbs. Reference behaviour, established from
+  sources before design (official viewer @ develop —
+  llviewermessage.cpp / llimprocessing.cpp /
+  llinstantmessage.h / llfoldertype.cpp, fetched 2026-11-29 —
+  and LibreMetaverse; the viewer wins every disagreement):
+  an inventory offer's reply is an ImprovedInstantMessage to
+  the offerer whose dialog is the offer's +1 (accept) or +2
+  (decline), whose session id is the offer's transaction id,
+  and whose binary bucket is the destination folder's raw id
+  on accept, empty on decline. The destination folder is the
+  one whose default type is the offered asset type (the
+  viewer's `assetTypeToFolderType` is an identity cast;
+  LibreMetaverse scans the root's children first and falls
+  back to the root — this core prefers the root's typed
+  child, then any typed folder, then the root, which agrees
+  on every ordinary skeleton). Agent offers (dialog 4) carry
+  a 17-byte bucket (asset-type byte + item id); task offers
+  (dialog 9) a 1-byte bucket, with the viewer's legacy
+  `"N|…"` string salvage for the type (LibreMetaverse drops
+  that shape; the viewer governs). Malformed buckets are
+  dropped whole by both references. A group invitation
+  (dialog 3, bucket = big-endian S32 fee + role id, exactly
+  20 bytes) is answered online by IM dialogs 35/36 to the
+  group, from-name literally `"name"`, text literally
+  `"message"` (the viewer's send_join_group_response;
+  LibreMetaverse's internal handler copies the quirk, its
+  public API does not — the viewer governs). An invitation
+  stored offline (no transaction id, the Offline byte set)
+  is answered instead by POSTing `{"group": id}` to the
+  AcceptGroupInvite / DeclineGroupInvite capability. A
+  group-notice attachment (dialogs 32/37, parsed by U-14)
+  answers exactly like an inventory offer (dialogs 33/34).
+  Script dialogs arrive as the dedicated ScriptDialog
+  message (Low 190; the OwnerData block may be absent) and
+  are answered by ScriptDialogReply (Low 191) with the
+  chosen button's index and label; dismissal sends nothing.
+  Script permission requests arrive as ScriptQuestion (Low
+  188) and are answered by ScriptAnswerYes (Low 132) —
+  granting echoes the requested permission bits, denying
+  sends the same message with bits 0. Load-URL offers
+  (LoadURL Low 194, and the system IM dialog 28 whose bucket
+  is the NUL-terminated URL) have no wire reply: accepting
+  is the shell opening the URL. Declining a teleport lure
+  sends IM dialog 24 (both references; this core previously
+  sent nothing). Out of scope, recorded: IM 26
+  TeleportRequest and 25 GodlikeLure (response path not
+  pinnable from primary sources this chunk); IM 1 MessageBox
+  stays display-only (a system line, no offer); the viewer's
+  notification-level "Discard = accept into Trash" is shell
+  UX over the same reply (a shell can accept into Trash
+  explicitly); offers from muted senders stay unsurfaced per
+  U-15 (the viewer's auto-decline nuance not adopted).
+  - Built: `core/im/Offers.kt` — the ScriptPermission bits,
+    the bucket parsers (agent / task / group-invite /
+    goto-url), the +1/+2 reply rule, and the
+    destination-folder rule. `PendingOffer` gained `fromId`
+    and five new kinds (Inventory, GroupInvite, ScriptDialog,
+    ScriptPermissions, LoadUrl) beside Lure and Friend.
+    Wire: Msg ids for ScriptAnswerYes (132), ScriptQuestion
+    (188), ScriptDialog (190), ScriptDialogReply (191),
+    LoadURL (194); Messages parses the three inbound messages
+    (OwnerData / Experience blocks tolerated absent) and
+    builds the two replies; ImDialog gained 10/11/28;
+    `DeclineGroupInvite` joined the wanted caps.
+    `ViewerSession`: IM arms for dialogs 3, 4/9 (bucket
+    parsed; the system line stays, only when surfaced), 28
+    and 1; message arms for the three new packets, mute-gated
+    on object and owner like the viewer; `acceptOffer` /
+    `declineOffer` now exhaustive over all seven kinds
+    (accepting an inventory offer also fetches the
+    destination folder so the granted item joins the model);
+    new public verbs `respondToScriptDialog(offer,
+    buttonIndex)` and `respondToGroupNoticeAttachment(notice,
+    accept)`. MuteSessionTest's offer fixtures gained valid
+    17-byte buckets (a bucket-less dialog-4 IM is a malformed
+    offer now, dropped whole as both references drop it).
+  - Tests: suite 675 (was 650) — OfferCodecTest (14: bucket
+    parsers incl. malformed and legacy shapes, the reply
+    arithmetic, the destination rule, the permission bits,
+    field-by-field read-backs of both new parses and both
+    new builders) and OfferSessionTest (11, scripted socket:
+    agent offer accept files into the type folder + decline
+    is empty; task offer dialogs 10/11; malformed offer
+    dropped; group invite online 35/36 with the literal
+    name/message; offline invite answered by both caps with
+    no IM; script dialog button reply + silent dismissal;
+    permission grant echoes bits, denial sends 0; LoadURL
+    packet and dialog-28 offers surface and dismiss without
+    wire traffic; lure decline sends dialog 24; notice
+    attachment answers 33/34; muted senders' offers stay
+    hidden). The full run's only failure was the known
+    intermittent TeleportSessionLifecycleTest
+    retryTeleportRestartsTeleportSession (passes on re-run
+    in isolation; untouched code). Full linux_x64 native
+    compile clean (102 sources).
+  - Live (local OpenSim): production login with the U-24
+    code succeeds and the capability fetch returns exactly
+    the grid's known 12 caps — AcceptGroupInvite and
+    DeclineGroupInvite are NOT among them (proven negative),
+    so the offline-invite capability path rests on the
+    scripted-socket tests. All other offer traffic is
+    session-gated (simulator → viewer UDP, never delivered
+    in this VM), the grid runs no groups service, and no
+    scripted objects exist in the test region to send
+    dialogs, questions or LoadURL offers — those legs rest
+    on the scripted-socket tests, pending a Linden-grid
+    session, as with U-15…U-23.
+  - Shell follow-ups: surface `offers` with per-kind
+    actions — inventory offers with accept (into the type
+    folder) / decline; group invites showing the fee, with
+    both answer paths already wired; script dialogs with
+    their buttons via `respondToScriptDialog`; permission
+    prompts naming the `ScriptPermissions.questions` bits;
+    LoadUrl offers opening the URL on accept; group-notice
+    attachments via `respondToGroupNoticeAttachment`; lure
+    decline is wired end to end now.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
