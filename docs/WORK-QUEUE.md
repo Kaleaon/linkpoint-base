@@ -1139,6 +1139,16 @@ order.*
     are platform-refused, so mutations take the UDP path
     automatically unless the shell injects an Http that can
     send PATCH/COPY.
+- **U-23 Inventory orphan recovery (design §14) — IN PROGRESS
+  (main session, 2026-11-29).** The viewer's orphan handling,
+  which this core does not have at all: detection over the
+  login skeleton and fetched content, the login-time lost-items
+  fetch (AIS `/orphans`, else the null-folder descendents
+  fetch), and recovery into Lost and Found with the grid told
+  via the U-22 Move messages. Reference behaviour established
+  from the official viewer + Firestorm (identical) and
+  LibreMetaverse (passive store, AIS fetch only — the viewer
+  wins) before any design; the landing note records it.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
