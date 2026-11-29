@@ -713,8 +713,39 @@ order.*
 - **U-15 mute/block list, grid-synced (design §14)** — mute data model +
   store, the five mute codecs (262/263/264/318/319), the Xfer download
   the list file arrives by (156/157 + High 18/19), session surface +
-  enforcement at the core's delivery points. **IN PROGRESS (main
-  session f0befd45-a8e7-45b7-98bb-9f14f81f9d7c, 2026-11-29).**
+  enforcement at the core's delivery points. **LANDED 2026-11-29 (main
+  session f0befd45-a8e7-45b7-98bb-9f14f81f9d7c).** `core/mute`:
+  `MuteType`/`MuteFlags`/`MuteEntry` (wire codes + file parser verified
+  against LibreMetaverse incl. its MuteListParsingTests vectors) and
+  `MuteStore` (entries + `loaded` StateFlows; per-channel `isMuted` —
+  flags 0 is the legacy full mute — and `isMutedAny` for offers).
+  `net/Xfer.kt`: `XferDownloader` (sequential append — OpenSim sends
+  1024-byte chunks, libomv's 1000-byte-stride copy would corrupt them;
+  confirm/re-confirm and EOF-bit rules per libomv's receiver).
+  ViewerSession: `muteStore`, `requestMuteList()`, `addMute()`,
+  `setMuteFlags()`, `removeMute()`; the list is requested on connect
+  (MuteCRC always 0), MuteListUpdate triggers the Xfer download,
+  OpenSim's `emptymutelist` GenericMessage and UseCachedMuteList are
+  handled; changes apply locally on send (the protocol has no
+  confirmation message — viewer + libomv behaviour, superseding the
+  screen spec's confirm-first wording). Enforcement at delivery:
+  local chat, IM dialogs 0/17/19, inventory offers (4/9, existence),
+  sound triggers/preloads. Voice peer-mute and particle suppression
+  are NOT session drops — shells use `MuteStore.isMuted(…, VOICE_CHAT
+  / PARTICLES)` at the engine/renderer boundary. Also landed here: a
+  race fix in enterSimulator (messages collector subscribes before
+  circuit start; the replay-0 flow dropped fast movement completions).
+  Suite 537 OK (+35). Live (local OpenSim, MuteListModule enabled for
+  the run and left on): production login + 11 caps; via a native
+  one-way UDP helper (this VM blocks JVM UDP sends outright and drops
+  simulator→viewer replies) UpdateMuteListEntry was stored
+  field-for-field in the grid's SQLite MuteList table and
+  RemoveMuteListEntry deleted it. The inbound leg (MuteListUpdate →
+  Xfer download from a live grid) is covered by the scripted-socket
+  session test; live round-trip stays pending a capable host. Shells
+  consume `ViewerSession.muteStore` + the session methods on their
+  next builds (Mute List screen spec: MUTE LIST · 2050); no shell
+  changes in this chunk.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
