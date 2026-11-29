@@ -220,3 +220,45 @@ than silently re-keying stored accounts.
   not copied from memory.
 - Design-only chunk: no code changed, no tests to run.
   Apple-side status UNVERIFIED-ON-APPLE. Disk 56 GB free.
+
+## Implementation landing (main session, 2026-11-28)
+
+§5 step 1 landed, together with the digest half of step 2:
+
+- `src/commonMain/kotlin/app/linkpoint/core/digest/Digests.kt` —
+  the §3 surface exactly (`md5` / `sha256` / `md5Hex` / `sha256Hex` /
+  member `ByteArray.toHex()`), one-shot only.
+- `AccountKey.kt` moved to `commonMain` on `Digests.sha256Hex`;
+  `AccountKeyTest.kt` moved to `commonTest` (same assertions, in the
+  commonTest kotlin.test idiom) plus the §6 pinned storage vector
+  (`35e7e6f1…`) as a test.
+- `LoginClient.md5Hex` now delegates to `Digests.md5Hex`, and the §6
+  wire vectors (`md5Hex("x")`, `id0`/`mac` for deviceId `"dev-1"`)
+  are pinned in `LoginTest`. The §5 step-2 gate governs `Login.kt`'s
+  *move* to commonMain (still waiting on seams #3/#4); the digest
+  call itself is re-pointed now, so step 3's end-state — zero
+  `java.security.MessageDigest` in main code — is already reached
+  and grep-verified over `src/` (no `Mac`/`SecureRandom` either).
+  Nothing remains for the delete step.
+- One staleness in §1/§4, recorded rather than silently rewritten:
+  §1 describes `hashPassword` as unconditional `take(16)`. The
+  password fix (landed after this design) made truncation
+  conditional on the Second Life login server (LibreMetaverse
+  parity, live-proved against OpenSim). The delegation preserves
+  the current behaviour byte-for-byte; §4 rule 3's warning stands
+  for the SL branch.
+- Vectors: RFC 1321 full suite + million-'a'; FIPS 180-4 empty /
+  "abc" / 56-byte / million-'a'; §6 boundary (56/64-byte) and wire
+  vectors; the password cross-checks — md5("LinkpointTest2026") =
+  `097a1d489af583af9dddce3bc6933add` and its truncated form
+  `a7e79b5614ca4c76745ea6b4153e91e2`. All expected values are the
+  published constants or were cross-checked with `md5sum` /
+  `sha256sum`, never produced by the implementation under test.
+- Verification: full non-socket suite once (Joe's exclusions:
+  SessionTest, SessionRobustnessTest, UdpSocketContractTest,
+  RegionSwitchTest, SoundProtocolTest, RadarTest, MockGridTest,
+  MockGridSoundTest, SocialTest) — **397 tests, OK** (385 baseline
+  + 12 new: 10 DigestsTest, AccountKey pinned vector, LoginTest
+  wire vectors). The known TeleportSessionLifecycleTest flake did
+  not fire. Apple-side status UNVERIFIED-ON-APPLE (common code,
+  JVM-verified; native compilation awaits a real toolchain).

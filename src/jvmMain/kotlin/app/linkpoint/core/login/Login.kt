@@ -1,9 +1,9 @@
 package app.linkpoint.core.login
 
 import app.linkpoint.core.ViewerIdentity
+import app.linkpoint.core.digest.Digests
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.net.Http
-import java.security.MessageDigest
 
 /** A grid a resident can log in to. */
 data class Grid(val key: String, val label: String, val loginUrl: String) {
@@ -85,8 +85,13 @@ object LoginClient {
         "map-server-url", "voice-config", "tutorial_setting", "login-flags", "global-textures",
     )
 
-    fun md5Hex(text: String): String =
-        MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    /**
+     * Lowercase hex MD5 of the string's UTF-8 bytes. Delegates to the
+     * common [Digests] implementation (WORK-QUEUE seam #5), so the
+     * wire values are identical on every platform; this file itself
+     * stays in jvmMain until the HTTP/XML seams let it move.
+     */
+    fun md5Hex(text: String): String = Digests.md5Hex(text)
 
     /** How many characters of a password Second Life's login server takes into account. */
     const val MAX_PASSWORD_LENGTH = 16

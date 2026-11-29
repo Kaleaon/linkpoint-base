@@ -72,6 +72,16 @@ class LoginTest {
         assertEquals(LoginClient.hashPassword(longPw, truncate = false), os["passwd"])
     }
 
+    @Test fun wireVectorsArePinned() {
+        // Design §6 fixed vectors, asserted against the re-pointed
+        // LoginClient (seam #5): md5Hex itself, and the mac / id0
+        // fields buildParams derives from deviceId "dev-1".
+        assertEquals("9dd4e461268c8034f5c8564e155c67a6", LoginClient.md5Hex("x"))
+        val params = LoginClient.buildParams(req)
+        assertEquals("1a6fd60a34f639eee11bf9e6b9689441", params["id0"])
+        assertEquals("9421e53f0d2ee3c32f5081d447911d98", params["mac"])
+    }
+
     @Test fun namesAreParsed() {
         assertEquals("Test" to "Resident", LoginClient.parseName("Test"))
         assertEquals("first" to "last", LoginClient.parseName("first.last"))
