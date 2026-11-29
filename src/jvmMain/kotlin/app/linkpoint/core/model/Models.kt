@@ -1,5 +1,6 @@
 package app.linkpoint.core.model
 
+import app.linkpoint.core.net.toJava
 import java.util.UUID
 
 enum class ChatKind { LOCAL, IM, OBJECT_IM, SYSTEM }
@@ -49,7 +50,8 @@ sealed class ViewerNotice {
     data class Error(val text: String) : ViewerNotice()
 }
 
-data class InventoryFolder(val id: UUID, val parentId: UUID?, val name: String, val typeDefault: Int, val version: Int)
+// InventoryFolder moved to commonMain (same package) with the Login move —
+// see model/InventoryFolder.kt in commonMain for why its ids are the common Uuid.
 
 data class InventoryItem(
     val id: UUID, val parentId: UUID, val name: String,
@@ -65,7 +67,9 @@ data class InventoryState(
     /** Folders whose contents have been fetched. */
     val loaded: Set<UUID> = emptySet(),
 ) {
-    fun children(folder: UUID): List<InventoryFolder> = folders.values.filter { it.parentId == folder }.sortedBy { it.name.lowercase() }
+    // InventoryFolder.parentId is the common Uuid since its move to commonMain;
+    // convert at the boundary via UuidBridge until this file's own UUID chunk.
+    fun children(folder: UUID): List<InventoryFolder> = folders.values.filter { it.parentId?.toJava() == folder }.sortedBy { it.name.lowercase() }
 }
 
 data class GroupInfo(val id: UUID, val name: String, val acceptNotices: Boolean)

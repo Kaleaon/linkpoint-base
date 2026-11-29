@@ -324,3 +324,25 @@ OpenSim, 10 caps). No deviation from this design. Remaining:
 steps 3–5 (Login next — its gates have cleared — then Windlight /
 CentralBake / VoiceSignaling, ViewerSession last) and step 6
 (`LlsdBinary`, on seams #1 + #6).
+
+## Implementation landing (step 3 — Login, main session, 2026-11-28)
+
+Step 3 of the migration plan landed as the same chunk as seam #3's
+step 4 (both designs sequence the move there; `Login`'s gates —
+seam #3's `Http` and this seam's `XmlRpc`, both common — had
+cleared). `Login.kt` moved `jvmMain` → `commonMain`; its three JVM
+couplings (an HTTP `IOException`, a `java.net.URI` host lookup,
+and `java.util.UUID` skeleton ids) were replaced by the common
+`HttpException`, a small common host parser, and `Uuid.parse`
+respectively, and `InventoryFolder` moved to commonMain with it
+(its ids are the common `Uuid`; jvmMain boundary conversions ride
+`UuidBridge`). The digest design's §8 flag was discharged in the
+same chunk: `platform` is now a `LoginRequest` parameter
+defaulting to "Android", so the wire bytes of every existing
+consumer are unchanged. See the seam-#3 step-4 landing section in
+docs/HTTP-SEAM-DESIGN.md for the full audit, verification
+(non-socket suite 417 green), and live proof (production login +
+caps seed fetch against the local OpenSim, 10 caps, the
+17-character-password account). Remaining: steps 4–5 (Windlight /
+CentralBake / VoiceSignaling, ViewerSession last) and step 6
+(`LlsdBinary`, on seams #1 + #6).

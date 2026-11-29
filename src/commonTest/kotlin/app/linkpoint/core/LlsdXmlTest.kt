@@ -18,8 +18,10 @@ import kotlin.test.assertTrue
  * the LLSD round-trip and DOCTYPE-rejection tests and the XML-RPC
  * methodCall assertions moved here from the JVM `LoginTest` when `Llsd`
  * and `XmlRpc` moved to commonMain. `LoginTest` keeps the end-to-end
- * versions that need `LoginClient` (still jvmMain); the methodCall test
- * below pins the same wire assertions against a params map of the shape
+ * versions that exercise `LoginClient` (which itself moved to commonMain
+ * later, with seam #3 step 4 — the split stays: this file pins the seam,
+ * `LoginTest` pins the client); the methodCall test below pins the same
+ * wire assertions against a params map of the shape
  * `LoginClient.buildParams` produces.
  */
 class LlsdXmlTest {

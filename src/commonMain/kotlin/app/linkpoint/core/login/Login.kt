@@ -1,9 +1,11 @@
 package app.linkpoint.core.login
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerIdentity
 import app.linkpoint.core.digest.Digests
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.net.Http
+import app.linkpoint.core.net.HttpException
 
 /** A grid a resident can log in to. */
 data class Grid(val key: String, val label: String, val loginUrl: String) {
@@ -39,6 +41,15 @@ data class LoginRequest(
     /** A random id kept on this install; hashed into the id0 / mac fields, never sent raw. */
     val deviceId: String,
     val platformVersion: String = "Android",
+    /**
+     * The `platform` login field's value. docs/MESSAGE-DIGEST-SEAM-DESIGN.md
+     * §8 flagged the previously hardcoded "Android" in `buildParams`: it must
+     * not be carried to Apple targets verbatim, so the value is a request
+     * parameter with this per-platform source. The default keeps every
+     * existing consumer's wire bytes identical ("Android"); a shell on
+     * another platform passes its own string.
+     */
+    val platform: String = "Android",
 )
 
 data class Buddy(val id: String, val rightsGiven: Int, val rightsHas: Int)
@@ -88,8 +99,9 @@ object LoginClient {
     /**
      * Lowercase hex MD5 of the string's UTF-8 bytes. Delegates to the
      * common [Digests] implementation (WORK-QUEUE seam #5), so the
-     * wire values are identical on every platform; this file itself
-     * stays in jvmMain until the HTTP/XML seams let it move.
+     * wire values are identical on every platform. (This file moved to
+     * commonMain with seam #3 step 4 / seam #4 step 3, once both seams'
+     * gates had cleared.)
      */
     fun md5Hex(text: String): String = Digests.md5Hex(text)
 
@@ -116,8 +128,31 @@ object LoginClient {
 
     /** Whether a login URL is Linden Lab's (Second Life main or beta grid), as opposed to an OpenSim or other grid. */
     fun isSecondLifeLoginServer(loginUrl: String): Boolean {
-        val host = runCatching { java.net.URI(loginUrl).host }.getOrNull() ?: return false
+        val host = hostOf(loginUrl) ?: return false
         return isHostOrSubdomain(host, "lindenlab.com") || isHostOrSubdomain(host, "secondlife.com")
+    }
+
+    /**
+     * The host of an absolute URL, or null when it has none — the common-code
+     * replacement for the `java.net.URI(...).host` this used while the file
+     * lived in jvmMain (WORK-QUEUE seam #3 step 4). Login URLs are
+     * operator-configured http(s) endpoints, so only the scheme/authority
+     * shape is parsed: userinfo and port are stripped, a bracketed IPv6
+     * literal is unwrapped, and anything without a `scheme://authority`
+     * shape has no host (matching the null `java.net.URI` returned for
+     * relative or hostless input, which the caller maps to false).
+     */
+    private fun hostOf(url: String): String? {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd <= 0) return null
+        val authority = url.substring(schemeEnd + 3).takeWhile { it != '/' && it != '?' && it != '#' }
+        if (authority.isEmpty()) return null
+        val hostPort = authority.substringAfterLast('@')
+        if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            return if (close > 1) hostPort.substring(1, close) else null
+        }
+        return hostPort.substringBefore(':').ifEmpty { null }
     }
 
     private fun isHostOrSubdomain(host: String, domain: String): Boolean =
@@ -164,7 +199,7 @@ object LoginClient {
         params["start"] = normalizeStart(req.start)
         params["channel"] = ViewerIdentity.CHANNEL
         params["version"] = ViewerIdentity.VERSION
-        params["platform"] = "Android"
+        params["platform"] = req.platform
         params["platform_version"] = req.platformVersion
         params["mac"] = md5Hex(req.deviceId + ":mac")
         params["id0"] = md5Hex(req.deviceId)
@@ -197,7 +232,11 @@ object LoginClient {
         repeat(4) {
             val body = XmlRpc.methodCall("login_to_simulator", params).toByteArray(Charsets.UTF_8)
             val response = http.post(url, body, "text/xml", mapOf("Accept" to "text/xml, application/xml"), 60_000)
-            if (!response.ok) throw java.io.IOException("The login server answered HTTP ${response.status}")
+            // Was java.io.IOException while this file lived in jvmMain; since the
+            // HTTP seam's step 4 the transport failure is the common HttpException
+            // (the migration the seam's step 2 deferred to this file's own move).
+            // Message string unchanged; the status now rides along on the type.
+            if (!response.ok) throw HttpException("The login server answered HTTP ${response.status}", response.status)
             val value = try {
                 XmlRpc.parseResponse(response.text)
             } catch (e: XmlRpc.Fault) {
@@ -231,8 +270,14 @@ object LoginClient {
         val root = ((m["inventory-root"] as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("folder_id")?.toString()
         val skeleton = (m["inventory-skeleton"] as? List<*>).orEmpty().mapNotNull { f ->
             val fm = f as? Map<*, *> ?: return@mapNotNull null
-            val id = runCatching { java.util.UUID.fromString(fm["folder_id"]?.toString()) }.getOrNull() ?: return@mapNotNull null
-            val parent = runCatching { java.util.UUID.fromString(fm["parent_id"]?.toString()) }.getOrNull()?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L }
+            // The skeleton's ids are the common Uuid now (InventoryFolder is a
+            // common type since this move). Uuid.parse is the failure-tolerant
+            // counterpart of the runCatching { UUID.fromString(...) } this was:
+            // a missing or malformed id drops the folder, exactly as before.
+            // Strict-canonical parsing is the audited tightening of
+            // docs/UUID-DECISION.md — grid-emitted ids are canonical.
+            val id = Uuid.parse(fm["folder_id"]?.toString() ?: "") ?: return@mapNotNull null
+            val parent = Uuid.parse(fm["parent_id"]?.toString() ?: "")?.takeIf { it != Uuid.ZERO }
             InventoryFolder(id, parent, fm["name"]?.toString() ?: "", (fm["type_default"] as? Number)?.toInt() ?: -1, (fm["version"] as? Number)?.toInt() ?: 0)
         }
         require(str("agent_id").isNotEmpty() && str("session_id").isNotEmpty()) { "The login response is missing the agent or session id" }

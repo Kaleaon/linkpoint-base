@@ -180,7 +180,10 @@ class ViewerSession(
             names[agentId] = result.fullName
             _inventory.value = InventoryState(
                 rootId = result.inventoryRootId?.let { runCatching { UUID.fromString(it) }.getOrNull() },
-                folders = result.inventorySkeleton.associateBy { it.id },
+                // InventoryFolder is a common type with common Uuid ids since the
+                // Login move (seam #3 step 4); InventoryState still keys folders by
+                // java.util.UUID until its own UUID chunk, so convert at the boundary.
+                folders = result.inventorySkeleton.associateBy { it.id.toJava() },
             )
             _friends.value = result.buddies.mapNotNull { b ->
                 runCatching { Friend(UUID.fromString(b.id), null, null, b.rightsGiven, b.rightsHas) }.getOrNull()
@@ -815,7 +818,10 @@ class ViewerSession(
             val fid = (fm["folder_id"] as? Uuid)?.toJava() ?: continue
             folderUpdates = folderUpdates + fm["categories"].asLlsdList().orEmpty().mapNotNull { c ->
                 val cm = c.asLlsdMap() ?: return@mapNotNull null
-                InventoryFolder((cm["category_id"] as? Uuid)?.toJava() ?: return@mapNotNull null, (cm["parent_id"] as? Uuid)?.toJava() ?: fid, cm["name"]?.toString() ?: "", (cm["type_default"] as? Number)?.toInt() ?: -1, (cm["version"] as? Number)?.toInt() ?: 0)
+                // InventoryFolder takes the common Uuid directly since the Login
+                // move (seam #3 step 4) — only the parent fallback (fid, this
+                // file's java.util.UUID) still converts, the other way.
+                InventoryFolder(cm["category_id"] as? Uuid ?: return@mapNotNull null, (cm["parent_id"] as? Uuid) ?: fid.toBase(), cm["name"]?.toString() ?: "", (cm["type_default"] as? Number)?.toInt() ?: -1, (cm["version"] as? Number)?.toInt() ?: 0)
             }
             newItems[fid] = fm["items"].asLlsdList().orEmpty().mapNotNull { i ->
                 val im = i.asLlsdMap() ?: return@mapNotNull null
@@ -828,7 +834,7 @@ class ViewerSession(
         }
         _inventory.update { st ->
             // Replace the folder's contents wholesale rather than merging, so deleted items disappear.
-            st.copy(folders = st.folders + folderUpdates.associateBy { it.id }, items = st.items + newItems, loaded = st.loaded + newItems.keys)
+            st.copy(folders = st.folders + folderUpdates.associateBy { it.id.toJava() }, items = st.items + newItems, loaded = st.loaded + newItems.keys)
         }
     }
 
@@ -854,7 +860,7 @@ class ViewerSession(
             }
             is PendingOffer.Friend -> {
                 val inv = _inventory.value
-                val cards = inv.folders.values.firstOrNull { it.typeDefault == 2 }?.id ?: inv.rootId ?: UUID(0, 0)
+                val cards = inv.folders.values.firstOrNull { it.typeDefault == 2 }?.id?.toJava() ?: inv.rootId ?: UUID(0, 0)
                 circuit!!.send(Messages.acceptFriendship(agentId, sessionId, offer.id, cards))
             }
         }

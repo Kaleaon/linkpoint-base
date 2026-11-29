@@ -2,6 +2,7 @@ package app.linkpoint.core
 
 import app.linkpoint.core.login.*
 import app.linkpoint.core.net.Http
+import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.HttpResponse
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -146,7 +147,13 @@ class LoginTest {
 
     @Test fun httpErrorIsNotALoginFailure() = runBlocking {
         val e = runCatching { LoginClient.login(FakeHttp { _, _ -> HttpResponse(503, ByteArray(0)) }, req) }.exceptionOrNull()
-        assertTrue(e is java.io.IOException)
+        // Was java.io.IOException while Login.kt lived in jvmMain; since the HTTP
+        // seam's step 4 moved Login to commonMain, the transport failure is the
+        // common HttpException — still not a LoginFailure, message unchanged,
+        // and the status now rides along on the type.
+        assertTrue(e is HttpException)
+        assertEquals("The login server answered HTTP 503", e?.message)
+        assertEquals(503, (e as HttpException).status)
     }
 
     @Test fun faultBecomesFailure() = runBlocking {

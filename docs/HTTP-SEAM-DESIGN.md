@@ -380,3 +380,104 @@ both designs sequence `Caps` + `EventQueue` here, and both gates
   Native-target compilation of the moved file is JVM-verified
   only — UNVERIFIED-ON-APPLE until a real Kotlin/Native toolchain
   runs it.
+
+## Landing — the design's step 4 (Login → commonMain) (2026-11-28, main session)
+
+Landed at Joe's direction by the main session, on top of the seam-#4
+step-2 / seam-#3 step-3 landing (remote `8513cebf`). The claim was
+pushed first, per the queue pattern; this chunk is simultaneously
+seam #4's step 3 — both designs sequence `Login` here, and both of
+its gates (`Http` common from this seam's steps 1–2, `XmlRpc` common
+from seam #4's enabling chunk) had cleared.
+
+- **The move.** `Login.kt` (`Grid`, `LoginFailure`, `LoginRequest`,
+  `LoginResult`, `Buddy`, `LoginClient`) went from `jvmMain` to
+  `commonMain`. Unlike `Caps.kt` it was not a pure file move — the
+  file carried exactly three JVM couplings, each given the treatment
+  its seam prescribes:
+  - `java.io.IOException` on a non-OK login response → the common
+    `HttpException`, message string byte-identical ("The login
+    server answered HTTP …") with the status now riding along —
+    the migration step 2's landing explicitly deferred to this
+    file's own move. `LoginTest.httpErrorIsNotALoginFailure` now
+    asserts the common type (+ message + status); its contract —
+    an HTTP failure is a transport exception, never a
+    `LoginFailure` — is unchanged. In-repo callers catch only
+    `LoginFailure` / generic `Exception` (ViewerSession takes a
+    `LoginResult`; the PC shell catches `LoginFailure` then
+    `Exception`), so behaviour is unchanged.
+  - `java.net.URI(...).host` in `isSecondLifeLoginServer` → a
+    small common `hostOf` helper (scheme/authority only: userinfo
+    and port stripped, bracketed IPv6 unwrapped, no `scheme://`
+    shape → no host, matching the null host `java.net.URI`
+    returned for relative/hostless input). The nine host-detection
+    cases in `LoginTest` (Linden hosts, subdomains, the spoof
+    hosts `lindenlab.com.evil.example` / `notlindenlab.com`, a
+    bare IP, "not a url") all pass unchanged.
+  - `java.util.UUID.fromString` on the skeleton's folder ids →
+    `Uuid.parse`, the failure-tolerant form the UUID audit
+    prescribed for this site (docs/UUID-DECISION.md lists
+    Login.kt's `folder_id` / `parent_id` as already
+    `runCatching`-tolerant); a nil parent still maps to null
+    (`!= Uuid.ZERO`). This is Login's own file migration in
+    seam #1's step 5, done here because the move cannot happen
+    without it.
+- **The one type that had to move with it: `InventoryFolder`.**
+  `LoginResult.inventorySkeleton` is a list of it, and it lived in
+  `Models.kt` (jvmMain) with `java.util.UUID` ids. It is now a
+  commonMain type in the same package (`model/InventoryFolder.kt`)
+  with common `Uuid` ids — the `InventoryFolder` slice of
+  UUID-DECISION step 4; `Models.kt` proper stays in jvmMain for
+  its own chunk. The jvmMain boundary converts via `UuidBridge`,
+  the seam-#1 interim pattern: `ViewerSession.connect` and
+  `fetchInventoryFolder` key `InventoryState.folders` (still
+  `Map<java.util.UUID, …>`) by `id.toJava()`;
+  `fetchInventoryFolder` passes the LLSD `Uuid` straight into the
+  constructor now (only its parent fallback still converts, the
+  other way, via `toBase()`); `acceptOffer`'s calling-card folder
+  id converts on read; and `InventoryState.children` compares via
+  `toJava()`. No other in-repo consumer names the type
+  (grep-verified; the Android shell consumes its own core copy
+  until the androidMain switch, and the PC shell constructs
+  `LoginRequest` with named arguments only).
+- **`platform` parameterised (docs/MESSAGE-DIGEST-SEAM-DESIGN.md
+  §8).** §8 said the hardcoded `platform = "Android"` in
+  `buildParams` "needs a per-platform source (or a constructor
+  parameter)" at this move. `LoginRequest` gains
+  `platform: String = "Android"` as its last constructor parameter
+  and `buildParams` sends `req.platform`. Every existing
+  consumer's wire bytes are identical (nobody passes it; the
+  Android default stands), and a shell on another platform now
+  has its per-platform source.
+- **Untouched, deliberately:** the conditional-truncation
+  `hashPassword` (the password fix, `d15ecb02`) — byte-identical,
+  and the live proof below exercises exactly its OpenSim branch;
+  `LoginTest` stays in jvmTest (the split from seam #4 stands:
+  commonTest pins the parsers, `LoginTest` pins the client
+  end-to-end); `ViewerSession`'s own `IOException` throws
+  (inventory fetch, handshake) stay for its move (step 8).
+- **Verification:** full non-socket suite once, with the standing
+  exclusions (SessionTest, SessionRobustnessTest,
+  UdpSocketContractTest, RegionSwitchTest, SoundProtocolTest,
+  RadarTest, MockGridTest, MockGridSoundTest, SocialTest): OK
+  (417 tests) — the 417 baseline, no count change (the chunk
+  moves code; the only test edit is the `HttpException` assertion
+  above). Neither known flake fired. Live proof: production
+  `LoginClient.login` + `Caps.fetch` against the local OpenSim
+  instance with the moved code — the 17-character-password test
+  account logged in (agent `602328bc…`, inventory root
+  `65190d3d-…`, 20 skeleton folders parsed through the new
+  `Uuid.parse` path) and the seed fetch returned the expected 10
+  caps. (The first live attempt hit OpenSim's "account is already
+  logged in" rejection — the harness never logs out and the grid
+  holds the prior session briefly; a spaced retry passed.
+  Grid-side artefact, not the moved code.) Native-target
+  compilation of the moved file is JVM-verified only —
+  UNVERIFIED-ON-APPLE until a real Kotlin/Native toolchain runs
+  it.
+- **Next in this design's order:** step 4's remaining consumer
+  moves (AssetFetcher / AnimationFetcher / SoundFetcher /
+  TextureData / CentralBake / BakeController / Voice* — seam #4's
+  step 4 names Windlight / CentralBake / VoiceSignaling), each at
+  its own gate; steps 5–7 (native actuals) and step 8
+  (`ViewerSession`, needs seam-queue items 7+8) remain queued.
