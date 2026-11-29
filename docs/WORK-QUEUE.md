@@ -1225,6 +1225,19 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
+- **U-28 Grass rendering (design §14) — IN PROGRESS
+  (main session, 2026-11-29).** The core side of §14's grass
+  entry: grass arrives as ordinary object updates (PCode 95)
+  whose ObjectData State byte carries the species — the byte
+  both decoder paths currently walk over and discard. The
+  chunk captures it on the object model, adds the viewer's
+  species table (grass.xml: texture + blade sizes, unknown
+  species substituting the first), the blade-field generation
+  at LLVOGrass::getGeometry parity (the shared gaussian blade
+  tables, terrain-height base corners, the LOD count with its
+  power-of-two stepping), and a scene surface (`GrassScene`)
+  the shells consume — the Filament draw itself stays
+  shell-side, named below when landed.
 - **U-27 Particle systems rendered (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE.** The scene surface the shells render from
   is whole; the Filament draw itself stays shell-side (named below).
