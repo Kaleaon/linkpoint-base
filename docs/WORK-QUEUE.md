@@ -984,6 +984,25 @@ order.*
   payments are irreversible), balance + transaction notifications
   from `balance` / `moneyTransactions`; the PC shell's balance
   display already consumes the pre-U-20 surface and is unaffected.
+- **U-21 Transaction history (design §14) — IN PROGRESS 2026-11-29
+  (main session).** The data source for the Transactions screen.
+  Mechanism research first (no grid history route is assumed):
+  the SL/OpenSim viewer protocol serves no transaction history —
+  no UDP message in message_template.msg, no capability in
+  LibreMetaverse's cap list, and the official viewer ships no
+  history surface at all (its main menu, fetched and read, has no
+  history item; full history lives only on the account website
+  behind a web login the viewer never performs programmatically).
+  The one in-viewer precedent is Firestorm's session-local money
+  tracker, fed by MoneyBalanceReply confirmations — the flow U-20
+  already surfaces. So U-21 is a session ledger in the core:
+  every non-pure transaction the session observes is recorded
+  with direction, signed amount, counterpart, the confirming
+  reply's balance and the observation time, behind a query/totals
+  surface the Transactions screen's filters map onto, plus a
+  documented external-ingest path for records a shell obtains
+  outside the viewer protocol (no website export parser ships —
+  its format could not be verified from this sandbox).
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
