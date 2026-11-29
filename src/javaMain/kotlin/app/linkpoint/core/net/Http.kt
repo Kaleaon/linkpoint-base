@@ -42,5 +42,5 @@ class UrlConnectionHttp : Http {
     }
 }
 
-/** The JVM/Android actual: the existing [UrlConnectionHttp], unchanged. */
+/** The javaMain actual (JVM + Android): the existing [UrlConnectionHttp], unchanged. */
 actual fun createHttp(): Http = UrlConnectionHttp()

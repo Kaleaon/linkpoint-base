@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Library manifest for the base's Android target. The package comes
+     from the `namespace` in build.gradle.kts (AGP 8 style), so the
+     manifest itself stays empty; the file exists because AGP requires
+     one for a library module. -->
+<manifest />

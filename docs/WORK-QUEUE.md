@@ -582,6 +582,48 @@ order.*
   half (Linkpoint-Android consuming the base, its `core/` retiring
   on the same-suite gate) remains a later chunk, worked with the
   Android side; no Linkpoint-Android edits in this chunk.
+  **androidMain population LANDED (main session, 2026-11-28).**
+  Per-expect audit of the four expects: `createHttp`,
+  `createUdpSocket`, and `readBundledResource` are plain java.*
+  implementations (HttpURLConnection — Android's built-in client;
+  java.net.DatagramSocket; classpath lookup) that serve Android
+  unchanged, so a new `javaMain` intermediate source set (the
+  build file's posixMain pattern) now sits between commonMain and
+  {jvmMain, androidMain} and holds those three actual files, moved
+  from jvmMain as renames with header-comment updates only.
+  `platformName` is the one target-specific actual: the JVM label
+  ("jvm (os.name)") would read "jvm (Linux)" on Android, so
+  androidMain carries `PlatformAndroid` ("android") and jvmMain
+  keeps `PlatformJvm`. androidMain also gains the minimal library
+  `AndroidManifest.xml` AGP requires (package from the build file's
+  namespace). §7.3 ANSWERED by construction — see
+  docs/RESOURCE-LOADER-DESIGN.md's §7.3 resolution: unwired, the
+  presets would not have reached the AAR; build.gradle.kts now
+  wires `src/commonMain/resources` in as an androidMain resources
+  dir, so AGP packages them as the library's java resources onto
+  the app's classpath, where the shared classpath actual reads
+  them. Verification: the Android target's sources (commonMain +
+  javaMain + androidMain, 91 files) compile with standalone
+  kotlinc 2.4.21 against the SDK's API-34 android.jar under
+  `-no-jdk` — java.* resolving against Android's stub surface —
+  0 errors; the JVM non-socket suite (recipe extended with the
+  javaMain sources) is OK (469 tests), baseline held, no flakes.
+  Labels: this is a kotlinc type-check against android.jar, NOT
+  an AGP/AAR build — Gradle cannot run in this sandbox, so AAR
+  production + the hierarchy's Gradle resolution remain owed on a
+  Gradle-capable machine, as with the posixMain hierarchy before
+  it. Remaining for the switchover chunk (with the Android side):
+  (1) on a Gradle-capable machine, build the base's Android target
+  and confirm the AAR carries `windlight/*.xml` as java resources;
+  (2) point Linkpoint-Android at the base artifact and run its
+  app-side build against it; (3) run the base's suite as the
+  Android target's suite (the item's gate) and Linkpoint-Android's
+  own tests; (4) retire Linkpoint-Android's `core/` only when that
+  gate passes, migrating its consumers (incl. the ViewerHost
+  `UrlConnectionHttp()` call site → `createHttp()`) in the same
+  chunk; (5) record the consumer follow-ups from the ViewerSession
+  chunk (common `Uuid` across the session/scene APIs,
+  `Circuit.remote` as `Endpoint`) as that chunk's bridging work.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.

@@ -7,10 +7,11 @@ import java.net.InetAddress
 import java.net.SocketTimeoutException
 
 /**
- * JVM actual for [UdpSocket] (WORK-QUEUE item 2, step 1): a thin
- * wrapper over [DatagramSocket], preserving Circuit's audited
- * behaviour exactly — ephemeral local port, 500 ms receive timeout,
- * connected socket, failure as a value.
+ * javaMain actual for [UdpSocket] (WORK-QUEUE item 2, step 1), shared
+ * by the JVM and Android targets: a thin wrapper over [DatagramSocket]
+ * (java.net is present on Android unchanged), preserving Circuit's
+ * audited behaviour exactly — ephemeral local port, 500 ms receive
+ * timeout, connected socket, failure as a value.
  *
  * The constructor creates the unbound socket; [connect] resolves the
  * host once ([InetAddress.getByName], AF_UNSPEC first result, as

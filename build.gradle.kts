@@ -26,6 +26,38 @@ kotlin {
     linuxArm64()
 
     sourceSets {
+        // Java-API intermediate set (androidMain population, 2026-11-28):
+        // the default hierarchy keeps androidMain and jvmMain as siblings
+        // under commonMain, so the JVM actuals did not reach Android.
+        // Three of the four expects are plain java.* implementations that
+        // serve both targets unchanged (UrlConnectionHttp — HttpURLConnection
+        // is Android's built-in client; JvmUdpSocket — java.net.DatagramSocket;
+        // the classpath readBundledResource actual), so they live here and
+        // both jvmMain and androidMain depend on this set. platformName is
+        // the exception: the JVM actual's label would be wrong on Android,
+        // so each target keeps its own (PlatformJvm / PlatformAndroid).
+        // Gradle verification of this hierarchy is still owed (the sandbox
+        // cannot run Gradle); standalone kotlinc compile checks against
+        // the SDK's android.jar cover the sources themselves.
+        val javaMain by creating {
+            dependsOn(commonMain)
+        }
+        val jvmMain by getting {
+            dependsOn(javaMain)
+        }
+        val androidMain by getting {
+            dependsOn(javaMain)
+            // RESOURCE-LOADER-DESIGN §7.3, answered by construction:
+            // commonMain/resources is not an Android resource dir by
+            // default, so without this line the bundled presets (the
+            // windlight XMLs) would never reach the AAR and the Android
+            // classpath read of readBundledResource would find nothing.
+            // Wiring the directory in as an androidMain resources dir
+            // makes AGP package the presets as java resources of the
+            // library — into the AAR, and from there onto the consuming
+            // app's classpath, where the classpath actual reads them.
+            resources.srcDir("src/commonMain/resources")
+        }
         // POSIX socket actual (WORK-QUEUE item 2, step 3): the default
         // hierarchy has no posixMain intermediate set, so declare one
         // between nativeMain and the Apple/Linux families. mingwMain

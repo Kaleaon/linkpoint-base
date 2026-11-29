@@ -435,3 +435,35 @@ ViewerSession chunk and its dependency web (`Models`,
 leftovers they gate) — in-file work in that chunk, per the
 datetime design's §7 statement. ViewerSession is the last move
 chunk in the queue.
+
+## §7.3 resolution — Android asset path (androidMain population, 2026-11-28)
+
+Answered by construction at the androidMain population (main session,
+2026-11-28). The flag was well-placed: as the tree stood, the presets
+would **not** have reached the AAR. In the KMP default hierarchy,
+resource directories are per-source-set — `commonMain/resources` is
+processed for the JVM target (which is why the JVM suite's classpath
+carries it), but nothing wired it into the Android target, whose only
+resource dirs are androidMain's own. D4's "resolves the same classpath
+resource from the AAR" was therefore a claim about a packaging step
+that did not exist yet.
+
+The construction, in `build.gradle.kts`: androidMain gains
+`resources.srcDir("src/commonMain/resources")`, so AGP packages the
+eight preset XMLs as the library's java resources — into the AAR, and
+from there onto the consuming app's classpath, where the classpath
+actual (now the shared javaMain actual, see the WORK-QUEUE landing
+note) reads them with the identical `getResourceAsStream` lookup.
+No second copy of the data exists; no Android-specific loader was
+needed; the expect's contract is unchanged.
+
+Verification labels, honestly: the androidMain + javaMain + commonMain
+sources compile against the SDK's API-34 `android.jar` with kotlinc
+`-no-jdk` (java.* resolving against Android's stub surface, 0 errors)
+— the strongest check this sandbox allows. The AGP packaging step
+itself (resources dir → AAR → app classpath) cannot be executed here:
+Gradle does not run in this sandbox, so AAR production is owed on a
+Gradle-capable machine, exactly like the hierarchy verification the
+build file already records. If that future check ever contradicts the
+wiring, the fallback is a literal copy of the presets under
+`src/androidMain/resources` — same AGP mechanism, no design change.
