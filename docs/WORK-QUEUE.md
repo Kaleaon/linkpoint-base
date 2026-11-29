@@ -710,6 +710,11 @@ order.*
   no SQLite IGroupsData; no MySQL/PGSQL server on the VM). Shells
   consume `ViewerSession.groupStore` + the new session methods on
   their next builds; no shell changes in this chunk.
+- **U-15 mute/block list, grid-synced (design §14)** — mute data model +
+  store, the five mute codecs (262/263/264/318/319), the Xfer download
+  the list file arrives by (156/157 + High 18/19), session surface +
+  enforcement at the core's delivery points. **IN PROGRESS (main
+  session f0befd45-a8e7-45b7-98bb-9f14f81f9d7c, 2026-11-29).**
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
