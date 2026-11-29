@@ -152,6 +152,16 @@ sealed class Incoming {
     data class GroupTitlesUpdate(val entries: List<GroupTitleEntry>) : Incoming()
     /** Our own group memberships over UDP (AgentGroupDataUpdate, Low 389, UDPDeprecated but still sent). */
     data class AgentGroupsData(val agentId: Uuid, val groups: List<GroupInfo>) : Incoming()
+    /** The grid has a mute list for us (MuteListUpdate, Low 318): the list itself is the named file, fetched over Xfer. */
+    data class MuteListUpdate(val agentId: Uuid, val filename: String) : Incoming()
+    /** The grid says our mute list is already current (UseCachedMuteList, Low 319). */
+    data class UseCachedMuteList(val agentId: Uuid) : Incoming()
+    /** A GenericMessage (Low 261): a method name and opaque parameter blobs. OpenSim answers an empty mute list this way ("emptymutelist"). */
+    data class GenericMessage(val transactionId: Uuid, val method: String, val parameters: List<ByteArray>) : Incoming()
+    /** One packet of an Xfer download (SendXferPacket, High 18); [packet] is the raw U32 — its top bit marks the last packet. */
+    data class XferPacket(val id: ULong, val packet: Long, val data: ByteArray) : Incoming()
+    /** The grid aborted an Xfer download (AbortXfer, Low 157); [result] is its error code. */
+    data class XferAborted(val id: ULong, val result: Int) : Incoming()
     data class AgentMovementComplete(val position: FloatArray, val lookAt: FloatArray, val regionHandle: Long) : Incoming()
     data class OnlineStatus(val ids: List<Uuid>, val online: Boolean) : Incoming()
     data class UuidNames(val names: List<Triple<Uuid, String, String>>) : Incoming()
@@ -508,6 +518,57 @@ object Messages {
             true,
         )
 
+    // ---- mute list (U-15) ------------------------------------------------------------------------
+    // Field orders are message_template.msg's, cross-checked against
+    // LibreMetaverse's AgentManager senders and OpenSim's MuteListModule.
+
+    /**
+     * Ask for our mute list (MuteListRequest, Low 262). The CRC is always
+     * 0: the core keeps no on-disk cache to validate, so the grid always
+     * answers with the list itself (or its empty-list reply) — the same
+     * choice LibreMetaverse's RequestMuteList makes.
+     */
+    fun muteListRequest(agentId: Uuid, sessionId: Uuid) =
+        Outgoing(Msg.MuteListRequest, agentData(agentId, sessionId).u32(0).toByteArray(), true)
+
+    /** Add an entry to the mute list, or replace the entry with the same id + name (UpdateMuteListEntry, Low 263). */
+    fun updateMuteListEntry(agentId: Uuid, sessionId: Uuid, entry: app.linkpoint.core.mute.MuteEntry) =
+        Outgoing(
+            Msg.UpdateMuteListEntry,
+            agentData(agentId, sessionId).uuid(entry.id).str1(entry.name)
+                .s32(entry.type.code).u32(entry.flags.toLong() and 0xFFFFFFFFL).toByteArray(),
+            true,
+        )
+
+    /** Remove an entry from the mute list (RemoveMuteListEntry, Low 264); entries are keyed by id + name. */
+    fun removeMuteListEntry(agentId: Uuid, sessionId: Uuid, id: Uuid, name: String) =
+        Outgoing(Msg.RemoveMuteListEntry, agentData(agentId, sessionId).uuid(id).str1(name).toByteArray(), true)
+
+    // ---- xfer downloads --------------------------------------------------------------------------
+    // The mute list's transport; field order is message_template.msg's,
+    // the request's field values are LibreMetaverse's mute-list ones.
+
+    /**
+     * Ask the simulator to send us a named file (RequestXfer, Low 156,
+     * zerocoded in the template; like every builder here it is sent
+     * unencoded — the flag bit, not the template, tells the receiver
+     * how to read a packet). FilePath 4 is the cache path, the value
+     * LibreMetaverse's mute-list download sends; the file is deleted
+     * grid-side on completion; VFileID/VFileType name no asset (Zero /
+     * -1 = AssetType.Unknown) because the file is named, not an asset.
+     */
+    fun requestXfer(id: ULong, filename: String) =
+        Outgoing(
+            Msg.RequestXfer,
+            WireWriter().u64(id.toLong()).str1(filename).u8(4).bool(true).bool(false)
+                .uuid(NULL_UUID).u16(0xFFFF).toByteArray(),
+            true,
+        )
+
+    /** Confirm one packet of an Xfer download (ConfirmXferPacket, High 19); [packet] is the number without the last-packet bit. */
+    fun confirmXferPacket(id: ULong, packet: Int) =
+        Outgoing(Msg.ConfirmXferPacket, WireWriter().u64(id.toLong()).u32(packet.toLong() and 0xFFFFFFFFL).toByteArray(), false)
+
     fun completePingCheck(pingId: Int) = Outgoing(Msg.CompletePingCheck, WireWriter().u8(pingId).toByteArray(), false)
 
     fun packetAck(sequences: List<Int>): Outgoing {
@@ -715,6 +776,19 @@ object Messages {
                 }
                 Incoming.AgentGroupsData(agent, groups)
             }
+            Msg.MuteListUpdate -> Incoming.MuteListUpdate(r.uuid(), r.str1())
+            Msg.UseCachedMuteList -> Incoming.UseCachedMuteList(r.uuid())
+            Msg.GenericMessage -> {
+                r.uuid(); r.uuid() // AgentData: our agent id, then the session id
+                val transaction = r.uuid()
+                val method = r.str1(); r.uuid() // MethodData: the method name, then the invoice (not carried)
+                Incoming.GenericMessage(transaction, method, List(r.u8()) { r.bin1() })
+            }
+            Msg.SendXferPacket -> {
+                val id = r.u64().toULong(); val packet = r.u32()
+                Incoming.XferPacket(id, packet, r.bin2())
+            }
+            Msg.AbortXfer -> Incoming.XferAborted(r.u64().toULong(), r.s32())
             Msg.LayerData -> { val t = r.u8(); Incoming.TerrainLayer(t, r.bin2()) }
             Msg.LogoutReply -> Incoming.LogoutReply
             else -> Incoming.Unhandled(id)

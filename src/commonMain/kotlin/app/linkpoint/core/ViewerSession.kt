@@ -114,6 +114,20 @@ class ViewerSession(
     val groupStore = app.linkpoint.core.groups.GroupStore()
 
     /**
+     * The grid-synced mute list (U-15): entries + the loaded flag, fed by
+     * the MuteListUpdate → Xfer download, the grid's empty-list reply and
+     * our own add/remove sends; see [app.linkpoint.core.mute.MuteStore].
+     * Enforcement lives here, at the core's delivery points (local chat,
+     * IM, object IM, inventory offers, sounds); shells additionally read
+     * the store's queries for the surfaces they render themselves
+     * (particles, voice peers).
+     */
+    val muteStore = app.linkpoint.core.mute.MuteStore()
+
+    /** Xfer file downloads (the mute list's transport today). */
+    private val xfer = XferDownloader(send = { circuit?.send(it) })
+
+    /**
      * Central (server-side) baking of our own avatar (AV-4): the app calls
      * `centralBake.requestBake(cofVersion)` when the outfit changes and
      * sets `centralBake.appearanceServiceUrl` from its login layer; see
@@ -186,7 +200,7 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
-        _groups.value = emptyList(); groupStore.clear(); _parcel.value = null; _offers.value = emptyList()
+        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
             login = result
@@ -206,6 +220,7 @@ class ViewerSession(
             jobs += scope.launch { watchdog() }
             requestNames(_friends.value.map { it.id })
             circuit?.send(Messages.moneyBalanceRequest(agentId, sessionId))
+            circuit?.send(Messages.muteListRequest(agentId, sessionId))
         } catch (e: Throwable) {
             teardown()
             throw e
@@ -450,9 +465,13 @@ class ViewerSession(
         movementDone = done
         circuitJobs = mutableListOf()
         circuit = fresh
-        if (promoted == null) fresh.start()
         // UNDISPATCHED: the flows do not replay, so we must be subscribed before the first packet can arrive.
+        // The subscription therefore has to be registered BEFORE start():
+        // the receive loop runs on its own dispatcher and can process a
+        // queued datagram (a fast local simulator's movement completion)
+        // in the gap, emitting it to nobody.
         circuitJobs += scope.launch(start = CoroutineStart.UNDISPATCHED) { fresh.messages.collect { onMessage(it) } }
+        if (promoted == null) fresh.start()
         circuitJobs += scope.launch(start = CoroutineStart.UNDISPATCHED) { fresh.lost.collect { if (it == Msg.UseCircuitCode && !(lastTeleportRequest != null && teleportRetriesLeft > 0)) _notices.tryEmit(ViewerNotice.Error("The simulator did not answer the circuit request")) } }
         // The region handshake may already have arrived while this simulator was only a neighbour: process it now.
         promoted?.handshake?.let { onMessage(it) }
@@ -658,7 +677,7 @@ class ViewerSession(
             return
         }
         when (val m = Messages.parse(rx.id, rx.body)) {
-            is Incoming.ChatFromSimulator -> if (m.message.isNotBlank()) addChat(
+            is Incoming.ChatFromSimulator -> if (m.message.isNotBlank() && !chatMuted(m)) addChat(
                 ChatEntry(nextId(), if (m.sourceType == 2) ChatKind.OBJECT_IM else ChatKind.LOCAL, m.sourceId, m.fromName, m.message, m.chatType, null, false, clock()),
             )
             is Incoming.InstantMessage -> onInstantMessage(m)
@@ -737,10 +756,10 @@ class ViewerSession(
                 TerrainDecoder.decode(m.data).patches.forEach(heightmap::put)
             } catch (_: IllegalArgumentException) { /* a damaged layer packet: keep what we have */ }
             is Incoming.AvatarProperties -> profileWaits.remove(m.avatarId)?.complete(m)
-            is Incoming.SoundTrigger -> _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Trigger(m.soundId, m.objectId, m.ownerId, app.linkpoint.core.scene.Vec3(m.position[0], m.position[1], m.position[2]), m.gain.coerceIn(0f, 1f)))
-            is Incoming.AttachedSound -> _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Attached(m.soundId, m.objectId, m.gain.coerceIn(0f, 1f), m.flags))
-            is Incoming.AttachedSoundGainChange -> _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.GainChange(m.objectId, m.gain.coerceIn(0f, 1f)))
-            is Incoming.PreloadSound -> _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Preload(m.entries.map { it.third }.distinct()))
+            is Incoming.SoundTrigger -> if (!soundMuted(m.objectId, m.ownerId)) _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Trigger(m.soundId, m.objectId, m.ownerId, app.linkpoint.core.scene.Vec3(m.position[0], m.position[1], m.position[2]), m.gain.coerceIn(0f, 1f)))
+            is Incoming.AttachedSound -> if (!soundMuted(m.objectId, m.ownerId)) _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Attached(m.soundId, m.objectId, m.gain.coerceIn(0f, 1f), m.flags))
+            is Incoming.AttachedSoundGainChange -> if (!muteStore.isMuted(m.objectId, null, app.linkpoint.core.mute.MuteFlags.OBJECT_SOUNDS)) _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.GainChange(m.objectId, m.gain.coerceIn(0f, 1f)))
+            is Incoming.PreloadSound -> _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Preload(m.entries.filterNot { soundMuted(it.first, it.second) }.map { it.third }.distinct()))
             is Incoming.ParcelMediaUpdate -> {
                 val id = m.mediaId.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L }
                 _parcelMedia.value = if (m.url.isBlank() && id == null) null else ParcelMedia(m.url, id, m.autoScale, mediaType(m.type), m.description, m.width, m.height, m.loop)
@@ -788,9 +807,42 @@ class ViewerSession(
                     if (g.listInProfile == null) g.copy(listInProfile = previous[g.id]?.listInProfile) else g
                 }.sortedBy { it.name.lowercase() }
             }
+            is Incoming.MuteListUpdate -> if (m.agentId == selfId) {
+                // The list itself is a file: pull it down over Xfer, then
+                // replace the store with what the grid actually holds.
+                xfer.download(m.filename) { bytes ->
+                    if (bytes != null) muteStore.replaceAll(app.linkpoint.core.mute.parseMuteListFile(bytes))
+                }
+            }
+            is Incoming.UseCachedMuteList -> if (m.agentId == selfId) muteStore.markLoaded()
+            is Incoming.GenericMessage -> if (m.method == "emptymutelist") {
+                // OpenSim's answer to a list request when the list is
+                // empty: a real answer, not missing data.
+                muteStore.replaceAll(emptyList())
+            }
+            is Incoming.XferPacket -> xfer.onPacket(m)
+            is Incoming.XferAborted -> xfer.onAbort(m.id)
             is Incoming.Unhandled -> Unit
         }
     }
+
+    /**
+     * Local-chat mute enforcement (U-15): avatar chat (source type 1) is
+     * suppressed when the speaker is muted for text; object chat (type 2)
+     * when the object itself or its owner is. System chat (type 0) is
+     * never suppressed.
+     */
+    private fun chatMuted(m: Incoming.ChatFromSimulator): Boolean = when (m.sourceType) {
+        1 -> muteStore.isMuted(m.sourceId, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)
+        2 -> muteStore.isMuted(m.sourceId, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT) ||
+            muteStore.isMuted(m.ownerId, null, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)
+        else -> false
+    }
+
+    /** Sound mute enforcement (U-15): an object's sounds are suppressed when the object or its owner is muted for object sounds. */
+    private fun soundMuted(objectId: Uuid, ownerId: Uuid): Boolean =
+        muteStore.isMuted(objectId, null, app.linkpoint.core.mute.MuteFlags.OBJECT_SOUNDS) ||
+            muteStore.isMuted(ownerId, null, app.linkpoint.core.mute.MuteFlags.OBJECT_SOUNDS)
 
     private fun onInstantMessage(m: Incoming.InstantMessage) {
         val from = m.fromAgentId
@@ -800,13 +852,23 @@ class ViewerSession(
             // simulator redistributes group chat this way too); an unflagged
             // one is a one-to-one IM.
             0 -> if (m.fromGroup) {
-                groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
-                addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
-            } else {
+                if (!imMuted(m)) {
+                    groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
+                    addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+                }
+            } else if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
                 addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
             }
-            19 -> addChat(ChatEntry(nextId(), ChatKind.OBJECT_IM, m.fromAgentId, m.fromName, text, 1, null, false, clock()))
-            4, 9 -> system("${m.fromName} offered you an item: $text")
+            19 -> if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
+                addChat(ChatEntry(nextId(), ChatKind.OBJECT_IM, m.fromAgentId, m.fromName, text, 1, null, false, clock()))
+            }
+            // Inventory offers (4 = from an agent, 9 = from a task/object):
+            // a muted sender's offers are not surfaced at all — the
+            // protocol has no offers flag; the entry's existence is the
+            // block (see MuteFlags).
+            4, 9 -> if (!muteStore.isMutedAny(from, m.fromName)) {
+                system("${m.fromName} offered you an item: $text")
+            }
             // GroupVote (7) is a proposal/vote notification from a group —
             // not a group notice (those are dialogs 32/37, below).
             7 -> system("Group vote from ${m.fromName}: $text")
@@ -817,7 +879,7 @@ class ViewerSession(
             16 -> groupStore.noteSession(m.sessionId)
             // Session traffic (17): group and conference chat text, keyed
             // by the session id (for a group, the group id).
-            17 -> {
+            17 -> if (!imMuted(m)) {
                 groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
                 addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
             }
@@ -842,6 +904,16 @@ class ViewerSession(
             else -> Unit // typing indicators and the notice-attachment receipts (33/34) are not shown
         }
     }
+
+    /**
+     * Session-traffic mute enforcement (U-15): group/conference chat is
+     * suppressed when the session's group is muted for text, or when the
+     * individual sender is. (For a group session the session id is the
+     * group id, which is how group entries key.)
+     */
+    private fun imMuted(m: Incoming.InstantMessage): Boolean =
+        muteStore.isMuted(m.sessionId, null, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT) ||
+            muteStore.isMuted(m.fromAgentId, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)
 
     /** Ask [toId] to be friends. The answer arrives later as a friendship accepted/declined message. */
     fun sendFriendRequest(toId: Uuid, message: String = "Would you like to be my friend?") {
@@ -1121,6 +1193,44 @@ class ViewerSession(
         // AgentGroupDataUpdate confirms it.
         _groups.update { list -> list.map { if (it.id == groupId) it.copy(acceptNotices = acceptNotices, listInProfile = listInProfile) else it } }
         circuit!!.send(Messages.setGroupAcceptNotices(agentId, sessionId, groupId, acceptNotices, listInProfile))
+    }
+
+    /** Ask the grid for our mute list again; the answer replaces `muteStore.entries` and sets `muteStore.loaded`. */
+    fun requestMuteList() {
+        requireConnected()
+        circuit!!.send(Messages.muteListRequest(agentId, sessionId))
+    }
+
+    /**
+     * Mute a resident, object, group or name (UpdateMuteListEntry). The
+     * local store updates with the send — the protocol has no
+     * confirmation for mute changes (see [app.linkpoint.core.mute.MuteStore]).
+     * [flags] defaults to a full mute, spelled [app.linkpoint.core.mute.MuteFlags.ALL].
+     */
+    fun addMute(
+        type: app.linkpoint.core.mute.MuteType, id: Uuid, name: String,
+        flags: Int = app.linkpoint.core.mute.MuteFlags.ALL,
+    ) {
+        requireConnected()
+        val entry = app.linkpoint.core.mute.MuteEntry(type, id, name, flags)
+        muteStore.addOrUpdate(entry)
+        circuit!!.send(Messages.updateMuteListEntry(agentId, sessionId, entry))
+    }
+
+    /** Change the channel flags of an existing mute entry (UpdateMuteListEntry with the entry's own type/id/name). */
+    fun setMuteFlags(id: Uuid, name: String, flags: Int) {
+        requireConnected()
+        val current = muteStore.entry(id, name) ?: return
+        val entry = current.copy(flags = flags)
+        muteStore.addOrUpdate(entry)
+        circuit!!.send(Messages.updateMuteListEntry(agentId, sessionId, entry))
+    }
+
+    /** Unmute (RemoveMuteListEntry): entries are keyed by id + name, so both are needed. */
+    fun removeMute(id: Uuid, name: String) {
+        requireConnected()
+        muteStore.remove(id, name)
+        circuit!!.send(Messages.removeMuteListEntry(agentId, sessionId, id, name))
     }
 
     /** Fetch the contents of one inventory folder through the region's inventory capability. */
