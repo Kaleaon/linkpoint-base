@@ -1225,6 +1225,16 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
+- **U-27 Particle systems rendered (design §14) — IN PROGRESS
+  (main session, 2026-11-29).** The core side of §14's
+  particle entry: the PSBlock decode brought to viewer parity
+  (llpartdata), the LLPartSysData-equivalent model completed
+  (blend functions, the full data-flag set), the emission +
+  lifecycle simulation rewritten to LLViewerPartSource /
+  LLViewerPartGroup math, the compressed update's new-form
+  particle block (HasParticlesNew) decoded, and a scene
+  surface (`ParticleScene`) the shells tick — the Filament
+  draw itself stays shell-side, named below when landed.
 - **U-26 Profiles and picks (design §14) — LANDED 2026-11-29
   (main session).** The shared profile surface the shells
   render is whole. Reference behaviour, established from
