@@ -83,7 +83,7 @@ class SessionRobustnessTest {
         val silent = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         val sc = scope()
         val s = ViewerSession(noHttp, sc, handshakeTimeoutMs = 400)
-        assertThrows(java.io.IOException::class.java) { runBlocking { s.connect(login(silent.localPort, UUID.randomUUID())) } }
+        assertThrows(app.linkpoint.core.net.HttpException::class.java) { runBlocking { s.connect(login(silent.localPort, UUID.randomUUID())) } }
         assertEquals(ConnectionState.DISCONNECTED, s.state.value)
         assertNull(s.currentCircuit)
 

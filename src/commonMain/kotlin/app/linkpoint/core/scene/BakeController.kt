@@ -1,7 +1,7 @@
 package app.linkpoint.core.scene
 
 import app.linkpoint.core.net.Http
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -178,7 +178,7 @@ class BakeController(
      * viewer's `LLVOAvatar::getImageURL`, fetched as a server-bake
      * texture. Null while [appearanceServiceUrl] is unset.
      */
-    fun bakedTextureUrl(agentId: UUID, defaultImageName: String, textureId: UUID): String? {
+    fun bakedTextureUrl(agentId: Uuid, defaultImageName: String, textureId: Uuid): String? {
         val base = appearanceServiceUrl?.takeIf { it.isNotBlank() } ?: return null
         val root = if (base.endsWith("/")) base else "$base/"
         return "${root}texture/$agentId/$defaultImageName/$textureId"

@@ -1,10 +1,10 @@
 package app.linkpoint.core.scene
 
+import app.linkpoint.core.io.ByteArrayBuilder
+import app.linkpoint.core.io.ZlibInflater
 import app.linkpoint.core.llsd.LlsdBinary
 import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
-import java.io.ByteArrayOutputStream
-import java.util.zip.Inflater
 import kotlin.math.sqrt
 
 /** Decodes Second Life mesh assets (LLMesh): an LLSD header, then zlib-compressed LLSD blocks per level of detail. */
@@ -105,19 +105,20 @@ object LlMesh {
     }
 
     private fun inflate(data: ByteArray, off: Int, len: Int): ByteArray {
-        val inf = Inflater()
-        try {
-            inf.setInput(data, off, len)
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8192)
-            while (!inf.finished()) {
-                val n = inf.inflate(buf)
-                if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break
-                out.write(buf, 0, n)
-                require(out.size() <= MAX_INFLATED) { "Mesh block is too large" }
-            }
-            return out.toByteArray()
-        } finally { inf.end() }
+        // Seam #9: the pure-Kotlin common inflater (docs/STREAMS-SEAM-DESIGN.md
+        // §2 9b) — same loop, same partial-output-on-truncation breaks, same
+        // size cap; there is no native resource, so no end() to call.
+        val inf = ZlibInflater()
+        inf.setInput(data, off, len)
+        val out = ByteArrayBuilder()
+        val buf = ByteArray(8192)
+        while (!inf.finished()) {
+            val n = inf.inflate(buf)
+            if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break
+            out.writeBytes(buf, 0, n)
+            require(out.size <= MAX_INFLATED) { "Mesh block is too large" }
+        }
+        return out.toByteArray()
     }
 
     private fun floats(v: Any?): FloatArray? = (v.asLlsdList()?.mapNotNull { (it as? Number)?.toFloat() })?.toFloatArray()?.takeIf { it.size >= 3 }

@@ -1,7 +1,7 @@
 package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
-import java.io.ByteArrayOutputStream
+import app.linkpoint.core.io.ByteArrayBuilder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -126,29 +126,29 @@ object PacketCodec {
     private const val HEADER = 6
 
     fun encode(sequence: Int, flags: Int, messageId: Int, body: ByteArray, appendedAcks: List<Int> = emptyList()): ByteArray {
-        val out = ByteArrayOutputStream(body.size + 16)
+        val out = ByteArrayBuilder(body.size + 16)
         var f = flags and PacketFlags.ZEROCODE.inv() and PacketFlags.ACK.inv()
         if (appendedAcks.isNotEmpty()) f = f or PacketFlags.ACK
-        out.write(f)
-        out.write(sequence ushr 24); out.write(sequence ushr 16); out.write(sequence ushr 8); out.write(sequence)
-        out.write(0) // no extra header
+        out.writeByte(f)
+        out.writeByte(sequence ushr 24); out.writeByte(sequence ushr 16); out.writeByte(sequence ushr 8); out.writeByte(sequence)
+        out.writeByte(0) // no extra header
         writeMessageNumber(out, messageId)
-        out.write(body)
+        out.writeBytes(body)
         if (appendedAcks.isNotEmpty()) {
-            for (a in appendedAcks) { out.write(a ushr 24); out.write(a ushr 16); out.write(a ushr 8); out.write(a) }
-            out.write(appendedAcks.size)
+            for (a in appendedAcks) { out.writeByte(a ushr 24); out.writeByte(a ushr 16); out.writeByte(a ushr 8); out.writeByte(a) }
+            out.writeByte(appendedAcks.size)
         }
         return out.toByteArray()
     }
 
     /** Encode with zero-coding (runs of zero bytes collapsed), as the simulator does for large messages. */
     fun encodeZeroCoded(sequence: Int, flags: Int, messageId: Int, body: ByteArray): ByteArray {
-        val num = ByteArrayOutputStream().also { writeMessageNumber(it, messageId) }.toByteArray()
-        val out = ByteArrayOutputStream()
-        out.write((flags or PacketFlags.ZEROCODE) and PacketFlags.ACK.inv())
-        out.write(sequence ushr 24); out.write(sequence ushr 16); out.write(sequence ushr 8); out.write(sequence)
-        out.write(0)
-        out.write(zeroEncode(num + body))
+        val num = ByteArrayBuilder().also { writeMessageNumber(it, messageId) }.toByteArray()
+        val out = ByteArrayBuilder()
+        out.writeByte((flags or PacketFlags.ZEROCODE) and PacketFlags.ACK.inv())
+        out.writeByte(sequence ushr 24); out.writeByte(sequence ushr 16); out.writeByte(sequence ushr 8); out.writeByte(sequence)
+        out.writeByte(0)
+        out.writeBytes(zeroEncode(num + body))
         return out.toByteArray()
     }
 
@@ -178,12 +178,12 @@ object PacketCodec {
         return Packet(flags, seq, id, payload.copyOfRange(used, payload.size), acks)
     }
 
-    private fun writeMessageNumber(out: ByteArrayOutputStream, id: Int) {
+    private fun writeMessageNumber(out: ByteArrayBuilder, id: Int) {
         when {
-            (id ushr 8) == 0xFFFFFF -> { out.write(0xFF); out.write(0xFF); out.write(0xFF); out.write(id and 0xFF) }
-            (id ushr 16) == 0xFFFF -> { out.write(0xFF); out.write(0xFF); out.write((id ushr 8) and 0xFF); out.write(id and 0xFF) }
-            (id ushr 8) == 0xFF -> { out.write(0xFF); out.write(id and 0xFF) }
-            else -> out.write(id and 0xFF)
+            (id ushr 8) == 0xFFFFFF -> { out.writeByte(0xFF); out.writeByte(0xFF); out.writeByte(0xFF); out.writeByte(id and 0xFF) }
+            (id ushr 16) == 0xFFFF -> { out.writeByte(0xFF); out.writeByte(0xFF); out.writeByte((id ushr 8) and 0xFF); out.writeByte(id and 0xFF) }
+            (id ushr 8) == 0xFF -> { out.writeByte(0xFF); out.writeByte(id and 0xFF) }
+            else -> out.writeByte(id and 0xFF)
         }
     }
 
@@ -200,28 +200,28 @@ object PacketCodec {
     }
 
     fun zeroDecode(src: ByteArray, from: Int, to: Int): ByteArray {
-        val out = ByteArrayOutputStream((to - from) * 2)
+        val out = ByteArrayBuilder((to - from) * 2)
         var i = from
         while (i < to) {
             val b = src[i++]
             if (b.toInt() == 0) {
                 // A zero is followed by a repeat count; a missing count means one zero.
                 val n = if (i < to) src[i++].toInt() and 0xFF else 1
-                repeat(n) { out.write(0) }
-            } else out.write(b.toInt())
+                repeat(n) { out.writeByte(0) }
+            } else out.writeByte(b.toInt())
         }
         return out.toByteArray()
     }
 
     fun zeroEncode(src: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(src.size)
+        val out = ByteArrayBuilder(src.size)
         var i = 0
         while (i < src.size) {
             if (src[i].toInt() == 0) {
                 var run = 0
                 while (i < src.size && src[i].toInt() == 0 && run < 255) { run++; i++ }
-                out.write(0); out.write(run)
-            } else out.write(src[i++].toInt())
+                out.writeByte(0); out.writeByte(run)
+            } else out.writeByte(src[i++].toInt())
         }
         return out.toByteArray()
     }
@@ -229,28 +229,28 @@ object PacketCodec {
 
 /** Little-endian field writer for message bodies. */
 class WireWriter {
-    private val out = ByteArrayOutputStream()
-    fun u8(v: Int) = apply { out.write(v and 0xFF) }
+    private val out = ByteArrayBuilder()
+    fun u8(v: Int) = apply { out.writeByte(v and 0xFF) }
     fun bool(v: Boolean) = u8(if (v) 1 else 0)
-    fun u16(v: Int) = apply { out.write(v and 0xFF); out.write((v ushr 8) and 0xFF) }
-    fun u32(v: Long) = apply { for (s in 0..24 step 8) out.write(((v ushr s) and 0xFF).toInt()) }
+    fun u16(v: Int) = apply { out.writeByte(v and 0xFF); out.writeByte((v ushr 8) and 0xFF) }
+    fun u32(v: Long) = apply { for (s in 0..24 step 8) out.writeByte(((v ushr s) and 0xFF).toInt()) }
     fun s32(v: Int) = u32(v.toLong() and 0xFFFFFFFFL)
-    fun u64(v: Long) = apply { for (s in 0..56 step 8) out.write(((v ushr s) and 0xFF).toInt()) }
+    fun u64(v: Long) = apply { for (s in 0..56 step 8) out.writeByte(((v ushr s) and 0xFF).toInt()) }
     fun f32(v: Float) = s32(java.lang.Float.floatToIntBits(v))
     fun uuid(v: Uuid) = apply {
         // UUIDs travel as 16 raw bytes, most significant first.
-        for (s in 56 downTo 0 step 8) out.write(((v.mostSignificantBits ushr s) and 0xFF).toInt())
-        for (s in 56 downTo 0 step 8) out.write(((v.leastSignificantBits ushr s) and 0xFF).toInt())
+        for (s in 56 downTo 0 step 8) out.writeByte(((v.mostSignificantBits ushr s) and 0xFF).toInt())
+        for (s in 56 downTo 0 step 8) out.writeByte(((v.leastSignificantBits ushr s) and 0xFF).toInt())
     }
     fun vec3(x: Float, y: Float, z: Float) = apply { f32(x); f32(y); f32(z) }
     /** A packed quaternion: x, y, z only; w is implied. */
     fun quat(x: Float, y: Float, z: Float) = vec3(x, y, z)
-    fun bytes(b: ByteArray) = apply { out.write(b) }
+    fun bytes(b: ByteArray) = apply { out.writeBytes(b) }
     /** Variable field with a 1-byte length. Text is NUL-terminated, as the simulator expects. */
-    fun str1(s: String) = apply { val b = s.toByteArray(Charsets.UTF_8) + 0; require(b.size <= 255) { "Text too long" }; u8(b.size); out.write(b) }
-    fun str2(s: String) = apply { val b = s.toByteArray(Charsets.UTF_8) + 0; require(b.size <= 65535) { "Text too long" }; u16(b.size); out.write(b) }
-    fun bin1(b: ByteArray) = apply { require(b.size <= 255); u8(b.size); out.write(b) }
-    fun bin2(b: ByteArray) = apply { require(b.size <= 65535); u16(b.size); out.write(b) }
+    fun str1(s: String) = apply { val b = s.toByteArray(Charsets.UTF_8) + 0; require(b.size <= 255) { "Text too long" }; u8(b.size); out.writeBytes(b) }
+    fun str2(s: String) = apply { val b = s.toByteArray(Charsets.UTF_8) + 0; require(b.size <= 65535) { "Text too long" }; u16(b.size); out.writeBytes(b) }
+    fun bin1(b: ByteArray) = apply { require(b.size <= 255); u8(b.size); out.writeBytes(b) }
+    fun bin2(b: ByteArray) = apply { require(b.size <= 65535); u16(b.size); out.writeBytes(b) }
     fun toByteArray(): ByteArray = out.toByteArray()
 }
 

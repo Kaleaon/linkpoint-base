@@ -2,6 +2,7 @@ package app.linkpoint.core.scene
 
 import java.util.UUID
 import kotlin.math.PI
+import kotlin.random.Random
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -104,7 +105,10 @@ class ParticleSprite(val x: Float, val y: Float, val z: Float, val r: Float, val
  * responsible for emitting and moving particles.
  */
 class ParticleEmitter(val params: ParticleParams, seed: Long = System.nanoTime(), private val maxLive: Int = 400) {
-    private val rnd = java.util.Random(seed)
+    // Seam #9 (§2 9c): kotlin.random.Random — a different sequence than
+    // java.util.Random, invisible here (values feed particle jitter only;
+    // tests assert counts/ranges, never exact values).
+    private val rnd = Random(seed)
     private val live = ArrayList<Particle>()
     private var sinceBurst = 0f
     private var systemAge = 0f

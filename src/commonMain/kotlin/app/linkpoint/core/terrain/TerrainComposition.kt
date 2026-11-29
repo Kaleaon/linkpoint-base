@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Terrain texturing the way the official viewer does it (LLVLComposition::generateHeights): each
@@ -81,7 +82,10 @@ object TerrainComposition {
     }
 
     /** One byte per sample, R = value / 3, ready to upload as an 8-bit texture. */
-    fun toBytes(values: FloatArray): ByteArray = ByteArray(values.size) { Math.round(values[it] / 3f * 255f).toByte() }
+    // Seam #9 step 7: roundToInt replaces java.lang.Math.round (the latent
+    // commonMain leak the design's audit found) — ties round up on both the
+    // JVM (where roundToInt is Math.round) and Native (design §3 probe).
+    fun toBytes(values: FloatArray): ByteArray = ByteArray(values.size) { (values[it] / 3f * 255f).roundToInt().toByte() }
 
     /** Colours shown for a layer until its detail texture arrives (dirt, grass, mountain, rock). */
     val FALLBACK_COLORS = arrayOf(

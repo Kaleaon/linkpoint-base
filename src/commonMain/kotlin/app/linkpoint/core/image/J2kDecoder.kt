@@ -1,10 +1,13 @@
 package app.linkpoint.core.image
 
+import app.linkpoint.core.io.floorDiv
+import app.linkpoint.core.io.floorMod
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * A JPEG 2000 (ISO 15444-1) decoder for the codestreams Second Life uses for textures: raw
@@ -18,8 +21,10 @@ object J2kDecoder {
     fun decode(bytes: ByteArray, discardLevels: Int = 0): J2kImage = Codestream(bytes).decode(discardLevels.coerceAtLeast(0))
 }
 
-private fun ceilDiv(a: Int, b: Int): Int = Math.floorDiv(a + b - 1, b)
-private fun floorDiv(a: Int, b: Int): Int = Math.floorDiv(a, b)
+// Seam #9 (§2 9g): floorDiv/floorMod are the common core/io helpers and
+// the sample quantiser uses roundToInt — this file lives in commonMain,
+// where the java.lang.Math spellings it used before do not exist.
+private fun ceilDiv(a: Int, b: Int): Int = floorDiv(a + b - 1, b)
 private fun ceilDivPow2(a: Int, p: Int): Int = (a + (1 shl p) - 1) shr p
 
 private class Siz(
@@ -356,7 +361,7 @@ private class Codestream(private val data: ByteArray) {
                 val band = if (r == 0) Band(0, res.x0, res.y0, res.x1, res.y1) else {
                     val n = nl - r + 1 // decomposition level of these subbands
                     val xo = if (orient == 1 || orient == 3) 1 else 0; val yo = if (orient == 2 || orient == 3) 1 else 0
-                    fun f(v: Int, o: Int) = Math.floorDiv(v - (1 shl (n - 1)) * o + (1 shl n) - 1, 1 shl n)
+                    fun f(v: Int, o: Int) = floorDiv(v - (1 shl (n - 1)) * o + (1 shl n) - 1, 1 shl n)
                     Band(orient, f(tc.x0, xo), f(tc.y0, yo), f(tc.x1, xo), f(tc.y1, yo))
                 }
                 // Quantisation parameters for this subband.
@@ -709,7 +714,7 @@ private class Codestream(private val data: ByteArray) {
     private fun mirror(i: Int, n: Int): Int {
         if (n == 1) return 0
         val period = 2 * (n - 1)
-        var m = Math.floorMod(i, period)
+        var m = floorMod(i, period)
         if (m >= n) m = period - m
         return m
     }
@@ -789,7 +794,7 @@ private class Codestream(private val data: ByteArray) {
                     if (oxx < 0 || oxx >= outW) continue
                     var v = (pl.v[y * pl.w + x] + (if (siz.signed[c]) 0f else shift)) * scale * up
                     if (siz.signed[c]) v += 128f
-                    val iv = Math.round(v).coerceIn(0, 255)
+                    val iv = v.roundToInt().coerceIn(0, 255)
                     out[(oyy * outW + oxx) * csiz + c] = iv.toByte()
                 }
             }

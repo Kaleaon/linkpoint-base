@@ -1,7 +1,7 @@
 package app.linkpoint.core.scene
 
-import java.io.ByteArrayOutputStream
-import java.util.UUID
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.io.ByteArrayBuilder
 
 /**
  * One avatar's textures, decoded from the appearance TextureEntry block:
@@ -16,22 +16,22 @@ import java.util.UUID
  * wire value.
  */
 data class AppearanceTextures(
-    val defaultTextureId: UUID?,
+    val defaultTextureId: Uuid?,
     /** The explicitly named slots, raw (zero entries included — they override the default). */
-    val faces: Map<TextureIndex, UUID>,
+    val faces: Map<TextureIndex, Uuid>,
 ) {
     /** The texture for one slot: its own entry, else the block default, else null. */
-    fun texture(index: TextureIndex): UUID? =
+    fun texture(index: TextureIndex): Uuid? =
         (if (index in faces) faces[index] else defaultTextureId)?.takeUnless { it == ZERO }
 
     /** The slots the block names explicitly (zero entries normalised out). */
-    val explicitTextures: Map<TextureIndex, UUID> get() = faces.filterValues { it != ZERO }
+    val explicitTextures: Map<TextureIndex, Uuid> get() = faces.filterValues { it != ZERO }
 
     /** This avatar's baked texture for [bake], or null when it has none (yet). */
-    fun baked(bake: BakedTexture): UUID? = texture(bake.textureIndex)
+    fun baked(bake: BakedTexture): Uuid? = texture(bake.textureIndex)
 
     /** Every bake channel with a texture, keyed by channel. */
-    val bakedTextures: Map<BakedTexture, UUID>
+    val bakedTextures: Map<BakedTexture, Uuid>
         get() = BakedTexture.entries.mapNotNull { bake -> baked(bake)?.let { bake to it } }.toMap()
 
     /**
@@ -42,19 +42,19 @@ data class AppearanceTextures(
      * branches — HUD attachments and animated-object roots fetch the
      * placeholder itself — are the caller's side, as in the viewer.)
      */
-    fun resolveBakedTextureId(id: UUID): UUID {
+    fun resolveBakedTextureId(id: Uuid): Uuid {
         val bake = BakedTexture.forMagicId(id) ?: return id
         return baked(bake) ?: IMG_DEFAULT
     }
 
     companion object {
-        private val ZERO: UUID = UUID(0, 0)
+        private val ZERO: Uuid = Uuid.ZERO
 
         val EMPTY = AppearanceTextures(null, emptyMap())
 
         /** Build from a positional face list (e.g. the central-bake reply's texture array). */
-        fun fromFaceList(ids: List<UUID>): AppearanceTextures {
-            val faces = LinkedHashMap<TextureIndex, UUID>()
+        fun fromFaceList(ids: List<Uuid>): AppearanceTextures {
+            val faces = LinkedHashMap<TextureIndex, Uuid>()
             ids.forEachIndexed { i, id ->
                 val index = TextureIndex.fromIndex(i) ?: return@forEachIndexed
                 faces[index] = id
@@ -88,7 +88,7 @@ data class AppearanceTextures(
  */
 object AppearanceTextureEntry {
 
-    private val ZERO_UUID: UUID = UUID(0, 0)
+    private val ZERO_UUID: Uuid = Uuid.ZERO
 
     /**
      * The writer counterpart of [parse] (AV-6): the default UUID, then one
@@ -100,9 +100,9 @@ object AppearanceTextureEntry {
      * readers (the appearance handler, the sim's relay) consume.
      */
     fun pack(textures: AppearanceTextures): ByteArray {
-        val out = ByteArrayOutputStream()
+        val out = ByteArrayBuilder()
         writeUuid(out, textures.defaultTextureId ?: ZERO_UUID)
-        val byTexture = LinkedHashMap<UUID, MutableList<Int>>()
+        val byTexture = LinkedHashMap<Uuid, MutableList<Int>>()
         for ((index, id) in textures.faces.entries.sortedBy { it.key.index }) {
             byTexture.getOrPut(id) { mutableListOf() }.add(index.index)
         }
@@ -110,40 +110,40 @@ object AppearanceTextureEntry {
             writeFaceBitfield(out, slots)
             writeUuid(out, id)
         }
-        out.write(0) // the zero bitfield terminates the texture section
+        out.writeByte(0) // the zero bitfield terminates the texture section
         return out.toByteArray()
     }
 
-    private fun writeUuid(out: ByteArrayOutputStream, id: UUID) {
-        for (s in 56 downTo 0 step 8) out.write(((id.mostSignificantBits ushr s) and 0xFF).toInt())
-        for (s in 56 downTo 0 step 8) out.write(((id.leastSignificantBits ushr s) and 0xFF).toInt())
+    private fun writeUuid(out: ByteArrayBuilder, id: Uuid) {
+        for (s in 56 downTo 0 step 8) out.writeByte(((id.mostSignificantBits ushr s) and 0xFF).toInt())
+        for (s in 56 downTo 0 step 8) out.writeByte(((id.leastSignificantBits ushr s) and 0xFF).toInt())
     }
 
     /** The [parse] varint framing inverted: 7-bit groups, most significant first, high bit = continuation. */
-    private fun writeFaceBitfield(out: ByteArrayOutputStream, slots: List<Int>) {
+    private fun writeFaceBitfield(out: ByteArrayBuilder, slots: List<Int>) {
         var mask = 0L
         for (slot in slots) mask = mask or (1L shl slot)
-        val highest = 63 - java.lang.Long.numberOfLeadingZeros(mask)
+        val highest = 63 - mask.countLeadingZeroBits()
         val groups = maxOf(1, (highest + 7) / 7)
         for (g in groups - 1 downTo 0) {
             val group = ((mask ushr (7 * g)) and 0x7F).toInt()
-            out.write(if (g == 0) group else group or 0x80)
+            out.writeByte(if (g == 0) group else group or 0x80)
         }
     }
 
     fun parse(data: ByteArray): AppearanceTextures {
         if (data.size < 16) return AppearanceTextures.EMPTY
         var pos = 0
-        fun uuidAt(p: Int): UUID {
+        fun uuidAt(p: Int): Uuid {
             var msb = 0L; var lsb = 0L
             for (i in 0 until 8) msb = (msb shl 8) or (data[p + i].toLong() and 0xFF)
             for (i in 8 until 16) lsb = (lsb shl 8) or (data[p + i].toLong() and 0xFF)
-            return UUID(msb, lsb)
+            return Uuid(msb, lsb)
         }
 
         val default = uuidAt(0)
         pos = 16
-        val faces = LinkedHashMap<TextureIndex, UUID>()
+        val faces = LinkedHashMap<TextureIndex, Uuid>()
         while (true) {
             // Face bitfield: 7-bit groups, high bit = continuation.
             var bits = 0L; var count = 0; var terminated = false

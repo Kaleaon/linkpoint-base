@@ -10,6 +10,7 @@ import app.linkpoint.core.scene.IMG_DEFAULT
 import app.linkpoint.core.scene.IMG_DEFAULT_AVATAR
 import app.linkpoint.core.scene.TextureIndex
 import app.linkpoint.core.scene.WearableType
+import app.linkpoint.base.Uuid
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import org.junit.Assert.*
@@ -97,22 +98,22 @@ class BakedTexturesTest {
     }
 
     @Test fun magicIdsAreTheViewerPlaceholders() {
-        assertEquals(UUID.fromString("5a9f4a74-30f2-821c-b88d-70499d3e7183"), BakedTexture.BAKED_HEAD.magicId)
-        assertEquals(UUID.fromString("edd51b77-fc10-ce7a-4b3d-011dfc349e4f"), BakedTexture.BAKED_AUX3.magicId)
+        assertEquals(Uuid.fromString("5a9f4a74-30f2-821c-b88d-70499d3e7183"), BakedTexture.BAKED_HEAD.magicId)
+        assertEquals(Uuid.fromString("edd51b77-fc10-ce7a-4b3d-011dfc349e4f"), BakedTexture.BAKED_AUX3.magicId)
         assertEquals(11, BakedTexture.entries.map { it.magicId }.toSet().size)
         for (bake in BakedTexture.entries) {
             assertEquals(bake, BakedTexture.forMagicId(bake.magicId))
             assertTrue(BakedTexture.isBakedImageId(bake.magicId))
         }
         assertFalse(BakedTexture.isBakedImageId(IMG_DEFAULT_AVATAR))
-        assertNull(BakedTexture.forMagicId(UUID(1, 2)))
+        assertNull(BakedTexture.forMagicId(Uuid(1, 2)))
     }
 
     // ------------------------------------------------------------------
     // The appearance TextureEntry reader
     // ------------------------------------------------------------------
 
-    private fun uuidBytes(id: UUID): ByteArray {
+    private fun uuidBytes(id: Uuid): ByteArray {
         val out = ByteArray(16)
         var msb = id.mostSignificantBits; var lsb = id.leastSignificantBits
         for (i in 15 downTo 8) { out[i] = (lsb and 0xFF).toByte(); lsb = lsb ushr 8 }
@@ -138,7 +139,7 @@ class BakedTexturesTest {
     }
 
     /** Pack an appearance TE blob the way a sender does: default, exceptions, zero terminator, then later sections. */
-    private fun teBlob(default: UUID, exceptions: List<Pair<Set<Int>, UUID>>, trailing: ByteArray = byteArrayOf()): ByteArray {
+    private fun teBlob(default: Uuid, exceptions: List<Pair<Set<Int>, Uuid>>, trailing: ByteArray = byteArrayOf()): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(uuidBytes(default))
         for ((faces, id) in exceptions) {
@@ -150,10 +151,10 @@ class BakedTexturesTest {
         return out.toByteArray()
     }
 
-    private val defaultTex = UUID(1000, 1)
-    private val headBaked = UUID(1000, 8)
-    private val upperLowerEyes = UUID(1000, 9)
-    private val aux3Baked = UUID(1000, 44)
+    private val defaultTex = Uuid(1000, 1)
+    private val headBaked = Uuid(1000, 8)
+    private val upperLowerEyes = Uuid(1000, 9)
+    private val aux3Baked = Uuid(1000, 44)
 
     @Test fun defaultOnlyBlobResolvesEverySlotToTheDefault() {
         val textures = AppearanceTextureEntry.parse(teBlob(defaultTex, emptyList()))
@@ -209,7 +210,7 @@ class BakedTexturesTest {
     }
 
     @Test fun anExplicitZeroOverridesTheDefault() {
-        val blob = teBlob(defaultTex, listOf(setOf(8) to UUID(0, 0)))
+        val blob = teBlob(defaultTex, listOf(setOf(8) to Uuid(0, 0)))
         val textures = AppearanceTextureEntry.parse(blob)
         assertNull(textures.baked(BakedTexture.BAKED_HEAD))
         assertNull(textures.texture(TextureIndex.TEX_HEAD_BAKED))
@@ -217,7 +218,7 @@ class BakedTexturesTest {
     }
 
     @Test fun aRepeatedFaceTakesTheLastValue() {
-        val blob = teBlob(defaultTex, listOf(setOf(8) to UUID(7, 7), setOf(8) to headBaked))
+        val blob = teBlob(defaultTex, listOf(setOf(8) to Uuid(7, 7), setOf(8) to headBaked))
         assertEquals(headBaked, AppearanceTextureEntry.parse(blob).baked(BakedTexture.BAKED_HEAD))
     }
 
@@ -228,7 +229,7 @@ class BakedTexturesTest {
         // (The default face is not a bake — substitution reads the channel's own slot.)
         val noDefault = AppearanceTextures(null, mapOf(TextureIndex.TEX_HEAD_BAKED to headBaked))
         assertEquals(IMG_DEFAULT, noDefault.resolveBakedTextureId(BakedTexture.BAKED_AUX1.magicId))
-        val plain = UUID(42, 42)
+        val plain = Uuid(42, 42)
         assertEquals(plain, textures.resolveBakedTextureId(plain))
     }
 
@@ -241,7 +242,7 @@ class BakedTexturesTest {
         val store = AvatarAppearanceStore { UUID(303, 404) }
         val params = MutableList(253) { 0 }
         params[251] = 1 // AppearanceMessage_Version slot
-        val blob = teBlob(defaultTex, listOf(setOf(8) to headBaked, setOf(20) to UUID(1000, 20)))
+        val blob = teBlob(defaultTex, listOf(setOf(8) to headBaked, setOf(20) to Uuid(1000, 20)))
         val message = Incoming.AvatarAppearance(
             agent, false, blob, params,
             listOf(AppearanceDataBlock(1, 100, 0)),
@@ -252,7 +253,7 @@ class BakedTexturesTest {
         val state = store.appearance(agent)!!
         assertArrayEquals(blob, state.textureEntry) // raw block kept for AV-6's repack
         assertEquals(headBaked, state.textures.baked(BakedTexture.BAKED_HEAD))
-        assertEquals(UUID(1000, 20), state.textures.baked(BakedTexture.BAKED_HAIR))
+        assertEquals(Uuid(1000, 20), state.textures.baked(BakedTexture.BAKED_HAIR))
         assertEquals(defaultTex, state.textures.texture(TextureIndex.TEX_EYES_IRIS))
     }
 }

@@ -1,6 +1,6 @@
 package app.linkpoint.core.scene
 
-import java.util.UUID
+import app.linkpoint.base.Uuid
 
 /**
  * The Bakes-on-Mesh dictionary: the core tables every appearance consumer
@@ -123,12 +123,12 @@ enum class BakedTexture(
     val width: Int,
     val height: Int,
     val dictionaryUsed: Boolean,
-    val magicId: UUID,
+    val magicId: Uuid,
 ) {
     BAKED_HEAD(
         0, TextureIndex.TEX_HEAD_BAKED,
         listOf(TextureIndex.TEX_HEAD_BODYPAINT, TextureIndex.TEX_HEAD_TATTOO, TextureIndex.TEX_HEAD_UNIVERSAL_TATTOO, TextureIndex.TEX_HEAD_ALPHA),
-        512, 512, true, UUID.fromString("5a9f4a74-30f2-821c-b88d-70499d3e7183"),
+        512, 512, true, Uuid.fromString("5a9f4a74-30f2-821c-b88d-70499d3e7183"),
     ),
     BAKED_UPPER(
         1, TextureIndex.TEX_UPPER_BAKED,
@@ -137,7 +137,7 @@ enum class BakedTexture(
             TextureIndex.TEX_UPPER_GLOVES, TextureIndex.TEX_UPPER_UNDERSHIRT, TextureIndex.TEX_UPPER_TATTOO,
             TextureIndex.TEX_UPPER_UNIVERSAL_TATTOO, TextureIndex.TEX_UPPER_ALPHA,
         ),
-        512, 512, true, UUID.fromString("ae2de45c-d252-50b8-5c6e-19f39ce79317"),
+        512, 512, true, Uuid.fromString("ae2de45c-d252-50b8-5c6e-19f39ce79317"),
     ),
     BAKED_LOWER(
         2, TextureIndex.TEX_LOWER_BAKED,
@@ -146,47 +146,47 @@ enum class BakedTexture(
             TextureIndex.TEX_LOWER_SOCKS, TextureIndex.TEX_LOWER_JACKET, TextureIndex.TEX_LOWER_UNDERPANTS,
             TextureIndex.TEX_LOWER_TATTOO, TextureIndex.TEX_LOWER_UNIVERSAL_TATTOO, TextureIndex.TEX_LOWER_ALPHA,
         ),
-        512, 512, true, UUID.fromString("24daea5f-0539-cfcf-047f-fbc40b2786ba"),
+        512, 512, true, Uuid.fromString("24daea5f-0539-cfcf-047f-fbc40b2786ba"),
     ),
     BAKED_EYES(
         3, TextureIndex.TEX_EYES_BAKED,
         listOf(TextureIndex.TEX_EYES_IRIS, TextureIndex.TEX_EYES_TATTOO, TextureIndex.TEX_EYES_ALPHA),
-        128, 128, true, UUID.fromString("52cc6bb6-2ee5-e632-d3ad-50197b1dcb8a"),
+        128, 128, true, Uuid.fromString("52cc6bb6-2ee5-e632-d3ad-50197b1dcb8a"),
     ),
     BAKED_SKIRT(
         4, TextureIndex.TEX_SKIRT_BAKED,
         listOf(TextureIndex.TEX_SKIRT, TextureIndex.TEX_SKIRT_TATTOO),
-        256, 256, true, UUID.fromString("43529ce8-7faa-ad92-165a-bc4078371687"),
+        256, 256, true, Uuid.fromString("43529ce8-7faa-ad92-165a-bc4078371687"),
     ),
     BAKED_HAIR(
         5, TextureIndex.TEX_HAIR_BAKED,
         listOf(TextureIndex.TEX_HAIR, TextureIndex.TEX_HAIR_TATTOO, TextureIndex.TEX_HAIR_ALPHA),
-        256, 256, true, UUID.fromString("09aac1fb-6bce-0bee-7d44-caac6dbb6c63"),
+        256, 256, true, Uuid.fromString("09aac1fb-6bce-0bee-7d44-caac6dbb6c63"),
     ),
     BAKED_LEFT_ARM(
         6, TextureIndex.TEX_LEFT_ARM_BAKED,
         listOf(TextureIndex.TEX_LEFT_ARM_TATTOO),
-        256, 256, false, UUID.fromString("ff62763f-d60a-9855-890b-0c96f8f8cd98"),
+        256, 256, false, Uuid.fromString("ff62763f-d60a-9855-890b-0c96f8f8cd98"),
     ),
     BAKED_LEFT_LEG(
         7, TextureIndex.TEX_LEFT_LEG_BAKED,
         listOf(TextureIndex.TEX_LEFT_LEG_TATTOO),
-        256, 256, false, UUID.fromString("8e915e25-31d1-cc95-ae08-d58a47488251"),
+        256, 256, false, Uuid.fromString("8e915e25-31d1-cc95-ae08-d58a47488251"),
     ),
     BAKED_AUX1(
         8, TextureIndex.TEX_AUX1_BAKED,
         listOf(TextureIndex.TEX_AUX1_TATTOO),
-        512, 512, false, UUID.fromString("9742065b-19b5-297c-858a-29711d539043"),
+        512, 512, false, Uuid.fromString("9742065b-19b5-297c-858a-29711d539043"),
     ),
     BAKED_AUX2(
         9, TextureIndex.TEX_AUX2_BAKED,
         listOf(TextureIndex.TEX_AUX2_TATTOO),
-        512, 512, false, UUID.fromString("03642e83-2bd1-4eb9-34b4-4c47ed586d2d"),
+        512, 512, false, Uuid.fromString("03642e83-2bd1-4eb9-34b4-4c47ed586d2d"),
     ),
     BAKED_AUX3(
         10, TextureIndex.TEX_AUX3_BAKED,
         listOf(TextureIndex.TEX_AUX3_TATTOO),
-        512, 512, false, UUID.fromString("edd51b77-fc10-ce7a-4b3d-011dfc349e4f"),
+        512, 512, false, Uuid.fromString("edd51b77-fc10-ce7a-4b3d-011dfc349e4f"),
     );
 
     /** The wearable types feeding this channel, derived from its local textures. */
@@ -201,10 +201,10 @@ enum class BakedTexture(
         fun fromTextureIndex(index: TextureIndex): BakedTexture? = entries.firstOrNull { it.textureIndex == index }
 
         /** The channel a placeholder UUID stands for (`assetIdToBakedTextureIndex`), or null. */
-        fun forMagicId(id: UUID): BakedTexture? = entries.firstOrNull { it.magicId == id }
+        fun forMagicId(id: Uuid): BakedTexture? = entries.firstOrNull { it.magicId == id }
 
         /** True when [id] is one of the eleven IMG_USE_BAKED_* placeholders (`isBakedImageId`). */
-        fun isBakedImageId(id: UUID): Boolean = forMagicId(id) != null
+        fun isBakedImageId(id: Uuid): Boolean = forMagicId(id) != null
     }
 }
 
@@ -214,13 +214,13 @@ enum class BakedTexture(
  * not-baked-yet check compares against it). Also the default avatar texture
  * of the vectors doc's B5.
  */
-val IMG_DEFAULT_AVATAR: UUID = UUID.fromString("c228d1cf-4b5d-4ba8-84f4-899a0796aa97")
+val IMG_DEFAULT_AVATAR: Uuid = Uuid.fromString("c228d1cf-4b5d-4ba8-84f4-899a0796aa97")
 
 /**
  * IMG_DEFAULT (indra_constants.cpp): what `getBakedTextureForMagicId` falls
  * back to when the owning avatar has no baked texture for a placeholder.
  */
-val IMG_DEFAULT: UUID = UUID.fromString("d2114404-dd59-4a4d-8e6c-49359e91bbf0")
+val IMG_DEFAULT: Uuid = Uuid.fromString("d2114404-dd59-4a4d-8e6c-49359e91bbf0")
 
 /** The one shared bake scratch size (llavatarappearancedefines): 2048×2048, per-layer cap 2048. */
 const val BAKE_SCRATCH_WIDTH: Int = 2048

@@ -309,3 +309,97 @@ Audit re-run against the live tree. **§1 HOLDS with two drifts, both caused by 
 - **Holds:** `ByteArrayOutputStream` still 4 files incl. `Http.kt` (seam #3's; #9's scope still exactly Wire, LlMesh, AppearanceTextureEntry); `Inflater` exactly 1 site (`LlMesh.kt:108`); `java.util.Random` exactly 1 site (`Particles.kt:107`); `TreeMap` exactly 2 sites (`KeyframeMotion.kt:412,432`); `floorDiv`/`floorMod`/`arraycopy` 15 line matches, all in `J2kDecoder.kt` (session 217's "8 sites" counted distinct call expressions; the file is unchanged — counting-method difference, not drift); **zero `import java.util.Base64` remains in main code** — only doc comments in commonMain `llsd/Base64.kt` mention it (Base64 fully moved with seam #4).
 
 **Landing deferred a third time:** remote HEAD moved inside this session window (main session pushed `aa8c16d3` at 01:10:21 UTC); the sibling is active right now, so per R207.3/R208.1/R217.1 no tree write and no push was attempted. No code changed in this session; no suite run (design-only chunk). Apple-side status UNVERIFIED-ON-APPLE. Disk 56 GB free (above the 55 GB floor; no downloads made).
+
+---
+
+## Implementation landing (main session, 2026-11-28)
+
+Landed by the main session at Joe's direction, on top of the claim
+commit that brought this design in-repo. All seven steps implemented;
+the audit below is the claiming session's own, on the live tree.
+
+**Audit (start of landing).** `ByteArrayOutputStream` in main code:
+`Wire.kt` (encoder + `WireEncoder` field), `LlMesh.kt:111`,
+`AppearanceTextureEntry.kt:103/117/123` — plus `Http.kt:36`, seam
+#3's JVM actual, out of scope and untouched. `Inflater`: exactly one
+site, `LlMesh.kt:108`. `java.util.Random`: exactly one site,
+`Particles.kt:107`. `java.net.URI`: exactly one site, `Contacts.kt:3`.
+`TreeMap`: `KeyframeMotion.kt:412,432`. `java.io.IOException` throws
+remaining: 10 (`ViewerSession` ×4, `SoundFetcher` ×2, `AssetFetcher`
+×2, `AnimationFetcher` ×2 — `TextureData`'s had already migrated with
+seam #8; session 221's count of 11 predates that move). Two leaks
+inside already-common files: `J2kDecoder`'s `java.lang.Math`
+floorDiv/floorMod/round sites and `TerrainComposition.kt:84`'s
+`Math.round` (the latent leak session 217 flagged), plus
+`AppearanceTextureEntry`'s `java.lang.Long.numberOfLeadingZeros`.
+
+**What landed.**
+- `core/io/ByteArrayBuilder.kt` — the common growable byte buffer
+  (step 1); `Wire.kt` swapped onto it (encoder + `WireEncoder`).
+- `core/io/ZlibInflater.kt` — pure-Kotlin zlib/DEFLATE decode (step
+  2), puff's canonical-Huffman shape with a resumable phase machine
+  (per-symbol bit checkpoint; stored/dynamic headers re-enter
+  cleanly; Adler-32 verified at the trailer; FDICT reports
+  needsDictionary with no output). `LlMesh.inflate` swapped onto it —
+  loop, partial-output breaks, and the `MAX_INFLATED` cap unchanged.
+  One defect found by the seam's own differential fuzz and fixed
+  before landing: the code-length order table had symbols 1 and 15
+  transposed against RFC 1951 §3.2.7 — invisible to streams whose
+  HCLEN stays under 17 (including this doc's pinned vectors), fatal
+  to real compressor output; the V2f fuzz is the regression pin.
+- Step 3: `Particles` jitter on `kotlin.random.Random` (in place).
+- Step 4: `core/tools/WebAddress.kt` — the hand-rolled validator;
+  `Contacts`' WEB branch rewired onto it. The JDK's rules were
+  pinned by two probes against JDK 21 before writing it: the scheme
+  check is case-sensitive; a registry-based authority (bad host or
+  port) nulls host AND userInfo together; a numeric last host label
+  demands a valid dotted quad; the stored URL is the input verbatim.
+  The loose `host.contains('.')` rule is preserved, per §2.
+- Step 5: `KeyframeMotion`'s TreeMaps → plain maps + sorted reads
+  (in place; the file stays gated on seam #6).
+- Step 6: the 10 remaining `IOException` throws → the common
+  `HttpException` (the type seams #3/#4/#8 already established —
+  session 221's "IoFailure/HttpException decision" resolved for
+  HttpException; messages byte-identical, status attached where a
+  status exists). `SessionRobustnessTest`'s one assertion updated
+  to match (the test stays suite-excluded per Joe's rule).
+- Step 7: `J2kDecoder` + `TerrainComposition` on common
+  `core/io/IntMath.kt` floorDiv/floorMod and `roundToInt()`.
+
+**Moves.** The bake cluster moved to commonMain with its seam-#1
+UUID ride-along: `AppearanceTextureEntry` (ByteArrayBuilder swap +
+common `Uuid` + `countLeadingZeroBits`), `BakedTextures`,
+`CentralBake`, `BakeController`. The silent-cast trap was verified
+closed after the move: `CentralBake.requestBake`'s texture map is
+`List<Uuid>` end-to-end now (the seam-#4 `UuidBridge` bridge is
+gone — there is no boundary left), and the one consumer-side bridge
+is `OwnAppearance.outboundTextures`, which converts its faces map
+to common `Uuid` at the call. **Consumer follow-up:** linkpoint-pc
+calls `BakeController.bakedTextureUrl` with `java.util.UUID`; its
+next build against base bridges via `UuidBridge`, as with the voice
+cluster in seam #8.
+
+**Corrections to §5 recorded at implementation time.**
+- `LlMesh` does NOT move: it decodes its header with `LlsdBinary`
+  (jvmMain, gated on seams #1 + #6), not the XML `Llsd` §5 counted.
+  Its inflater/streams couplings — this seam's part — are swapped.
+- `AssetFetcher` therefore does NOT move either (its `MeshFetcher`
+  consumes `LlMesh`; `SculptFetcher` shares the file), and its
+  `ConcurrentHashMap` caches were NOT swapped — outside this design;
+  they ride the file's own move chunk when seams #1 + #6 land.
+- `Particles` and `Contacts` got their step-3/step-4 swaps in place
+  but stay jvmMain: both carry seam-#7 clock defaults the audit
+  missed (`System.nanoTime()` seed default; `System.currentTimeMillis()`
+  decode default), and `Particles` also holds seam-#1 UUID fields.
+
+**Verification.** Non-socket suite **446 tests, all green** (423
+baseline + 23 new: ByteArrayBuilder ×4, ZlibInflater pinned ×9,
+ZlibDifferential ×3 incl. the 32 MiB cap and the JDK differential
+fuzz across 8 payload shapes × levels 0/1/6/9 + truncations,
+IntMath ×3 incl. the TerrainComposition tie vector, Random ×2,
+ToolsTest V4 ×1, KeyframeMotion V5 ×1). Joe's exclusions observed;
+no known flake fired. Live-verified against the local OpenSim:
+production login + caps fetch with the moved code (agent
+602328bc-…, 20 skeleton folders, exactly the 10 expected caps).
+Apple-side status UNVERIFIED-ON-NATIVE (the common code is
+stdlib-only; the Kotlin/Native probes behind §3 stand).

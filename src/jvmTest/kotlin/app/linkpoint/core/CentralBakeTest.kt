@@ -10,8 +10,7 @@ import app.linkpoint.core.scene.BakeRetryPolicy
 import app.linkpoint.core.scene.BakedTexture
 import app.linkpoint.core.scene.CentralBake
 import app.linkpoint.core.scene.IMG_DEFAULT_AVATAR
-import app.linkpoint.core.net.toBase
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -25,18 +24,18 @@ import org.junit.Test
 class CentralBakeTest {
 
     private val capUrl = "https://sim.example/caps/UpdateAvatarAppearance"
-    private val headBaked = UUID(2000, 8)
+    private val headBaked = Uuid(2000, 8)
 
     /** 45 positional textures; the four core baked slots real, everything else zero. */
-    private fun bakedTextures(): List<UUID> {
-        val list = MutableList(45) { UUID(0, 0) }
-        for (i in listOf(8, 9, 10, 11)) list[i] = UUID(2000, i.toLong())
+    private fun bakedTextures(): List<Uuid> {
+        val list = MutableList(45) { Uuid(0, 0) }
+        for (i in listOf(8, 9, 10, 11)) list[i] = Uuid(2000, i.toLong())
         return list
     }
 
-    private fun successReply(textures: List<UUID>, cof: Int = 100, params: ByteArray = byteArrayOf(5, 6, 7)) =
-        // Since seam #4 the LLSD writer carries the common Uuid; the fixtures convert at the boundary (UuidBridge).
-        HttpResponse(200, Llsd.toXml(mapOf("success" to true, "visual_params" to params, "textures" to textures.map { it.toBase() }, "cof_version" to cof)).toByteArray())
+    private fun successReply(textures: List<Uuid>, cof: Int = 100, params: ByteArray = byteArrayOf(5, 6, 7)) =
+        // The LLSD writer carries the common Uuid, and since the seam #9 move so do the fixtures — no boundary conversion.
+        HttpResponse(200, Llsd.toXml(mapOf("success" to true, "visual_params" to params, "textures" to textures, "cof_version" to cof)).toByteArray())
 
     private fun http(vararg replies: HttpResponse): FakeHttp {
         val queue = ArrayDeque(replies.toList())
@@ -65,7 +64,7 @@ class CentralBakeTest {
         val reply = CentralBake(http).requestBake(capUrl, 100) as BakeReply.Success
         assertArrayEquals(byteArrayOf(9, 8), reply.visualParams)
         assertEquals(45, reply.textures.size)
-        assertEquals(UUID(2000, 8), reply.textures[8])
+        assertEquals(Uuid(2000, 8), reply.textures[8])
         assertEquals(100, reply.cofVersion)
         assertTrue(reply.hasServerBakes())
     }
@@ -76,7 +75,7 @@ class CentralBakeTest {
         val reply = CentralBake(http(successReply(textures))).requestBake(capUrl, 100) as BakeReply.Success
         assertFalse(reply.hasServerBakes())
         // A short texture list (slots missing entirely) is also not baked.
-        val short = CentralBake(http(successReply(listOf(UUID(1, 1))))).requestBake(capUrl, 100) as BakeReply.Success
+        val short = CentralBake(http(successReply(listOf(Uuid(1, 1))))).requestBake(capUrl, 100) as BakeReply.Success
         assertFalse(short.hasServerBakes())
     }
 
@@ -130,7 +129,7 @@ class CentralBakeTest {
         assertTrue(outcome is BakeOutcome.Baked)
         val baked = outcome as BakeOutcome.Baked
         assertEquals(100, baked.cofVersion)
-        assertEquals(UUID(2000, 8), baked.textures.baked(BakedTexture.BAKED_HEAD))
+        assertEquals(Uuid(2000, 8), baked.textures.baked(BakedTexture.BAKED_HEAD))
         assertEquals(outcome, c.lastOutcome.value)
         // The reply's version is now "received": the same version never re-sends.
         assertEquals(BakeOutcome.AlreadyCurrent, c.requestBakeOnce(100))
@@ -154,7 +153,7 @@ class CentralBakeTest {
 
     @Test fun aNotBakedYetReplyDoesNotAdvanceTheReceivedWatermark() = runBlocking {
         val textures = bakedTextures().toMutableList()
-        textures[8] = UUID(0, 0)
+        textures[8] = Uuid(0, 0)
         val http = http(successReply(textures, cof = 100), successReply(bakedTextures(), cof = 100))
         val c = controller(http)
         assertEquals(BakeOutcome.NotBakedYet(100), c.requestBakeOnce(100))
@@ -177,7 +176,7 @@ class CentralBakeTest {
 
     @Test fun bakedTextureUrlsFollowTheViewerShape() {
         val c = controller(http())
-        val agent = UUID(3000, 1)
+        val agent = Uuid(3000, 1)
         assertNull(c.bakedTextureUrl(agent, "baked_head", headBaked))
         c.appearanceServiceUrl = "https://appearance.example/"
         assertEquals("https://appearance.example/texture/$agent/baked_head/$headBaked", c.bakedTextureUrl(agent, "baked_head", headBaked))

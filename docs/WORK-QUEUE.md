@@ -115,7 +115,13 @@ order.*
    (item 8's chunk, main session, 2026-11-28): the voice cluster
    and `TextureData` (+ `J2kDecoder`) moved to commonMain;
    `AssetFetcher`/`AnimationFetcher`/`SoundFetcher` remain gated
-   (see item 8's landing note).
+   (see item 8's landing note). Step-4 follow-up (item 9's chunk,
+   main session, 2026-11-28): the bake cluster
+   (`CentralBake`/`BakeController` + `AppearanceTextureEntry`/
+   `BakedTextures`) moved to commonMain — see item 9's landing
+   note; `AssetFetcher` stays gated on `LlMesh` → `LlsdBinary`
+   (items 1 + 6), `AnimationFetcher` on item 6 via
+   `KeyframeMotion` (its own couplings are now clear).
 4. **XML seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `org.w3c.dom` parsing (XML-RPC login, LLSD XML) to a
    common parser or expect/actual. Design landed as docs/XML-SEAM-DESIGN.md (session 210): hand-rolled common `XmlLite` parser, no library, no expect/actual DOMs; Base64 moves with this seam. Implementation of the design's enabling chunk (migration-plan step 1) claimed by the main session at Joe's direction, 2026-11-28. Enabling chunk LANDED (main session, 2026-11-28): `XmlLite` + common `Base64` in commonMain; `Llsd` + `XmlRpc` + `LlsdDate` moved to commonMain (writers verbatim; readers on `XmlLite`; `Uuid` type swap, `NIL_UUID` = `Uuid.ZERO`). The design's open point 4 under-counted the value-model ripple — the jvmMain readers of LLSD uuid values convert at the boundary via `UuidBridge`: `ViewerSession.fetchInventoryFolder` (both directions), its event-body casts (GroupID / parcel OwnerID / MediaID — `SimEvent` bodies are EventQueue LLSD), `CentralBake.requestBake`, and the `MockGrid` inventory + `CentralBakeTest` fixtures. Tests: `llsdRoundTrip` / `llsdRejectsDoctype` ported to commonTest with a seam-level methodCall-identity test and a direct `parseResponse` fault test (the end-to-end originals stay in `LoginTest` — `LoginClient` is still jvmMain, so commonTest cannot call it), the design's Double vectors (1.0e-7, 1e20), RFC 4648 Base64 vectors, and a JVM parity test pinning the common codec against `java.util.Base64` (its MIME semantics probed against the JDK first). Lenient-UUID re-check (open point 3): no non-canonical UUID reaches `Llsd.parseXml` in tests or vectors. Live-verified against the local OpenSim (production login + caps seed fetch, 10 caps). Non-socket suite 417 tests — every seam test green; the single failure was `TextureTest.fetcherDownloadsDecodesAndRemembersFailures`, an intermittent load-dependent flake in code this seam does not touch (passed 3/3 in isolation immediately after). Recorded delta: `Llsd.parseXml(ByteArray)` decodes UTF-8 (the DOM path honoured the declaration's encoding; LLSD is UTF-8 and the String overload always forced it). Remaining (design steps 3–5): Login → commonMain, Windlight / CentralBake / VoiceSignaling moves, ViewerSession last; `LlsdBinary` separately on seams #1 + #6. (Step 2 — Caps + EventQueue → commonMain — LANDED with seam #3's step 3, main session, 2026-11-28; see that item's landing note.) Step 3 LANDED (main session, 2026-11-28 — the same chunk as seam #3's step 4): Login → commonMain (see item 3's landing note and the step-3 landing section in docs/XML-SEAM-DESIGN.md). Remaining (design steps 4–5): Windlight / CentralBake / VoiceSignaling moves, ViewerSession last; `LlsdBinary` separately on seams #1 + #6. Step 4 claimed by the main session at Joe's direction, 2026-11-28 (the same chunk as seam #3's step-4 remainder). Step 4 LANDED
    (main session, 2026-11-28): per-file gate audit — `Environment.kt`
@@ -130,7 +136,11 @@ order.*
    cluster and `TextureData` (+ `J2kDecoder`) moved to commonMain
    — see the follow-up section at the end of
    docs/XML-SEAM-DESIGN.md; the bake cluster (item 9) and
-   `Windlight` remain gated as recorded there.
+   `Windlight` remain gated as recorded there. Step-4 follow-up
+   (item 9's chunk, main session, 2026-11-28): the bake cluster
+   moved to commonMain with its seam-#1 ride-along (see item 9's
+   landing note); `Windlight` remains gated on the
+   classpath-resource preset load, as recorded.
 5. **MessageDigest seam** — DONE (main session at Joe's direction, 2026-11-28; design + initial claim: goal:linkpoint-viewer-for-apple-platforms-continual-development, session 215) — hand-rolled common MD5 + SHA-256 (`app.linkpoint.core.digest.Digests`), no expect/actual, no third-party lib; MD5 is wire-mandated, SHA-256 is a storage key. `AccountKey` moved to commonMain on `Digests.sha256Hex`, its test to commonTest with the pinned storage vector (`35e7e6f1…`) now asserted. `LoginClient.md5Hex` delegates to `Digests` and the design §6 wire vectors are pinned in `LoginTest` — `Login.kt` itself stays in jvmMain until seams #3/#4 let it move, but no `java.security.MessageDigest` remains anywhere in main code (grep-verified, so the design's step-3 end-state is reached). Published vectors all pass: RFC 1321 suite + million-'a', FIPS 180-4 examples, the §6 boundary/wire vectors, and the password fix's cross-checks (full password `097a1d48…`, truncated form `a7e79b56…`). Non-socket suite 397 tests green.
 6. **ByteBuffer codec seam** — the message codec's `ByteBuffer` use to
    a common byte buffer abstraction.
@@ -153,11 +163,31 @@ order.*
    new commonTest vectors; the one failure was the pre-existing
    teleport timing flake, 3/3 in isolation); live-verified against
    the local OpenSim (login + 10 caps).
-9. **Streams / Inflater / Base64** — IN PROGRESS (main session at Joe's
+9. **Streams / Inflater / Base64** — LANDED (main session at Joe's
    direction, 2026-11-28) — remaining JVM utilities to common
-   implementations. Design: docs/STREAMS-SEAM-DESIGN.md (Apple-goal
-   session 217 draft, landed in-repo with this claim; re-verified by
-   sessions 219/221 and by the claiming session's own audit).
+   implementations. Design + implementation-landing record:
+   docs/STREAMS-SEAM-DESIGN.md (Apple-goal session 217 draft, landed
+   in-repo with the claim; re-verified by sessions 219/221 and by
+   the claiming session's own audit). Surface: `core/io/` —
+   `ByteArrayBuilder` (Wire + LlMesh + the bake linchpin swapped),
+   pure-Kotlin `ZlibInflater` (LlMesh's one Inflater site; the
+   differential fuzz caught a transposed code-length-order pair
+   pre-landing — see the design doc), `IntMath` floorDiv/floorMod
+   (J2kDecoder + TerrainComposition leaks closed), and
+   `core/tools/WebAddress` (Contacts' WEB validator, JDK-probed).
+   In-place swaps: Particles' `kotlin.random.Random`, KeyframeMotion's
+   TreeMap → sorted reads, the last 10 `IOException` throws → common
+   `HttpException`. Moved to commonMain: the bake cluster
+   (`AppearanceTextureEntry`, `BakedTextures`, `CentralBake`,
+   `BakeController`) with its seam-#1 UUID ride-along — the
+   silent-cast trap verified closed (no bridge remains in
+   `CentralBake`; `OwnAppearance.outboundTextures` converts at its
+   call). Still gated, with the design doc's §5 corrected:
+   `LlMesh` + `AssetFetcher` on `LlsdBinary` (items 1 + 6 —
+   AssetFetcher's ConcurrentHashMap caches ride its own move
+   chunk); `Particles`/`Contacts` on item 7 clock defaults (their
+   #9 swaps landed in place). Non-socket suite 446 (423 + 23 new);
+   live-verified against the local OpenSim (login + 10 caps).
 
 ## After the seams
 

@@ -1,6 +1,7 @@
 package app.linkpoint.core.scene
 
 import app.linkpoint.core.net.Http
+import app.linkpoint.core.net.HttpException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
@@ -39,7 +40,7 @@ class MeshFetcher(
                 runCatching {
                     val sep = if (cap.contains('?')) '&' else '?'
                     val r = http.get("$cap${sep}mesh_id=$id", mapOf("Accept" to "application/vnd.ll.mesh"), 60_000)
-                    if (!r.ok) throw java.io.IOException("Mesh $id: HTTP ${r.status}")
+                    if (!r.ok) throw HttpException("Mesh $id: HTTP ${r.status}", r.status)
                     LlMesh.decode(r.body)
                 }
             }
@@ -88,7 +89,7 @@ class SculptFetcher(
                 runCatching {
                     val sep = if (cap.contains('?')) '&' else '?'
                     val r = http.get("$cap${sep}texture_id=$id", mapOf("Accept" to "image/x-j2c"), 60_000)
-                    if (!r.ok) throw java.io.IOException("Sculpt map $id: HTTP ${r.status}")
+                    if (!r.ok) throw HttpException("Sculpt map $id: HTTP ${r.status}", r.status)
                     var d = 0
                     var m = app.linkpoint.core.image.J2kHeader.size(r.body)?.let { maxOf(it.first, it.second) } ?: 0
                     while (m > maxDimension) { m = (m + 1) / 2; d++ }

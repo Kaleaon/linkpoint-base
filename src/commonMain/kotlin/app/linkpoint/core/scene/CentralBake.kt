@@ -4,8 +4,6 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.net.Http
-import app.linkpoint.core.net.toJava
-import java.util.UUID
 import kotlin.math.pow
 
 /**
@@ -57,10 +55,10 @@ class CentralBake(private val http: Http) {
         if (root["success"] as? Boolean == true) {
             val textures = (root["textures"] as? List<*>)?.mapNotNull { entry ->
                 when (entry) {
-                    // Since seam #4 an LLSD <uuid> parses to the common Uuid; this file
-                    // still holds java.util.UUID, so convert at the boundary (UuidBridge).
-                    is Uuid -> entry.toJava()
-                    is String -> runCatching { UUID.fromString(entry) }.getOrNull()
+                    // Since seam #4 an LLSD <uuid> parses to the common Uuid — this file
+                    // holds it too since the seam #9 move, so no boundary conversion remains.
+                    is Uuid -> entry
+                    is String -> Uuid.parse(entry)
                     else -> null
                 }
             } ?: emptyList()
@@ -83,7 +81,7 @@ sealed class BakeReply {
         /** One byte per visual param, positional in the AV-2 transmitted order. */
         val visualParams: ByteArray,
         /** One UUID per TextureEntry face, positional over the 45 [TextureIndex] slots. */
-        val textures: List<UUID>,
+        val textures: List<Uuid>,
         val cofVersion: Int,
     ) : BakeReply() {
         /**
@@ -105,7 +103,7 @@ sealed class BakeReply {
             (visualParams.contentHashCode() * 31 + textures.hashCode()) * 31 + cofVersion
 
         companion object {
-            private val ZERO: UUID = UUID(0, 0)
+            private val ZERO: Uuid = Uuid.ZERO
             private val CORE_BAKES = listOf(BakedTexture.BAKED_HEAD, BakedTexture.BAKED_UPPER, BakedTexture.BAKED_LOWER, BakedTexture.BAKED_EYES)
         }
     }

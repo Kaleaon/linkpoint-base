@@ -454,7 +454,7 @@ class ViewerSession(
             // Go back to listening to the old simulator, if there was one.
             circuit = previous
             circuitJobs = if (previous != null) mutableListOf(scope.launch(start = CoroutineStart.UNDISPATCHED) { previous.messages.collect { onMessage(it) } }) else mutableListOf()
-            throw java.io.IOException("The simulator did not complete the handshake in ${timeoutMs / 1000.0} seconds".replace(".0 ", " "))
+            throw HttpException("The simulator did not complete the handshake in ${timeoutMs / 1000.0} seconds".replace(".0 ", " "))
         }
         previous?.close()
         teleportAskedAt = 0
@@ -803,13 +803,13 @@ class ViewerSession(
     /** Fetch the contents of one inventory folder through the region's inventory capability. */
     suspend fun fetchInventoryFolder(folderId: UUID) {
         requireConnected()
-        val cap = _capabilities.value["FetchInventoryDescendents2"] ?: throw java.io.IOException("This region does not offer inventory fetching")
+        val cap = _capabilities.value["FetchInventoryDescendents2"] ?: throw HttpException("This region does not offer inventory fetching")
         // Since seam #4 the LLSD value model carries the common Uuid; this file still holds
         // java.util.UUID until its own UUID-migration chunk (docs/UUID-DECISION.md step 6),
         // so ids convert at the boundary via UuidBridge, in both directions.
         val request = Llsd.toXml(mapOf("folders" to listOf(mapOf("folder_id" to folderId.toBase(), "owner_id" to agentId.toBase(), "fetch_folders" to true, "fetch_items" to true, "sort_order" to 1))))
         val r = http.post(cap, request.toByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 60_000)
-        if (!r.ok) throw java.io.IOException("Inventory service answered HTTP ${r.status}")
+        if (!r.ok) throw HttpException("Inventory service answered HTTP ${r.status}", r.status)
         val folders = Llsd.parseXml(r.body).asLlsdMap()?.get("folders").asLlsdList().orEmpty()
         var folderUpdates = emptyList<InventoryFolder>()
         val newItems = HashMap<UUID, List<InventoryItem>>()
@@ -882,7 +882,7 @@ class ViewerSession(
         val wait = CompletableDeferred<List<MapBlockInfo>>().also { mapReply = it }
         circuit!!.send(Messages.mapNameRequest(agentId, sessionId, regionName.trim()))
         val blocks = try {
-            withTimeoutOrNull(15_000) { wait.await() } ?: throw java.io.IOException("The grid did not answer the region lookup")
+            withTimeoutOrNull(15_000) { wait.await() } ?: throw HttpException("The grid did not answer the region lookup")
         } catch (e: Exception) {
             failTeleportSession(e.message ?: "The grid did not answer the region lookup")
             throw e

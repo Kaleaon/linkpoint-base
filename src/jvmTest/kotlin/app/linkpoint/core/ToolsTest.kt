@@ -38,6 +38,42 @@ class ToolsTest {
         assertEquals("example.com/a", (Contacts.normalizeLink(LinkService.WEB, "example.com/a") as LinkResult.Ok).link.label)
     }
 
+    private fun web(input: String): LinkResult = Contacts.normalizeLink(LinkService.WEB, input)
+    private fun webOk(input: String): ContactLink = (web(input) as LinkResult.Ok).link
+    private fun webError(input: String): String = (web(input) as LinkResult.Error).message
+
+    /**
+     * Seam #9 §6 V4: the WEB branch on the hand-rolled WebAddress must
+     * answer exactly what the java.net.URI version answered — every
+     * expectation below was probed against the JDK at the seam's
+     * landing, including the stored url being the input verbatim.
+     */
+    @Test fun webLinksFollowTheUriRules() {
+        // Design V4 cases.
+        assertEquals("example.com", webOk("example.com").label)
+        assertEquals("https://example.com", webOk("example.com").url)
+        assertEquals("example.com/a", webOk("https://example.com/a?b=c").label)
+        assertEquals("https://example.com/a?b=c", webOk("https://example.com/a?b=c").url)
+        assertEquals("example.com", webOk("http://example.com/").label)
+        assertEquals("Only http and https links are allowed.", webError("ftp://example.com"))
+        assertEquals("Links with a username or password are not allowed.", webError("https://user@example.com"))
+        assertEquals("That is not a valid web address.", webError("https://localhost"))
+        assertEquals("That is not a valid web address.", webError("https://"))
+        assertEquals("That is not a valid web address.", webError("garbage"))
+        // Probed JDK behaviour beyond the design's list.
+        assertEquals("Only http and https links are allowed.", webError("HTTPS://Example.COM/Path")) // scheme is case-sensitive
+        assertEquals("That is not a valid web address.", webError("https://exam_ple.com")) // registry authority: no host
+        assertEquals("That is not a valid web address.", webError("https://example.com:abc/")) // non-numeric port voids the authority
+        assertEquals("That is not a valid web address.", webError("https://user@")) // …and the userInfo with it
+        assertEquals("That is not a valid web address.", webError("https://foo.123")) // numeric last label demands a dotted quad
+        assertEquals("That is not a valid web address.", webError("https://example.com/%zz")) // malformed escape: constructor throws
+        assertEquals("example.com/a", webOk("https://example.com:8080/a").label) // a good port is not part of the label
+        assertEquals("127.0.0.1/x", webOk("https://127.0.0.1:9000/x").label)
+        assertEquals("https://127.0.0.1:9000/x", webOk("https://127.0.0.1:9000/x").url)
+        assertEquals("EXAMPLE.com", webOk("https://EXAMPLE.com").label) // host case is preserved
+        assertEquals("example.com/a%20b", webOk("https://example.com/a%20b").label)
+    }
+
     @Test fun storedContactsAreSanitised() {
         val c = Contact("id1", " Ann ", "n", listOf(ContactLink(LinkService.WEB, "x", "javascript:1"), ContactLink(LinkService.WEB, "ok", "https://a.b")), 1, 2)
         val out = Contacts.decode(Contacts.encode(listOf(c, c.copy(id = " "), c.copy(id = "id1"))))

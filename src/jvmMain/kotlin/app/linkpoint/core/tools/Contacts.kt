@@ -1,6 +1,5 @@
 package app.linkpoint.core.tools
 
-import java.net.URI
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -55,15 +54,17 @@ object Contacts {
                 return LinkResult.Error("Enter a Discord user id (17-20 digits), a profile link, or a username.")
             }
             LinkService.WEB -> {
-                val uri = try {
-                    URI(if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(text)) text else "https://$text")
-                } catch (_: Exception) { return LinkResult.Error("That is not a valid web address.") }
-                if (uri.scheme != "https" && uri.scheme != "http") return LinkResult.Error("Only http and https links are allowed.")
-                if (uri.userInfo != null) return LinkResult.Error("Links with a username or password are not allowed.")
-                val host = uri.host ?: return LinkResult.Error("That is not a valid web address.")
+                // Seam #9 (§2 9d): the hand-rolled common WebAddress mirrors
+                // java.net.URI's answers (null = the constructor would have
+                // thrown); the checks, their order and their strings are the
+                // ones the URI version ran.
+                val addr = WebAddress.parse(text) ?: return LinkResult.Error("That is not a valid web address.")
+                if (addr.scheme != "https" && addr.scheme != "http") return LinkResult.Error("Only http and https links are allowed.")
+                if (addr.userInfo != null) return LinkResult.Error("Links with a username or password are not allowed.")
+                val host = addr.host ?: return LinkResult.Error("That is not a valid web address.")
                 if (!host.contains('.')) return LinkResult.Error("That is not a valid web address.")
-                val path = (uri.rawPath ?: "").let { if (it == "/") "" else it }
-                return LinkResult.Ok(ContactLink(service, "$host$path".take(80), uri.toString()))
+                val path = addr.rawPath.let { if (it == "/") "" else it }
+                return LinkResult.Ok(ContactLink(service, "$host$path".take(80), addr.text))
             }
         }
     }

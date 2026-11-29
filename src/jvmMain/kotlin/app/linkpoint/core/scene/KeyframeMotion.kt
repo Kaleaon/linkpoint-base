@@ -2,7 +2,6 @@ package app.linkpoint.core.scene
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.TreeMap
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.acos
@@ -409,7 +408,10 @@ object KeyframeMotion {
 
             val numRotKeys = s32()
             if (numRotKeys < 0) throw DecodeReject()
-            val rotMap = TreeMap<Float, Quat>()
+            // Seam #9 (§2 9e): no stdlib sorted map exists on Kotlin/Native,
+            // so keys collect in a plain map (put still collapses duplicate
+            // times) and the reads below sort by key — same iteration order.
+            val rotMap = mutableMapOf<Float, Quat>()
             for (k in 0 until numRotKeys) {
                 val (time, quat) = if (oldVersion) {
                     val t = f32()
@@ -429,7 +431,7 @@ object KeyframeMotion {
 
             val numPosKeys = s32()
             if (numPosKeys < 0) throw DecodeReject()
-            val posMap = TreeMap<Float, Vec3>()
+            val posMap = mutableMapOf<Float, Vec3>()
             for (k in 0 until numPosKeys) {
                 val (time, pos) = if (oldVersion) {
                     val t = f32()
@@ -460,8 +462,8 @@ object KeyframeMotion {
             return JointMotion(
                 name = name,
                 priority = priority,
-                rotations = rotMap.entries.map { RotKey(it.key, it.value) },
-                positions = posMap.entries.map { PosKey(it.key, it.value) },
+                rotations = rotMap.entries.sortedBy { it.key }.map { RotKey(it.key, it.value) },
+                positions = posMap.entries.sortedBy { it.key }.map { PosKey(it.key, it.value) },
             )
         }
 

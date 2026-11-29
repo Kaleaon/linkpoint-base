@@ -1,5 +1,6 @@
 package app.linkpoint.core.scene
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.Incoming
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Outgoing
@@ -138,7 +139,10 @@ class OwnAppearance(
      * slots resolve to the default on the receiving side.
      */
     fun outboundTextures(): AppearanceTextures {
-        val faces = LinkedHashMap<TextureIndex, UUID>()
+        // AppearanceTextures holds the common Uuid since the seam #9 move;
+        // this map is built fresh from its values, so it is common-typed too
+        // (the rest of this file's java.util.UUID web is its own migration).
+        val faces = LinkedHashMap<TextureIndex, Uuid>()
         for (bake in BakedTexture.entries) {
             val id = textures.baked(bake) ?: IMG_DEFAULT_AVATAR
             if (id != IMG_DEFAULT_AVATAR) faces[bake.textureIndex] = id

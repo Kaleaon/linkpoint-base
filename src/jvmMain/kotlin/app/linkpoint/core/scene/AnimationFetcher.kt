@@ -1,6 +1,7 @@
 package app.linkpoint.core.scene
 
 import app.linkpoint.core.net.Http
+import app.linkpoint.core.net.HttpException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -45,9 +46,9 @@ class AnimationFetcher(
                 runCatching {
                     val sep = if (cap.contains('?')) '&' else '?'
                     val r = http.get("$cap${sep}animatn_id=$id", mapOf("Accept" to "application/octet-stream"), 30_000)
-                    if (!r.ok) throw java.io.IOException("Animation $id: HTTP ${r.status}")
+                    if (!r.ok) throw HttpException("Animation $id: HTTP ${r.status}", r.status)
                     KeyframeMotion.decode(r.body, id)
-                        ?: throw java.io.IOException("Animation $id: not a valid .anim asset")
+                        ?: throw HttpException("Animation $id: not a valid .anim asset")
                 }
             }
         }

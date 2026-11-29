@@ -1,5 +1,6 @@
 package app.linkpoint.core
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.net.*
 import app.linkpoint.core.scene.AppearanceTextureEntry
@@ -47,13 +48,13 @@ class OutboundAppearanceTest {
     // ------------------------------------------------------------------
 
     @Test fun textureEntryPackRoundTripsThroughTheReader() {
-        val default = UUID(7, 7)
+        val default = Uuid(7, 7)
         val faces = linkedMapOf(
-            TextureIndex.TEX_HEAD_BAKED to UUID(2000, 8),
-            TextureIndex.TEX_UPPER_BAKED to UUID(2000, 9),
-            TextureIndex.TEX_LOWER_BAKED to UUID(2000, 9), // same texture as upper: one exception group
-            TextureIndex.TEX_AUX3_BAKED to UUID(2000, 44),  // highest slot: widest bitfield
-            TextureIndex.TEX_SKIRT to UUID(0, 0),           // explicit zero overrides the default
+            TextureIndex.TEX_HEAD_BAKED to Uuid(2000, 8),
+            TextureIndex.TEX_UPPER_BAKED to Uuid(2000, 9),
+            TextureIndex.TEX_LOWER_BAKED to Uuid(2000, 9), // same texture as upper: one exception group
+            TextureIndex.TEX_AUX3_BAKED to Uuid(2000, 44),  // highest slot: widest bitfield
+            TextureIndex.TEX_SKIRT to Uuid(0, 0),           // explicit zero overrides the default
         )
         val packed = AppearanceTextureEntry.pack(AppearanceTextures(default, faces))
         val parsed = AppearanceTextureEntry.parse(packed)
@@ -61,17 +62,17 @@ class OutboundAppearanceTest {
         for (index in TextureIndex.entries) {
             assertEquals("slot $index", AppearanceTextures(default, faces).texture(index), parsed.texture(index))
         }
-        assertEquals(faces.filterValues { it != UUID(0, 0) }, parsed.explicitTextures)
+        assertEquals(faces.filterValues { it != Uuid(0, 0) }, parsed.explicitTextures)
     }
 
     @Test fun textureEntryPackOfAFaceListHasNoDefault() {
-        val ids = MutableList(45) { UUID(0, 0) }
-        ids[8] = UUID(3000, 8); ids[20] = UUID(3000, 20)
+        val ids = MutableList(45) { Uuid(0, 0) }
+        ids[8] = Uuid(3000, 8); ids[20] = Uuid(3000, 20)
         val packed = AppearanceTextureEntry.pack(AppearanceTextures.fromFaceList(ids))
         val parsed = AppearanceTextureEntry.parse(packed)
         assertNull(parsed.texture(TextureIndex.TEX_HEAD_BODYPAINT))
-        assertEquals(UUID(3000, 8), parsed.texture(TextureIndex.TEX_HEAD_BAKED))
-        assertEquals(UUID(3000, 20), parsed.texture(TextureIndex.TEX_HAIR_BAKED))
+        assertEquals(Uuid(3000, 8), parsed.texture(TextureIndex.TEX_HEAD_BAKED))
+        assertEquals(Uuid(3000, 20), parsed.texture(TextureIndex.TEX_HAIR_BAKED))
     }
 
     // ------------------------------------------------------------------
@@ -80,7 +81,7 @@ class OutboundAppearanceTest {
 
     @Test fun avatarAppearanceBuilderRoundTripsThroughTheParseArm() {
         val te = AppearanceTextureEntry.pack(
-            AppearanceTextures(IMG_DEFAULT_AVATAR, mapOf(TextureIndex.TEX_HEAD_BAKED to UUID(2000, 8))),
+            AppearanceTextures(IMG_DEFAULT_AVATAR, mapOf(TextureIndex.TEX_HEAD_BAKED to Uuid(2000, 8))),
         )
         val params = VisualParams.encodeWeights(mapOf(33 to 0.5f, 664 to -0.65f))
         val attachment = UUID(4000, 1) to 38
@@ -105,7 +106,7 @@ class OutboundAppearanceTest {
         assertEquals(listOf(attachment), parsed.attachments)
         // The composed message is acceptable to the AV-3 gate (version 1, params present).
         val decoded = AppearanceTextureEntry.parse(parsed.textureEntry)
-        assertEquals(UUID(2000, 8), decoded.baked(BakedTexture.BAKED_HEAD))
+        assertEquals(Uuid(2000, 8), decoded.baked(BakedTexture.BAKED_HEAD))
     }
 
     @Test fun avatarAppearanceWithoutHoverWritesAnEmptyHoverBlock() {
@@ -127,19 +128,19 @@ class OutboundAppearanceTest {
     @Test fun outboundTexturesNullLocalSlotsAndKeepBakes() {
         val sent = mutableListOf<Outgoing>()
         val own = ownAppearance(sent)
-        val ids = MutableList(45) { i -> UUID(5000, i.toLong()) }
+        val ids = MutableList(45) { i -> Uuid(5000, i.toLong()) }
         own.textures = AppearanceTextures.fromFaceList(ids)
         val outbound = own.outboundTextures()
         // Local slots are nulled to the no-bake-yet value...
         assertEquals(IMG_DEFAULT_AVATAR, outbound.texture(TextureIndex.TEX_HEAD_BODYPAINT))
         assertEquals(IMG_DEFAULT_AVATAR, outbound.texture(TextureIndex.TEX_UPPER_SHIRT))
         // ...baked slots keep their baked ids.
-        assertEquals(UUID(5000, 8), outbound.texture(TextureIndex.TEX_HEAD_BAKED))
-        assertEquals(UUID(5000, 44), outbound.texture(TextureIndex.TEX_AUX3_BAKED))
+        assertEquals(Uuid(5000, 8), outbound.texture(TextureIndex.TEX_HEAD_BAKED))
+        assertEquals(Uuid(5000, 44), outbound.texture(TextureIndex.TEX_AUX3_BAKED))
         // And nothing but IMG_DEFAULT_AVATAR + baked exceptions is packed.
         val reparsed = AppearanceTextureEntry.parse(AppearanceTextureEntry.pack(outbound))
         assertEquals(IMG_DEFAULT_AVATAR, reparsed.texture(TextureIndex.TEX_LOWER_PANTS))
-        assertEquals(UUID(5000, 10), reparsed.texture(TextureIndex.TEX_LOWER_BAKED))
+        assertEquals(Uuid(5000, 10), reparsed.texture(TextureIndex.TEX_LOWER_BAKED))
     }
 
     @Test fun appearanceSendInjectsVersionAndHoverParams() {

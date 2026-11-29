@@ -159,6 +159,38 @@ class KeyframeMotionTest {
         assertEquals("hip", anim.joints[0].name)
     }
 
+    @Test fun outOfOrderKeyTimesComeBackSorted() {
+        // Seam #9 §6 V5: the TreeMap replacement (plain map + sorted read)
+        // must keep the sorted-iteration contract — keys recorded out of
+        // order come back in time order, for rotations and positions.
+        val anim = KeyframeMotion.decode(
+            animFile(
+                joints = listOf(
+                    JointInput(
+                        "mPelvis",
+                        rotKeys = listOf(
+                            rk(1.5f, 0.15f, 0f, 0f, 2f),
+                            rk(0.5f, 0.05f, 0f, 0f, 2f),
+                            rk(1.0f, 0.10f, 0f, 0f, 2f),
+                        ),
+                        posKeys = listOf(
+                            pk(1.75f, 0f, 0f, 0f, 2f),
+                            pk(0.25f, 0f, 0f, 0f, 2f),
+                        ),
+                    ),
+                ),
+            ),
+        )!!
+        val rotTimes = anim.joints[0].rotations.map { it.time }
+        assertEquals(3, rotTimes.size)
+        assertEquals(rotTimes.sorted(), rotTimes)
+        // The middle key is the one planted at t = 1.0 (x = 0.10).
+        assertEquals(0.10f, anim.joints[0].rotations[1].rotation.x, 1e-3f)
+        val posTimes = anim.joints[0].positions.map { it.time }
+        assertEquals(2, posTimes.size)
+        assertEquals(posTimes.sorted(), posTimes)
+    }
+
     @Test fun duplicateKeyTimesCollapseLastWins() {
         val anim = KeyframeMotion.decode(
             animFile(
