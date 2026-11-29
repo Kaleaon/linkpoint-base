@@ -346,3 +346,83 @@ caps seed fetch against the local OpenSim, 10 caps, the
 17-character-password account). Remaining: steps 4–5 (Windlight /
 CentralBake / VoiceSignaling, ViewerSession last) and step 6
 (`LlsdBinary`, on seams #1 + #6).
+
+## Implementation landing (step 4 — gate audit + the two cleared files, main session, 2026-11-28)
+
+Step 4 of the migration plan ("Windlight / CentralBake /
+VoiceSignaling → commonMain, each when its own remaining couplings
+clear — verify per file at move time") was worked as a per-file
+gate audit of the whole named set plus the asset fetchers seam #3's
+step 4 groups with it. The rule applied, uniformly: a file moves
+iff its own body is JVM-coupling-free **and** everything it
+references is already in commonMain. Two files cleared; both moved
+as pure renames (git records 100% similarity, zero content edits),
+and no consumer changed:
+
+- **`env/Environment.kt`** (`Env`, `Sky`, `Water`, `SkyState`) —
+  imports are the common `Llsd` helpers (`asLlsdMap`/`asLlsdList`)
+  and `kotlin.math` only. Its consumers (`RegionEnvironment`,
+  `Windlight`, `ViewerSession`, `EnvTest`) stay where they are and
+  consume it from common unchanged.
+- **`voice/SdpMunger.kt`** — stdlib only (`Regex`, string ops); no
+  JVM coupling and no reference to any `jvmMain` type. Its sole
+  consumer (`VoiceSession`) stays `jvmMain` and calls it as before.
+
+Everything else in the step's scope stayed, each on a named gate:
+
+- **`env/Windlight.kt`** — its one coupling is the bundled-preset
+  load: `Windlight::class.java.getResourceAsStream("/windlight/$name.xml")`
+  (the `presets` lazy). The eight preset XMLs already live in
+  `src/commonMain/resources/windlight/`, but **no design specifies
+  a common bundled-resource loader** (expect/actual or otherwise),
+  so the file is gated on that unspecified seam — not on #6/#7/#8/#9.
+  Improvising a resource seam inside this chunk was declined, per
+  the queue's no-improvisation rule.
+- **`env/RegionEnvironment.kt`** — no JVM coupling of its own;
+  transitively gated on `Windlight` (`sample()` calls
+  `Windlight.sky` / `estimatedSunHour`).
+- **The bake cluster** (`scene/BakedTextures.kt`,
+  `scene/CentralBake.kt`, `scene/BakeController.kt`) — gated on
+  `AppearanceTextures`, defined in `scene/AppearanceTextureEntry.kt`,
+  whose `pack()` writer uses `java.io.ByteArrayOutputStream`
+  (seam #9): `BakeOutcome.Baked` carries the type and
+  `BakeController` calls `AppearanceTextures.fromFaceList`, so
+  neither bake file can move before it. The cluster also shares a
+  `java.util.UUID` value web (`BakedTexture.magicId`,
+  `IMG_DEFAULT_AVATAR` / `IMG_DEFAULT`,
+  `BakeReply.Success.textures`, `BakeController.bakedTextureUrl`)
+  whose per-file seam-#1 migration rides with the cluster move,
+  per the `Login` pattern, once seam #9 clears the linchpin file.
+- **Voice cluster** (`voice/VoiceSession.kt`, `VoiceController.kt`,
+  `VoiceSignaling.kt`, `VoiceTypes.kt`, `VoiceEngine.kt`,
+  `SlData.kt`) — gated on seam #8 via `VoiceSession`'s
+  `java.util.concurrent.atomic.AtomicReference<SpatialUpdate?>`
+  (the pending-spatial slot). `VoiceController` owns the session
+  (transitive); `VoiceSignaling`'s own deps are common (`Llsd`,
+  `Http`) but it constructs/returns `VoiceTypes` types
+  (`ParcelVoiceInfo`, `VoiceCandidate`); `VoiceTypes` carries
+  `java.util.UUID` fields (`VoiceParticipant.agentId`) — the
+  cluster's seam-#1 ride-along; `VoiceEngine`'s interfaces name
+  `VoiceTypes` types; `SlData` parses `java.util.UUID.fromString`
+  keys (the lenient parser — the strict-canonical common `Uuid`
+  swap is a move-time decision for that chunk) and its only
+  consumer is `VoiceSession`. Both designs move Voice* as one
+  cluster, so no UUID-carrying leaf was split out of it.
+
+Verification: full non-socket suite once, with the standing
+exclusions — 417 tests run, the 417 baseline; the single failure
+was `TextureTest.fetcherDownloadsDecodesAndRemembersFailures`,
+the documented load-dependent flake (a 5 s wall-clock poll budget
+around a J2K decode; the same test and signature the enabling
+chunk recorded; 2 of 4 isolated runs fully green, and this
+chunk's diff is exactly the two renames above, outside the
+texture path). Live proof: production `LoginClient.login` +
+`Caps.fetch` against the local OpenSim instance with the moved
+code — login succeeded (agent `602328bc…`, inventory root
+`65190d3d…`, 20 skeleton folders) and the seed fetch returned
+the expected 10 caps (the first attempt hit the grid's
+"already logged in" artefact; a spaced retry passed). Native
+compilation of the moved files is JVM-verified only —
+UNVERIFIED-ON-APPLE, per the standing label. Remaining in this
+design: step 4's gated files (above), step 5 (`ViewerSession`),
+step 6 (`LlsdBinary`, on seams #1 + #6).

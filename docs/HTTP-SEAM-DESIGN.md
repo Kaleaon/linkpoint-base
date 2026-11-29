@@ -481,3 +481,47 @@ from seam #4's enabling chunk) had cleared.
   step 4 names Windlight / CentralBake / VoiceSignaling), each at
   its own gate; steps 5–7 (native actuals) and step 8
   (`ViewerSession`, needs seam-queue items 7+8) remain queued.
+
+## Landing — step 4 remainder (gate audit + the two cleared files) (2026-11-28, main session)
+
+Step 4's remaining consumer moves (`AssetFetcher` /
+`AnimationFetcher` / `SoundFetcher` / `TextureData` /
+`CentralBake` / `BakeController` / Voice*, with seam #4's step 4
+naming Windlight / CentralBake / VoiceSignaling) were worked as a
+per-file gate audit — the same chunk as seam #4's step 4; see
+that design's step-4 landing section for the full audit. The rule
+applied: a file moves iff its own body is JVM-coupling-free and
+everything it references is already common. Two files cleared and
+moved as pure renames (100% similarity, no consumer changed):
+`env/Environment.kt` (the Windlight group's EEP half — imports
+are the common `Llsd` helpers + `kotlin.math`) and
+`voice/SdpMunger.kt` (stdlib only).
+
+The fetchers all stayed, on seam #8 (concurrency):
+
+- **`scene/AssetFetcher.kt`** (`MeshFetcher`, `SculptFetcher`,
+  `MaterialFetcher`) — `ConcurrentHashMap` caches; its decode
+  deps are also still `jvmMain` (`LlMesh` — seam #9's `Inflater`;
+  `J2kImage` via `J2kDecoder`).
+- **`scene/AnimationFetcher.kt`** — `ConcurrentHashMap` cache;
+  dep `KeyframeMotion` still `jvmMain`.
+- **`image/TextureData.kt`** (`TextureFetcher`) —
+  `ConcurrentHashMap` cache; dep `J2kDecoder` `jvmMain`.
+- **`audio/SoundFetcher.kt`** — `synchronized(lock)` monitor
+  blocks (4 sites) guarding an access-order `LinkedHashMap` LRU:
+  seam #8's subject, whose design treatments (atomicfu /
+  hand-rolled synchronized structures) have not landed. Two
+  `java.io.IOException` throws ride along and swap to
+  `HttpException` at move time, per step 2's pattern; it also
+  implements `SoundAssets` from `SoundScene.kt` (`jvmMain`, not
+  a step-4 candidate).
+
+`CentralBake` / `BakeController` stayed on seam #9 via
+`AppearanceTextures` (see the XML design's step-4 section), and
+the Voice cluster stayed on seam #8 via `VoiceSession`'s
+`AtomicReference`. Verification and live proof as recorded in
+the XML design's step-4 landing section (417-test non-socket
+suite, the one documented TextureTest load flake; OpenSim login
++ 10 caps). Next in this design's order: the gated step-4 files
+as seams #8/#9 land, steps 5–7 (native actuals), step 8
+(`ViewerSession`, needs seam-queue items 7+8).
