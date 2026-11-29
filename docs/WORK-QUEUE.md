@@ -153,8 +153,11 @@ order.*
    new commonTest vectors; the one failure was the pre-existing
    teleport timing flake, 3/3 in isolation); live-verified against
    the local OpenSim (login + 10 caps).
-9. **Streams / Inflater / Base64** — remaining JVM utilities to common
-   implementations.
+9. **Streams / Inflater / Base64** — IN PROGRESS (main session at Joe's
+   direction, 2026-11-28) — remaining JVM utilities to common
+   implementations. Design: docs/STREAMS-SEAM-DESIGN.md (Apple-goal
+   session 217 draft, landed in-repo with this claim; re-verified by
+   sessions 219/221 and by the claiming session's own audit).
 
 ## After the seams
 
