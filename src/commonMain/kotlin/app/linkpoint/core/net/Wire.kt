@@ -50,6 +50,8 @@ object Msg {
     val AttachedSoundGainChange = medium(14)
     val PreloadSound = medium(15)
     val UseCircuitCode = low(3)
+    val DirFindQuery = low(31)
+    val DirPeopleReply = low(36)
     val GroupNoticesListRequest = low(58)
     val GroupNoticesListReply = low(59)
     val GroupNoticeRequest = low(60)

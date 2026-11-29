@@ -12,7 +12,11 @@ object Caps {
     // UpdateAvatarAppearance is the central-bake cap (AV-4). UploadBakedTexture is
     // requested-but-unused, exactly as in the official viewer (its legacy upload
     // survives only in Firestorm); the name is requested for parity, never called.
-    val WANTED = listOf("EventQueueGet", "GetTexture", "ViewerAsset", "GetMesh", "GetMesh2", "FetchInventoryDescendents2", "ExtEnvironment", "ParcelVoiceInfoRequest", "ProvisionVoiceAccountRequest", "VoiceSignalingRequest", "SimulatorFeatures", "ChatSessionRequest", "RenderMaterials", "UpdateAvatarAppearance", "UploadBakedTexture", "GroupMemberData")
+    // GetDisplayNames is the bulk id→name cap (U-17): requested so the
+    // name resolver can prefer it over the UDP name request where the
+    // region offers it; a region that does not offer it simply never
+    // answers with the key, and the UDP fallback carries the load.
+    val WANTED = listOf("EventQueueGet", "GetTexture", "ViewerAsset", "GetMesh", "GetMesh2", "FetchInventoryDescendents2", "ExtEnvironment", "ParcelVoiceInfoRequest", "ProvisionVoiceAccountRequest", "VoiceSignalingRequest", "SimulatorFeatures", "ChatSessionRequest", "RenderMaterials", "UpdateAvatarAppearance", "UploadBakedTexture", "GroupMemberData", "GetDisplayNames")
 
     suspend fun fetch(http: Http, seedUrl: String, names: List<String> = WANTED): Map<String, String> {
         val r = http.post(seedUrl, Llsd.toXml(names).encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)

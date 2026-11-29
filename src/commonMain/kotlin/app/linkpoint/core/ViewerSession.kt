@@ -124,6 +124,19 @@ class ViewerSession(
      */
     val muteStore = app.linkpoint.core.mute.MuteStore()
 
+    /**
+     * Agent names (U-17): the session's name cache, fed by every name
+     * source (UUIDNameReply, the GetDisplayNames cap, people-search
+     * hits, login and IM sender names); see
+     * [app.linkpoint.core.names.NameStore] for the resolution order.
+     * Shells read [nameStore] / [nameOf] and call [resolveNames],
+     * [searchPeople] and [sendFriendRequestByName].
+     */
+    val nameStore = app.linkpoint.core.names.NameStore()
+
+    /** People searches in flight, by the query id the grid answers under. */
+    private val peopleWaits = SynchronizedMap<Uuid, CompletableDeferred<List<app.linkpoint.core.names.PeopleHit>>>()
+
     /** Xfer file downloads (the mute list's transport today). */
     private val xfer = XferDownloader(send = { circuit?.send(it) })
 
@@ -185,7 +198,6 @@ class ViewerSession(
     @Volatile private var circuit: Circuit? = null
     private var jobs = mutableListOf<Job>()
     private var circuitJobs = mutableListOf<Job>()
-    private val names = HashMap<Uuid, String>()
     private val requestedNames = HashSet<Uuid>()
     private var movementDone: CompletableDeferred<Unit>? = null
     private var logoutDone: CompletableDeferred<Unit>? = null
@@ -200,13 +212,13 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
-        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
+        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
             login = result
             agentId = Uuid.fromString(result.agentId)
             sessionId = Uuid.fromString(result.sessionId)
-            names[agentId] = result.fullName
+            nameStore.put(app.linkpoint.core.names.AgentName(agentId, result.firstName, result.lastName))
             _inventory.value = InventoryState(
                 rootId = result.inventoryRootId?.let { runCatching { Uuid.fromString(it) }.getOrNull() },
                 folders = result.inventorySkeleton.associateBy { it.id },
@@ -705,9 +717,14 @@ class ViewerSession(
             }
             is Incoming.FriendRightsChanged -> applyFriendRights(m)
             is Incoming.UuidNames -> {
-                for ((id, first, last) in m.names) names[id] = "$first $last".trim()
-                _friends.update { list -> list.map { f -> names[f.id]?.let { f.copy(name = it) } ?: f } }
+                for ((id, first, last) in m.names) nameStore.put(app.linkpoint.core.names.AgentName(id, first, last))
+                refreshFriendNames()
                 coarse?.let { applyCoarse(it) }
+            }
+            is Incoming.PeopleSearchResults -> {
+                for (h in m.hits) nameStore.put(app.linkpoint.core.names.AgentName(h.id, h.firstName, h.lastName))
+                refreshFriendNames()
+                peopleWaits.remove(m.queryId)?.complete(m.hits)
             }
             is Incoming.CoarseLocations -> { coarse = m; applyCoarse(m) }
             is Incoming.MoneyBalance -> if (m.success) _balance.value = m.balance
@@ -910,7 +927,7 @@ class ViewerSession(
                         if (f.id == from) f.copy(name = m.fromName, online = true, rightsGiven = FriendRights.SEE_ONLINE, rightsHas = FriendRights.SEE_ONLINE) else f
                     } else list + Friend(from, m.fromName, true, FriendRights.SEE_ONLINE, FriendRights.SEE_ONLINE)
                 }
-                names[from] = m.fromName
+                nameStore.put(app.linkpoint.core.names.AgentName.fromFullName(from, m.fromName))
             }
             40 -> system("${m.fromName} declined your friendship offer")
             38, 41 -> { system("${m.fromName} sent a friendship offer: $text"); _offers.update { it + PendingOffer.Friend(m.sessionId, m.fromName, text) } }
@@ -991,6 +1008,86 @@ class ViewerSession(
         circuit!!.send(Messages.grantUserRights(agentId, sessionId, friendId, rights))
     }
 
+    // ---- names (U-17) -------------------------------------------------------------------------------
+
+    /** The cached full name for [id], or null when the grid has not told us yet. See [nameStore]. */
+    fun nameOf(id: Uuid): String? = nameStore.nameOf(id)
+
+    /**
+     * Resolve the names of [ids]: cache hits come back at once; the
+     * rest are fetched through GetDisplayNames when the region offers
+     * it (awaited), else asked for over UDP — those answers land in
+     * [nameStore] asynchronously and are not in the returned map.
+     * Returns the names known when the call finishes, keyed by id.
+     */
+    suspend fun resolveNames(ids: Collection<Uuid>): Map<Uuid, app.linkpoint.core.names.AgentName> {
+        val missing = ids.distinct().filter { nameStore.agentName(it) == null }
+        if (missing.isNotEmpty()) {
+            val cap = _capabilities.value["GetDisplayNames"]
+            val fresh = missing.filter { requestedNames.add(it) }
+            if (cap != null && fresh.isNotEmpty()) {
+                val answered = try {
+                    fetchDisplayNames(cap, fresh)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
+                }
+                if (!answered) sendUdpNameRequests(fresh)
+            } else if (cap == null) {
+                sendUdpNameRequests(fresh)
+            }
+        }
+        return ids.mapNotNull { id -> nameStore.agentName(id)?.let { id to it } }.toMap()
+    }
+
+    /**
+     * Search the people directory for [text] (DirFindQuery with the
+     * People flag): one page of hits, or null when the grid does not
+     * answer in time. A page holds about 100 hits (OpenSim sends up to
+     * 101, the extra hit being its more-pages signal); page forward
+     * with [queryStart] += the page size. Hits also land in [nameStore].
+     * This is the protocol's only name→id mechanism — no capability
+     * offers a reverse lookup — and it is what the viewer's avatar
+     * picker is built on.
+     */
+    suspend fun searchPeople(text: String, queryStart: Int = 0): List<app.linkpoint.core.names.PeopleHit>? {
+        requireConnected()
+        val q = text.trim()
+        require(q.isNotEmpty()) { "Search text is empty" }
+        val queryId = Uuid.random()
+        val wait = peopleWaits[queryId] ?: run {
+            val d = CompletableDeferred<List<app.linkpoint.core.names.PeopleHit>>()
+            peopleWaits.putIfAbsent(queryId, d) ?: d
+        }
+        circuit!!.send(Messages.dirFindQuery(agentId, sessionId, queryId, q, app.linkpoint.core.names.DirFindFlags.PEOPLE, queryStart))
+        return withTimeoutOrNull(15_000) { wait.await() } ?: run { peopleWaits.remove(queryId); null }
+    }
+
+    /**
+     * The id of the resident whose full name is exactly [fullName]
+     * (case-insensitive): the name cache first, then a people search.
+     * Null when nobody matches exactly — partial matches are search
+     * results for a picker, not an identity, so they never resolve here.
+     */
+    suspend fun findUuidByName(fullName: String): Uuid? {
+        nameStore.findByName(fullName)?.let { return it.id }
+        val hits = searchPeople(fullName) ?: return null
+        return hits.firstOrNull { it.fullName.equals(fullName.trim(), ignoreCase = true) }?.id
+    }
+
+    /**
+     * Offer friendship to the resident named exactly [fullName],
+     * resolving the name first (see [findUuidByName]). False when no
+     * resident matches the name exactly; the offer itself behaves
+     * exactly like [sendFriendRequest].
+     */
+    suspend fun sendFriendRequestByName(fullName: String, message: String = "Would you like to be my friend?"): Boolean {
+        val id = findUuidByName(fullName) ?: return false
+        sendFriendRequest(id, message)
+        return true
+    }
+
     /** Offer [toId] a teleport to where we are. */
     fun offerTeleport(toId: Uuid, message: String = "Join me") {
         requireConnected()
@@ -1011,16 +1108,70 @@ class ViewerSession(
             if (id == agentId) continue
             val z = loc[2] * 4
             val dist = me?.let { sqrt((loc[0] - it[0]).toDouble().pow(2.0) + (loc[1] - it[1]).toDouble().pow(2.0) + (z - it[2] * 4).toDouble().pow(2.0)) }
-            out += NearbyAvatar(id, names[id], loc[0], loc[1], z, dist)
-            if (id !in names) missing += id
+            out += NearbyAvatar(id, nameStore.nameOf(id), loc[0], loc[1], z, dist)
+            if (nameStore.agentName(id) == null) missing += id
         }
         _nearby.value = out.sortedBy { it.distance ?: Double.MAX_VALUE }
         requestNames(missing)
     }
 
+    /** Fill friend names from the name cache wherever the cache has learned one. */
+    private fun refreshFriendNames() {
+        _friends.update { list -> list.map { f -> nameStore.nameOf(f.id)?.let { f.copy(name = it) } ?: f } }
+    }
+
+    /**
+     * Ask the grid for the names of [wanted] that are neither cached nor
+     * already asked for (U-17): through the GetDisplayNames capability
+     * when the region offers it — the official viewer's name cache and
+     * LibreMetaverse both prefer the cap — with the UDP name request as
+     * the fallback when there is no cap or the cap fails. Answers land
+     * in [nameStore] either way.
+     */
     private fun requestNames(wanted: List<Uuid>) {
-        val fresh = wanted.filter { it !in names && requestedNames.add(it) }
-        for (chunk in fresh.chunked(50)) circuit?.send(Messages.uuidNameRequest(chunk))
+        val fresh = wanted.filter { nameStore.agentName(it) == null && requestedNames.add(it) }
+        if (fresh.isEmpty()) return
+        val cap = _capabilities.value["GetDisplayNames"]
+        if (cap == null) {
+            sendUdpNameRequests(fresh)
+            return
+        }
+        scope.launch {
+            val answered = try {
+                fetchDisplayNames(cap, fresh)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+            if (!answered) sendUdpNameRequests(fresh)
+        }
+    }
+
+    private fun sendUdpNameRequests(ids: List<Uuid>) {
+        for (chunk in ids.chunked(50)) circuit?.send(Messages.uuidNameRequest(chunk))
+    }
+
+    /**
+     * One GetDisplayNames round for [ids] (at most 90 per request, the
+     * cap's documented batch): true when every batch answered — ids the
+     * grid does not know are simply absent from its answer, which still
+     * counts as answered — false on the first HTTP or parse failure.
+     */
+    private suspend fun fetchDisplayNames(capUrl: String, ids: List<Uuid>): Boolean {
+        for (chunk in ids.chunked(90)) {
+            val r = http.get(
+                app.linkpoint.core.names.DisplayNamesProtocol.url(capUrl, chunk),
+                mapOf("Accept" to "application/llsd+xml"), 30_000,
+            )
+            if (!r.ok) return false
+            val parsed = app.linkpoint.core.names.DisplayNamesProtocol.parseResponse(Llsd.parseXml(r.body)) ?: return false
+            if (parsed.names.isNotEmpty()) {
+                nameStore.putAll(parsed.names)
+                refreshFriendNames()
+            }
+        }
+        return true
     }
 
     // ---- actions ---------------------------------------------------------------------------------
@@ -1413,6 +1564,8 @@ class ViewerSession(
     private suspend fun teardown() {
         appearances.clear()
         groupStore.clear()
+        nameStore.clear()
+        requestedNames.clear()
         animationPlayer.clear()
         animationAssets.clear()
         centralBake.onDisconnected()

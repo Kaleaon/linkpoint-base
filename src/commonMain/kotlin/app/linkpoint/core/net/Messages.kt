@@ -2,6 +2,7 @@ package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.names.PeopleHit
 import app.linkpoint.core.model.GroupMember
 import app.linkpoint.core.model.GroupNoticeSummary
 import app.linkpoint.core.model.GroupProfile
@@ -188,6 +189,15 @@ sealed class Incoming {
      */
     data class FriendshipTerminated(val otherId: Uuid) : Incoming()
     data class UuidNames(val names: List<Triple<Uuid, String, String>>) : Incoming()
+
+    /**
+     * One page of a people directory search (DirPeopleReply, Low 36,
+     * zerocoded): the [queryId] the search was started with, and its
+     * hits in the dataserver's order. An empty hit list is a real
+     * answer (nobody matched), not a failure — OpenSim replies with
+     * zero blocks for an empty or unmatched query.
+     */
+    data class PeopleSearchResults(val queryId: Uuid, val hits: List<PeopleHit>) : Incoming()
     data class CoarseLocations(val locations: List<IntArray>, val youIndex: Int, val ids: List<Uuid>) : Incoming()
     data class MoneyBalance(val balance: Int, val success: Boolean, val description: String) : Incoming()
     data class TeleportStart(val flags: Long) : Incoming()
@@ -354,6 +364,23 @@ object Messages {
         ids.forEach { w.uuid(it) }
         return Outgoing(Msg.UUIDNameRequest, w.toByteArray(), true)
     }
+
+    /**
+     * Start a directory query (DirFindQuery, Low 31, zerocoded in the
+     * template; like every builder here the body is sent unencoded —
+     * the packet flag, not the template, says how a packet is read).
+     * QueryData order is the template's: QueryID, QueryText (Variable
+     * 1), QueryFlags U32, QueryStart S32. People searches carry
+     * [app.linkpoint.core.names.DirFindFlags.PEOPLE] and answer with
+     * DirPeopleReply under the same [queryId] (LibreMetaverse's
+     * StartPeopleSearch sends exactly this shape).
+     */
+    fun dirFindQuery(agentId: Uuid, sessionId: Uuid, queryId: Uuid, text: String, flags: Int, queryStart: Int) =
+        Outgoing(
+            Msg.DirFindQuery,
+            agentData(agentId, sessionId).uuid(queryId).str1(text).u32(flags.toLong() and 0xFFFFFFFFL).s32(queryStart).toByteArray(),
+            true,
+        )
 
     fun moneyBalanceRequest(agentId: Uuid, sessionId: Uuid) =
         Outgoing(Msg.MoneyBalanceRequest, agentData(agentId, sessionId).uuid(NULL_UUID).toByteArray(), true)
@@ -679,6 +706,14 @@ object Messages {
             Msg.UUIDNameReply -> {
                 val n = r.u8()
                 Incoming.UuidNames(List(n) { Triple(r.uuid(), r.str1(), r.str1()) })
+            }
+            Msg.DirPeopleReply -> {
+                r.uuid() // AgentData: our agent id
+                val queryId = r.uuid()
+                val n = r.u8()
+                // QueryReplies order is the template's: AgentID,
+                // FirstName, LastName, Group, Online, Reputation.
+                Incoming.PeopleSearchResults(queryId, List(n) { PeopleHit(r.uuid(), r.str1(), r.str1(), r.str1(), r.bool(), r.s32()) })
             }
             Msg.CoarseLocationUpdate -> {
                 val n = r.u8()
