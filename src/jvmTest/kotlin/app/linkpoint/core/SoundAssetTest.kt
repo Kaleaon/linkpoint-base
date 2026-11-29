@@ -3,7 +3,7 @@ package app.linkpoint.core
 import app.linkpoint.core.audio.OggInfo
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.net.HttpResponse
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -58,7 +58,7 @@ class SoundAssetTest {
         val http = FakeHttp { _, _ -> HttpResponse(200, tone) }
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val f = SoundFetcher(http, sc, { cap })
-        val id = UUID.randomUUID()
+        val id = Uuid.random()
         assertFalse(f.isReady(id))
         f.request(id)
         waitFor { f.isReady(id) }
@@ -72,7 +72,7 @@ class SoundAssetTest {
         val http = FakeHttp { _, _ -> HttpResponse(200, tone) }
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val f = SoundFetcher(http, sc, { cap })
-        val id = UUID.randomUUID()
+        val id = Uuid.random()
         repeat(50) { f.request(id) }
         waitFor { f.isReady(id) }
         repeat(50) { f.request(id) }
@@ -85,7 +85,7 @@ class SoundAssetTest {
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         var capability: String? = null
         val f = SoundFetcher(http, sc, { capability })
-        val id = UUID.randomUUID()
+        val id = Uuid.random()
         f.request(id); delay(100)
         assertTrue(http.requests.isEmpty()); assertFalse(f.isReady(id))
         capability = cap // the region's capabilities arrived
@@ -99,7 +99,7 @@ class SoundAssetTest {
         val http = FakeHttp { _, _ -> if (status == 200) HttpResponse(200, tone) else HttpResponse(status, ByteArray(0)) }
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val f = SoundFetcher(http, sc, { cap }, retryAfterMs = 30_000, clock = { now })
-        val id = UUID.randomUUID()
+        val id = Uuid.random()
         f.request(id); waitFor { f.failure(id) != null }
         assertTrue(f.failure(id)!!.message!!.contains("404"))
         now += 10_000; f.request(id); delay(100)
@@ -114,7 +114,7 @@ class SoundAssetTest {
         val http = FakeHttp { _, _ -> HttpResponse(200, "<html>nope</html>".toByteArray()) }
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val f = SoundFetcher(http, sc, { cap })
-        val id = UUID.randomUUID()
+        val id = Uuid.random()
         f.request(id); waitFor { f.failure(id) != null }
         assertFalse(f.isReady(id))
         sc.cancel()
@@ -124,7 +124,7 @@ class SoundAssetTest {
         val http = FakeHttp { _, _ -> HttpResponse(200, tone) }
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val f = SoundFetcher(http, sc, { cap }, maxBytesPerSound = tone.size - 1)
-        val id = UUID.randomUUID()
+        val id = Uuid.random()
         f.request(id); waitFor { f.failure(id) != null }
         assertTrue(f.failure(id)!!.message!!.contains("limit"))
         sc.cancel()
@@ -134,7 +134,7 @@ class SoundAssetTest {
         val http = FakeHttp { _, _ -> HttpResponse(200, tone) }
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val f = SoundFetcher(http, sc, { cap }, maxCacheBytes = tone.size * 2L + 10)
-        val a = UUID.randomUUID(); val b = UUID.randomUUID(); val c = UUID.randomUUID()
+        val a = Uuid.random(); val b = Uuid.random(); val c = Uuid.random()
         f.request(a); waitFor { f.isReady(a) }
         f.request(b); waitFor { f.isReady(b) }
         assertNotNull(f.peek(a)) // touching a makes b the least recently used
@@ -152,7 +152,7 @@ class SoundAssetTest {
         val http = FakeHttp { _, _ -> HttpResponse(200, tone) }
         val sc = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val f = SoundFetcher(http, sc, { cap })
-        val id = UUID.randomUUID()
+        val id = Uuid.random()
         f.request(id); waitFor { f.isReady(id) }
         f.clear()
         assertFalse(f.isReady(id))

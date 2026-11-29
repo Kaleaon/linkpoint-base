@@ -1,10 +1,11 @@
 package app.linkpoint.core.scene
 
-import java.util.UUID
+import app.linkpoint.base.Uuid
+import kotlin.math.PI
 
 /** Appearance of one prim face, from the TextureEntry block. */
 data class FaceAppearance(
-    val textureId: UUID,
+    val textureId: Uuid,
     /** RGBA, each 0..1. */
     val color: FloatArray,
     val repeatU: Float, val repeatV: Float,
@@ -22,9 +23,9 @@ data class FaceAppearance(
     val hasTexture: Boolean get() = textureId != NULL_ID && textureId != BLANK_ID
 
     companion object {
-        val NULL_ID = UUID(0, 0)
+        val NULL_ID = Uuid.ZERO
         /** The grid's built-in plain white texture. */
-        val BLANK_ID: UUID = UUID.fromString("5748decc-f629-461c-9a36-a35a221fe21f")
+        val BLANK_ID: Uuid = Uuid.fromString("5748decc-f629-461c-9a36-a35a221fe21f")
     }
 }
 
@@ -62,13 +63,13 @@ class TextureEntry(val default: FaceAppearance, private val faces: Map<Int, Face
                 return default to map
             }
 
-            fun uuidAt(p: Int): UUID {
+            fun uuidAt(p: Int): Uuid {
                 var msb = 0L; var lsb = 0L
                 for (i in 0 until 8) msb = (msb shl 8) or (data[p + i].toLong() and 0xFF)
                 for (i in 8 until 16) lsb = (lsb shl 8) or (data[p + i].toLong() and 0xFF)
-                return UUID(msb, lsb)
+                return Uuid(msb, lsb)
             }
-            fun floatAt(p: Int) = java.lang.Float.intBitsToFloat(
+            fun floatAt(p: Int) = Float.fromBits(
                 (data[p].toInt() and 0xFF) or ((data[p + 1].toInt() and 0xFF) shl 8) or ((data[p + 2].toInt() and 0xFF) shl 16) or ((data[p + 3].toInt() and 0xFF) shl 24),
             )
 
@@ -80,7 +81,7 @@ class TextureEntry(val default: FaceAppearance, private val faces: Map<Int, Face
             fun s16(p: Int) = ((data[p].toInt() and 0xFF) or (data[p + 1].toInt() shl 8)).toShort().toInt()
             val offU = section(2) { p -> s16(p) / 32767f }
             val offV = section(2) { p -> s16(p) / 32767f }
-            val rot = section(2) { p -> ((data[p].toInt() and 0xFF) or ((data[p + 1].toInt() and 0xFF) shl 8)) / 32768f * (2f * Math.PI.toFloat()) }
+            val rot = section(2) { p -> ((data[p].toInt() and 0xFF) or ((data[p + 1].toInt() and 0xFF) shl 8)) / 32768f * (2f * PI.toFloat()) }
             val mat = section(1) { p -> data[p].toInt() and 0xFF } // bit 0x20: fullbright
             section(1) { 0 }                                       // media flags
             val glow = if (more()) section(1) { p -> (data[p].toInt() and 0xFF) / 255f } else 0f to emptyMap()

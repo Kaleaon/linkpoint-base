@@ -9,7 +9,6 @@ import com.sun.net.httpserver.HttpServer
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
-import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -29,8 +28,8 @@ class MockGrid(
     private val advertisedHost: String = "127.0.0.1",
     private val bindAddress: String = "0.0.0.0",
 ) : AutoCloseable {
-    val agent: UUID = UUID.fromString("11111111-2222-3333-4444-555555555555")
-    val session: UUID = UUID.fromString("66666666-7777-8888-9999-000000000000")
+    val agent: Uuid = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+    val session: Uuid = Uuid.fromString("66666666-7777-8888-9999-000000000000")
     val circuitCode = 424242
     val regionName = "Mock Isle"
 
@@ -44,30 +43,30 @@ class MockGrid(
     private var seq = 0
     val chatReceived = java.util.concurrent.CopyOnWriteArrayList<String>()
     val packetsReceived = java.util.concurrent.CopyOnWriteArrayList<Int>()
-    val lureAccepted = java.util.concurrent.CopyOnWriteArrayList<UUID>()
-    val friendshipAccepted = java.util.concurrent.CopyOnWriteArrayList<UUID>()
-    val friendshipDeclined = java.util.concurrent.CopyOnWriteArrayList<UUID>()
+    val lureAccepted = java.util.concurrent.CopyOnWriteArrayList<Uuid>()
+    val friendshipAccepted = java.util.concurrent.CopyOnWriteArrayList<Uuid>()
+    val friendshipDeclined = java.util.concurrent.CopyOnWriteArrayList<Uuid>()
     val textureRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
     val meshRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
     val soundRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     companion object {
-        val TEX_CHECKER = UUID.fromString("c0c0c0c0-0000-4000-8000-000000000001")
-        val TEX_PLASMA = UUID.fromString("c0c0c0c0-0000-4000-8000-000000000002")
-        val TEX_SCULPT = UUID.fromString("c0c0c0c0-0000-4000-8000-000000000003")
-        val TERRAIN_DETAIL = listOf(4, 5, 6, 7).map { UUID.fromString("c0c0c0c0-0000-4000-8000-00000000000$it") }
-        val MESH_PYRAMID = UUID.fromString("d0d0d0d0-0000-4000-8000-000000000001")
+        val TEX_CHECKER = Uuid.fromString("c0c0c0c0-0000-4000-8000-000000000001")
+        val TEX_PLASMA = Uuid.fromString("c0c0c0c0-0000-4000-8000-000000000002")
+        val TEX_SCULPT = Uuid.fromString("c0c0c0c0-0000-4000-8000-000000000003")
+        val TERRAIN_DETAIL = listOf(4, 5, 6, 7).map { Uuid.fromString("c0c0c0c0-0000-4000-8000-00000000000$it") }
+        val MESH_PYRAMID = Uuid.fromString("d0d0d0d0-0000-4000-8000-000000000001")
         /** A half-second 440 Hz tone (Ogg Vorbis): the sound the mock region's speaker loops and its trigger plays once. */
-        val SOUND_TONE = UUID.fromString("e0e0e0e0-0000-4000-8000-000000000001")
+        val SOUND_TONE = Uuid.fromString("e0e0e0e0-0000-4000-8000-000000000001")
         const val WATER = 20f
-        val INV_ROOT: UUID = UUID.fromString("e0e0e0e0-0000-4000-8000-000000000000")
-        val INV_TEXTURES: UUID = UUID.fromString("e0e0e0e0-0000-4000-8000-000000000001")
-        val INV_OBJECTS: UUID = UUID.fromString("e0e0e0e0-0000-4000-8000-000000000002")
-        val INV_NOTES: UUID = UUID.fromString("e0e0e0e0-0000-4000-8000-000000000003")
-        val INV_CARDS: UUID = UUID.fromString("e0e0e0e0-0000-4000-8000-000000000004")
-        val LURE_ID: UUID = UUID.fromString("f0f0f0f0-0000-4000-8000-000000000001")
-        val FRIEND_OFFER_ID: UUID = UUID.fromString("f0f0f0f0-0000-4000-8000-000000000002")
-        val GROUP_ID: UUID = UUID.fromString("a0a0a0a0-0000-4000-8000-000000000001")
+        val INV_ROOT: Uuid = Uuid.fromString("e0e0e0e0-0000-4000-8000-000000000000")
+        val INV_TEXTURES: Uuid = Uuid.fromString("e0e0e0e0-0000-4000-8000-000000000001")
+        val INV_OBJECTS: Uuid = Uuid.fromString("e0e0e0e0-0000-4000-8000-000000000002")
+        val INV_NOTES: Uuid = Uuid.fromString("e0e0e0e0-0000-4000-8000-000000000003")
+        val INV_CARDS: Uuid = Uuid.fromString("e0e0e0e0-0000-4000-8000-000000000004")
+        val LURE_ID: Uuid = Uuid.fromString("f0f0f0f0-0000-4000-8000-000000000001")
+        val FRIEND_OFFER_ID: Uuid = Uuid.fromString("f0f0f0f0-0000-4000-8000-000000000002")
+        val GROUP_ID: Uuid = Uuid.fromString("a0a0a0a0-0000-4000-8000-000000000001")
 
         /** The mock region's ground height at a region position. */
         fun height(x: Float, y: Float): Float = 26f + 6f * sin(x / 37f) * cos(y / 29f) + 4f * sin((x + y) / 53f)
@@ -99,7 +98,7 @@ class MockGrid(
                     mapOf("message" to "AgentGroupDataUpdate", "body" to mapOf(
                         "GroupData" to listOf(
                             mapOf("GroupID" to GROUP_ID, "GroupName" to "Mock Builders", "AcceptNotices" to true),
-                            mapOf("GroupID" to UUID(7, 7), "GroupName" to "Alpha Club", "AcceptNotices" to false),
+                            mapOf("GroupID" to Uuid(7L, 7L), "GroupName" to "Alpha Club", "AcceptNotices" to false),
                         ))),
                     mapOf("message" to "ParcelProperties", "body" to mapOf(
                         "ParcelData" to listOf(mapOf(
@@ -128,29 +127,29 @@ class MockGrid(
         }
         http.createContext("/inv") { ex ->
             val req = Llsd.parseXml(ex.requestBody.readBytes()) as? Map<*, *>
-            // Since seam #4 an LLSD <uuid> parses to the common Uuid; convert at the boundary (UuidBridge).
-            val asked = (((req?.get("folders") as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("folder_id") as? Uuid)?.toJava()
+            // Since seam #4 an LLSD <uuid> parses to the common Uuid, used directly.
+            val asked = (((req?.get("folders") as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("folder_id") as? Uuid)
             val children = when (asked) {
                 INV_ROOT -> listOf(INV_TEXTURES to "Textures", INV_OBJECTS to "Objects", INV_NOTES to "Notecards", INV_CARDS to "Calling Cards")
                 else -> emptyList()
             }
             val items = when (asked) {
-                INV_TEXTURES -> listOf(Triple(UUID(100, 1), "Checker board", 0), Triple(UUID(100, 2), "Grass", 0))
-                INV_NOTES -> listOf(Triple(UUID(100, 3), "Read me", 7))
-                INV_OBJECTS -> listOf(Triple(UUID(100, 4), "Red box", 6))
+                INV_TEXTURES -> listOf(Triple(Uuid(100L, 1L), "Checker board", 0), Triple(Uuid(100L, 2L), "Grass", 0))
+                INV_NOTES -> listOf(Triple(Uuid(100L, 3L), "Read me", 7))
+                INV_OBJECTS -> listOf(Triple(Uuid(100L, 4L), "Red box", 6))
                 else -> emptyList()
             }
             val body = mapOf("folders" to listOf(mapOf(
-                "folder_id" to asked?.toBase(), "owner_id" to agent.toBase(), "version" to 1, "descendents" to children.size + items.size,
-                "categories" to children.map { (id, name) -> mapOf("category_id" to id.toBase(), "parent_id" to asked?.toBase(), "name" to name, "type_default" to -1, "version" to 1) },
-                "items" to items.map { (id, name, type) -> mapOf("item_id" to id.toBase(), "parent_id" to asked?.toBase(), "name" to name, "type" to type, "inv_type" to type, "desc" to "$name (mock)", "asset_id" to UUID(200, id.leastSignificantBits).toBase()) },
+                "folder_id" to asked, "owner_id" to agent, "version" to 1, "descendents" to children.size + items.size,
+                "categories" to children.map { (id, name) -> mapOf("category_id" to id, "parent_id" to asked, "name" to name, "type_default" to -1, "version" to 1) },
+                "items" to items.map { (id, name, type) -> mapOf("item_id" to id, "parent_id" to asked, "name" to name, "type" to type, "inv_type" to type, "desc" to "$name (mock)", "asset_id" to Uuid(200L, id.leastSignificantBits)) },
             )))
             reply(ex, 200, "application/llsd+xml", Llsd.toXml(body).toByteArray())
         }
         http.createContext("/tex") { ex ->
             val id = ex.requestURI.query?.substringAfter("texture_id=")?.substringBefore('&').orEmpty()
             textureRequests += id
-            val file = runCatching { TEXTURE_FILES[UUID.fromString(id)] }.getOrNull()
+            val file = runCatching { TEXTURE_FILES[Uuid.fromString(id)] }.getOrNull()
             if (file == null) reply(ex, 404, "text/plain", ByteArray(0)) else reply(ex, 200, "image/x-j2c", resource(file))
         }
         http.createContext("/asset") { ex ->
@@ -183,7 +182,7 @@ class MockGrid(
         <member><name>login</name><value><string>true</string></value></member>
         <member><name>agent_id</name><value><string>$agent</string></value></member>
         <member><name>session_id</name><value><string>$session</string></value></member>
-        <member><name>secure_session_id</name><value><string>${UUID.randomUUID()}</string></value></member>
+        <member><name>secure_session_id</name><value><string>${Uuid.random()}</string></value></member>
         <member><name>circuit_code</name><value><i4>$circuitCode</i4></value></member>
         <member><name>sim_ip</name><value><string>$advertisedHost</string></value></member>
         <member><name>sim_port</name><value><i4>${udp.localPort}</i4></value></member>
@@ -196,7 +195,7 @@ class MockGrid(
         <member><name>inventory-root</name><value><array><data><value><struct>
           <member><name>folder_id</name><value><string>$INV_ROOT</string></value></member></struct></value></data></array></value></member>
         <member><name>inventory-skeleton</name><value><array><data>
-          ${folderXml(INV_ROOT, UUID(0, 0), "My Inventory", 8)}
+          ${folderXml(INV_ROOT, Uuid.ZERO, "My Inventory", 8)}
           ${folderXml(INV_TEXTURES, INV_ROOT, "Textures", 0)}
           ${folderXml(INV_OBJECTS, INV_ROOT, "Objects", 6)}
           ${folderXml(INV_NOTES, INV_ROOT, "Notecards", 7)}
@@ -209,15 +208,15 @@ class MockGrid(
         </struct></value></data></array></value></member>
         </struct></value></param></params></methodResponse>"""
 
-    private fun folderXml(id: UUID, parent: UUID, name: String, type: Int) = "<value><struct>" +
+    private fun folderXml(id: Uuid, parent: Uuid, name: String, type: Int) = "<value><struct>" +
         "<member><name>folder_id</name><value><string>$id</string></value></member>" +
         "<member><name>parent_id</name><value><string>$parent</string></value></member>" +
         "<member><name>name</name><value><string>$name</string></value></member>" +
         "<member><name>type_default</name><value><i4>$type</i4></value></member>" +
         "<member><name>version</name><value><i4>1</i4></value></member></struct></value>"
 
-    private val FRIEND = UUID.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
-    private val OTHER_AVATAR = UUID.fromString("99999999-8888-7777-6666-555555555555")
+    private val FRIEND = Uuid.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+    private val OTHER_AVATAR = Uuid.fromString("99999999-8888-7777-6666-555555555555")
 
     // ---- UDP simulator ------------------------------------------------------------------------------
 
@@ -247,11 +246,11 @@ class MockGrid(
                     Msg.ChatFromViewer -> {
                         val r = WireReader(p.body); r.uuid(); r.uuid(); val text = r.str2(); chatReceived += text
                         if (text == "give offers") {
-                            fun im(dialog: Int, id: UUID, text: String) = send(Msg.ImprovedInstantMessage, WireWriter().uuid((OTHER_AVATAR).toBase()).uuid((UUID(0, 0)).toBase())
-                                .bool(false).uuid((agent).toBase()).u32(0).uuid((UUID(0, 0)).toBase()).vec3(0f, 0f, 0f).u8(0).u8(dialog).uuid((id).toBase()).u32(0).str1("Visiting Avatar").str2(text).bin2(ByteArray(0)).u32(0).toByteArray())
+                            fun im(dialog: Int, id: Uuid, text: String) = send(Msg.ImprovedInstantMessage, WireWriter().uuid((OTHER_AVATAR)).uuid((Uuid.ZERO))
+                                .bool(false).uuid((agent)).u32(0).uuid((Uuid.ZERO)).vec3(0f, 0f, 0f).u8(0).u8(dialog).uuid((id)).u32(0).str1("Visiting Avatar").str2(text).bin2(ByteArray(0)).u32(0).toByteArray())
                             im(22, LURE_ID, "Join me at the beach"); im(38, FRIEND_OFFER_ID, "Be my friend?")
                         }
-                        send(Msg.ChatFromSimulator, WireWriter().str1("Mock Bot").uuid((UUID(1, 1)).toBase()).uuid((UUID(1, 1)).toBase()).u8(1).u8(1).u8(1).vec3(0f, 0f, 0f).str2("you said: $text").toByteArray())
+                        send(Msg.ChatFromSimulator, WireWriter().str1("Mock Bot").uuid((Uuid(1L, 1L))).uuid((Uuid(1L, 1L))).u8(1).u8(1).u8(1).vec3(0f, 0f, 0f).str2("you said: $text").toByteArray())
                     }
                     Msg.UUIDNameRequest -> {
                         val r = WireReader(p.body); val n = r.u8(); val ids = List(n) { r.uuid() }
@@ -265,14 +264,14 @@ class MockGrid(
                     }
                     Msg.AvatarPropertiesRequest -> {
                         val r = WireReader(p.body); r.uuid(); r.uuid(); val who = r.uuid()
-                        send(Msg.AvatarPropertiesReply, WireWriter().uuid((agent).toBase()).uuid(who).uuid((UUID(9, 9)).toBase()).uuid((UUID(0, 0)).toBase()).uuid((UUID(0, 0)).toBase())
+                        send(Msg.AvatarPropertiesReply, WireWriter().uuid((agent)).uuid(who).uuid((Uuid(9L, 9L))).uuid((Uuid.ZERO)).uuid((Uuid.ZERO))
                             .str2("About ${if (who == FRIEND) "Friendly Pal" else "this resident"}: I build mock regions.").str1("").str1("2009-03-04").str1("https://profiles.example/$who").bin1(byteArrayOf(0)).u32(0).toByteArray())
                     }
-                    Msg.TeleportLureRequest -> { val r = WireReader(p.body); r.uuid(); r.uuid(); lureAccepted += r.uuid().toJava() }
-                    Msg.AcceptFriendship -> { val r = WireReader(p.body); r.uuid(); r.uuid(); friendshipAccepted += r.uuid().toJava() }
-                    Msg.DeclineFriendship -> { val r = WireReader(p.body); r.uuid(); r.uuid(); friendshipDeclined += r.uuid().toJava() }
-                    Msg.MoneyBalanceRequest -> send(Msg.MoneyBalanceReply, WireWriter().uuid((agent).toBase()).uuid((UUID(0, 0)).toBase()).bool(true).s32(1234).s32(0).s32(0).str1("").s32(0).uuid((UUID(0, 0)).toBase()).bool(false).uuid((UUID(0, 0)).toBase()).bool(false).s32(0).str1("").toByteArray())
-                    Msg.LogoutRequest -> send(Msg.LogoutReply, WireWriter().uuid((agent).toBase()).uuid((session).toBase()).u8(1).uuid((UUID(0, 0)).toBase()).toByteArray())
+                    Msg.TeleportLureRequest -> { val r = WireReader(p.body); r.uuid(); r.uuid(); lureAccepted += r.uuid() }
+                    Msg.AcceptFriendship -> { val r = WireReader(p.body); r.uuid(); r.uuid(); friendshipAccepted += r.uuid() }
+                    Msg.DeclineFriendship -> { val r = WireReader(p.body); r.uuid(); r.uuid(); friendshipDeclined += r.uuid() }
+                    Msg.MoneyBalanceRequest -> send(Msg.MoneyBalanceReply, WireWriter().uuid((agent)).uuid((Uuid.ZERO)).bool(true).s32(1234).s32(0).s32(0).str1("").s32(0).uuid((Uuid.ZERO)).bool(false).uuid((Uuid.ZERO)).bool(false).s32(0).str1("").toByteArray())
+                    Msg.LogoutRequest -> send(Msg.LogoutReply, WireWriter().uuid((agent)).uuid((session)).u8(1).uuid((Uuid.ZERO)).toByteArray())
                 }
             } catch (_: java.net.SocketTimeoutException) {
             } catch (_: java.io.IOException) { if (!running) return }
@@ -291,14 +290,14 @@ class MockGrid(
 
     private fun runScenario() {
         val gz = height(128f, 128f)
-        send(Msg.AgentMovementComplete, WireWriter().uuid((agent).toBase()).uuid((session).toBase()).vec3(122f, 122f, height(122f, 122f) + 1f).vec3(1f, 0f, 0f).u64((1000L * 256 shl 32) or (1001L * 256)).u32(0).u16(0).toByteArray())
-        val w = WireWriter().u32(0).u8(13).str1(regionName).uuid((UUID(2, 2)).toBase()).bool(false).f32(WATER).f32(1f).uuid((UUID(3, 3)).toBase())
-        repeat(4) { w.uuid((UUID(0, 0)).toBase()) }
-        TERRAIN_DETAIL.forEach { w.uuid((it).toBase()) }
+        send(Msg.AgentMovementComplete, WireWriter().uuid((agent)).uuid((session)).vec3(122f, 122f, height(122f, 122f) + 1f).vec3(1f, 0f, 0f).u64((1000L * 256 shl 32) or (1001L * 256)).u32(0).u16(0).toByteArray())
+        val w = WireWriter().u32(0).u8(13).str1(regionName).uuid((Uuid(2L, 2L))).bool(false).f32(WATER).f32(1f).uuid((Uuid(3L, 3L)))
+        repeat(4) { w.uuid((Uuid.ZERO)) }
+        TERRAIN_DETAIL.forEach { w.uuid((it)) }
         listOf(16f, 16f, 18f, 18f).forEach { w.f32(it) }
         listOf(24f, 24f, 24f, 24f).forEach { w.f32(it) }
         send(Msg.RegionHandshake, w.toByteArray())
-        send(Msg.OnlineNotification, WireWriter().u8(1).uuid((FRIEND).toBase()).toByteArray())
+        send(Msg.OnlineNotification, WireWriter().u8(1).uuid((FRIEND)).toByteArray())
         sleep(30)
 
         // Terrain: every patch, three to a packet.
@@ -341,10 +340,10 @@ class MockGrid(
         }
         // Nearby avatars as the simulator's coarse locations. As in real OpenSim, AgentData is parallel to Location and
         // includes "you" (our own slot is index 0); captured from a live OpenSim 0.9.3 packet.
-        send(Msg.CoarseLocationUpdate, WireWriter().u8(2).u8(122).u8(122).u8(7).u8(130).u8(118).u8(7).u16(0).u16(-1 and 0xFFFF).u8(2).uuid((agent).toBase()).uuid((OTHER_AVATAR).toBase()).toByteArray())
+        send(Msg.CoarseLocationUpdate, WireWriter().u8(2).u8(122).u8(122).u8(7).u8(130).u8(118).u8(7).u16(0).u16(-1 and 0xFFFF).u8(2).uuid((agent)).uuid((OTHER_AVATAR)).toByteArray())
         // A one-shot at the region centre: a chime from the speaker.
-        send(Msg.SoundTrigger, WireWriter().uuid((SOUND_TONE).toBase()).uuid((agent).toBase()).uuid((UUID(9, 9)).toBase()).uuid((UUID(0, 0)).toBase()).u64(0).vec3(128f, 128f, gz + 1f).f32(1f).toByteArray())
-        send(Msg.ChatFromSimulator, WireWriter().str1("Mock Bot").uuid((UUID(1, 1)).toBase()).uuid((UUID(1, 1)).toBase()).u8(1).u8(1).u8(1).vec3(0f, 0f, 0f).str2("Welcome to $regionName (ground $gz m)").toByteArray())
+        send(Msg.SoundTrigger, WireWriter().uuid((SOUND_TONE)).uuid((agent)).uuid((Uuid(9L, 9L))).uuid((Uuid.ZERO)).u64(0).vec3(128f, 128f, gz + 1f).f32(1f).toByteArray())
+        send(Msg.ChatFromSimulator, WireWriter().str1("Mock Bot").uuid((Uuid(1L, 1L))).uuid((Uuid(1L, 1L))).u8(1).u8(1).u8(1).vec3(0f, 0f, 0f).str2("Welcome to $regionName (ground $gz m)").toByteArray())
         scenarioDone = true
     }
 

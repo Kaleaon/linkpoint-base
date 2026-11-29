@@ -5,7 +5,6 @@ import app.linkpoint.core.net.Incoming
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Outgoing
 import app.linkpoint.core.net.WearableEntry
-import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -48,8 +47,8 @@ import kotlinx.coroutines.flow.StateFlow
  */
 class OwnAppearance(
     private val send: (Outgoing) -> Unit,
-    private val agentId: () -> UUID?,
-    private val sessionId: () -> UUID?,
+    private val agentId: () -> Uuid?,
+    private val sessionId: () -> Uuid?,
     private val requestBake: (Int) -> Unit,
 ) {
 
@@ -67,7 +66,7 @@ class OwnAppearance(
 
     /** Worn attachments as (object id, attachment point), carried in the appearance send. */
     @Volatile
-    var attachments: List<Pair<UUID, Int>> = emptyList()
+    var attachments: List<Pair<Uuid, Int>> = emptyList()
 
     /** Hover height offset in metres: the Hover visual param and the AppearanceHover block's Z. */
     @Volatile
@@ -140,8 +139,7 @@ class OwnAppearance(
      */
     fun outboundTextures(): AppearanceTextures {
         // AppearanceTextures holds the common Uuid since the seam #9 move;
-        // this map is built fresh from its values, so it is common-typed too
-        // (the rest of this file's java.util.UUID web is its own migration).
+        // this map is built fresh from its values, so it is common-typed too.
         val faces = LinkedHashMap<TextureIndex, Uuid>()
         for (bake in BakedTexture.entries) {
             val id = textures.baked(bake) ?: IMG_DEFAULT_AVATAR

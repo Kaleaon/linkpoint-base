@@ -8,7 +8,7 @@ import app.linkpoint.core.mock.MockGrid
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.net.UrlConnectionHttp
 import app.linkpoint.core.scene.*
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -19,11 +19,11 @@ import org.junit.Test
  */
 class MockGridSoundTest {
     private class Recorder : SoundBackend {
-        class Play(val channel: Int, val soundId: UUID, val loop: Boolean, val left: Float, val right: Float)
+        class Play(val channel: Int, val soundId: Uuid, val loop: Boolean, val left: Float, val right: Float)
         val plays = java.util.concurrent.CopyOnWriteArrayList<Play>()
         val stops = java.util.concurrent.CopyOnWriteArrayList<Int>()
         val volumes = java.util.concurrent.CopyOnWriteArrayList<Pair<Float, Float>>()
-        override fun play(channel: Int, soundId: UUID, loop: Boolean, left: Float, right: Float) { plays += Play(channel, soundId, loop, left, right) }
+        override fun play(channel: Int, soundId: Uuid, loop: Boolean, left: Float, right: Float) { plays += Play(channel, soundId, loop, left, right) }
         override fun setVolume(channel: Int, left: Float, right: Float) { volumes += left to right }
         override fun stop(channel: Int) { stops += channel }
     }

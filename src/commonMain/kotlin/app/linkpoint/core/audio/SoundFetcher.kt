@@ -2,7 +2,7 @@ package app.linkpoint.core.audio
 
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
@@ -13,7 +13,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.datetime.Clock
 
 /** A downloaded sound: the Ogg Vorbis file itself (for the platform's decoder) and what we learned from its headers. */
-class Sound(val id: UUID, val bytes: ByteArray, val info: OggInfo)
+class Sound(val id: Uuid, val bytes: ByteArray, val info: OggInfo)
 
 /**
  * Downloads sound assets through the region's ViewerAsset capability (`?sound_id=<uuid>`), checks they are Ogg Vorbis and
@@ -38,16 +38,16 @@ class SoundFetcher(
     // (SoundScene, gated on the jvmMain scene model).
     private val lock = SynchronizedObject()
     private class Entry(val result: CompletableDeferred<Result<Sound>>, var at: Long = 0L)
-    private val entries = object : LinkedHashMap<UUID, Entry>(64, 0.75f, true) {}
+    private val entries = object : LinkedHashMap<Uuid, Entry>(64, 0.75f, true) {}
     private var cachedBytes = 0L
 
-    fun peek(id: UUID): Sound? = synchronized(lock) { entries[id] }?.result?.let { if (it.isCompleted) it.getCompleted().getOrNull() else null }
+    fun peek(id: Uuid): Sound? = synchronized(lock) { entries[id] }?.result?.let { if (it.isCompleted) it.getCompleted().getOrNull() else null }
 
-    fun failure(id: UUID): Throwable? = synchronized(lock) { entries[id] }?.result?.let { if (it.isCompleted) it.getCompleted().exceptionOrNull() else null }
+    fun failure(id: Uuid): Throwable? = synchronized(lock) { entries[id] }?.result?.let { if (it.isCompleted) it.getCompleted().exceptionOrNull() else null }
 
-    override fun isReady(soundId: UUID) = peek(soundId) != null
+    override fun isReady(soundId: Uuid) = peek(soundId) != null
 
-    override fun request(soundId: UUID) {
+    override fun request(soundId: Uuid) {
         val cap = capability() ?: return
         val mine = CompletableDeferred<Result<Sound>>()
         // The entry is the block's return value, not an outer val
@@ -85,7 +85,7 @@ class SoundFetcher(
         }
     }
 
-    private fun evict(keep: UUID) {
+    private fun evict(keep: Uuid) {
         val it = entries.entries.iterator()
         while (cachedBytes > maxCacheBytes && it.hasNext()) {
             val (id, e) = it.next()

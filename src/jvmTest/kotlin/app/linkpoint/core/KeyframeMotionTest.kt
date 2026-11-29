@@ -15,7 +15,6 @@ import app.linkpoint.core.scene.RotKey
 import app.linkpoint.core.scene.RunningMotion
 import app.linkpoint.core.scene.Vec3
 import java.io.ByteArrayOutputStream
-import java.util.UUID
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import org.junit.Assert.*
@@ -552,19 +551,19 @@ class KeyframeMotionTest {
     // ------------------------------------------------------------------
 
     @Test fun agentAnimationWireShape() {
-        val agent = UUID.randomUUID()
-        val session = UUID.randomUUID()
-        val animA = UUID.randomUUID()
-        val animB = UUID.randomUUID()
+        val agent = Uuid.random()
+        val session = Uuid.random()
+        val animA = Uuid.random()
+        val animB = Uuid.random()
         val out = Messages.agentAnimation(agent, session, listOf(animA to true, animB to false))
         assertEquals(Msg.AgentAnimation, out.id)
         assertTrue(out.reliable)
         val r = WireReader(out.body)
-        assertEquals(agent, r.uuid().toJava())
-        assertEquals(session, r.uuid().toJava())
+        assertEquals(agent, r.uuid())
+        assertEquals(session, r.uuid())
         assertEquals(2, r.u8())
-        assertEquals(animA, r.uuid().toJava()); assertTrue(r.bool())
-        assertEquals(animB, r.uuid().toJava()); assertFalse(r.bool())
+        assertEquals(animA, r.uuid()); assertTrue(r.bool())
+        assertEquals(animB, r.uuid()); assertFalse(r.bool())
         // One PhysicalAvatarEventList block with 0-byte TypeData.
         assertEquals(1, r.u8())
         assertEquals(0, r.bin1().size)

@@ -1,7 +1,7 @@
 package app.linkpoint.core
 
 import app.linkpoint.core.net.*
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -13,19 +13,19 @@ import org.junit.Test
  */
 class AvatarMessagesTest {
 
-    private val agent = UUID(11, 22)
-    private val attachment = UUID(33, 44)
-    private val anim = UUID(55, 66)
-    private val source = UUID(77, 88)
+    private val agent = Uuid(11L, 22L)
+    private val attachment = Uuid(33L, 44L)
+    private val anim = Uuid(55L, 66L)
+    private val source = Uuid(77L, 88L)
 
     private fun appearanceBody(): ByteArray {
         val w = WireWriter()
-            .uuid(agent.toBase()).bool(true)
+            .uuid(agent).bool(true)
             .bin2(byteArrayOf(1, 2, 3, 4))
             .u8(3).u8(10).u8(128).u8(255)                       // VisualParam x3 (positional)
             .u8(1).u8(2).s32(1234).u32(0)                       // AppearanceData x1
             .u8(1).vec3(0.1f, 0.2f, 0.05f)                      // AppearanceHover x1
-            .u8(1).uuid(attachment.toBase()).u8(38)             // AttachmentBlock x1 (HUD slot)
+            .u8(1).uuid(attachment).u8(38)             // AttachmentBlock x1 (HUD slot)
         return w.toByteArray()
     }
 
@@ -45,7 +45,7 @@ class AvatarMessagesTest {
 
     @Test fun avatarAppearanceParsesEmptyVariableBlocks() {
         val body = WireWriter()
-            .uuid(agent.toBase()).bool(false)
+            .uuid(agent).bool(false)
             .bin2(ByteArray(0))
             .u8(0).u8(0).u8(0).u8(0)
             .toByteArray()
@@ -70,9 +70,9 @@ class AvatarMessagesTest {
 
     @Test fun avatarAnimationParsesEveryBlock() {
         val body = WireWriter()
-            .uuid(agent.toBase())
-            .u8(2).uuid(anim.toBase()).s32(7).uuid(source.toBase()).s32(-3)   // AnimationList x2
-            .u8(1).uuid(source.toBase())                                       // AnimationSourceList x1
+            .uuid(agent)
+            .u8(2).uuid(anim).s32(7).uuid(source).s32(-3)   // AnimationList x2
+            .u8(1).uuid(source)                                       // AnimationSourceList x1
             .u8(1).bin1(byteArrayOf(9, 9))                                     // PhysicalAvatarEventList x1 (raw)
             .toByteArray()
         val m = Messages.parse(Msg.AvatarAnimation, body)
@@ -86,7 +86,7 @@ class AvatarMessagesTest {
     }
 
     @Test fun avatarAnimationParsesEmptyLists() {
-        val body = WireWriter().uuid(agent.toBase()).u8(0).u8(0).u8(0).toByteArray()
+        val body = WireWriter().uuid(agent).u8(0).u8(0).u8(0).toByteArray()
         val m = Messages.parse(Msg.AvatarAnimation, body) as Incoming.AvatarAnimation
         assertTrue(m.animations.isEmpty())
         assertTrue(m.sourceObjects.isEmpty())
@@ -95,7 +95,7 @@ class AvatarMessagesTest {
 
     @Test fun avatarAnimationIsHigh20AndUnencodedOnTheWire() {
         // High 20 travels unencoded: a plain packet round-trips the id and body byte-for-byte.
-        val body = WireWriter().uuid(agent.toBase()).u8(0).u8(0).u8(0).toByteArray()
+        val body = WireWriter().uuid(agent).u8(0).u8(0).u8(0).toByteArray()
         val packet = PacketCodec.decode(PacketCodec.encode(3, 0, Msg.AvatarAnimation, body))
         assertEquals(Msg.AvatarAnimation, packet.messageId)
         assertArrayEquals(body, packet.body)

@@ -1,7 +1,7 @@
 package app.linkpoint.core.scene
 
 import app.linkpoint.core.net.Incoming
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,14 +19,14 @@ import kotlinx.coroutines.flow.update
  * exist to implement).
  */
 data class AvatarAppearanceState(
-    val agentId: UUID,
+    val agentId: Uuid,
     val isTrial: Boolean,
     val weights: Map<Int, Float>,
     val textureEntry: ByteArray,
     /** [textureEntry] decoded: texture IDs per [TextureIndex], baked channels included. */
     val textures: AppearanceTextures,
     /** (attachment object id, attachment point) pairs. */
-    val attachments: List<Pair<UUID, Int>>,
+    val attachments: List<Pair<Uuid, Int>>,
     /** The AppearanceHover block's vector, when the message carried one. */
     val hoverOffset: FloatArray?,
     val appearanceVersion: Int,
@@ -35,9 +35,9 @@ data class AvatarAppearanceState(
 
 /** One agent's signaled animations from AvatarAnimation: AnimID -> AnimSequenceID, plus the source objects. */
 data class AvatarAnimationState(
-    val agentId: UUID,
-    val signaled: Map<UUID, Int>,
-    val sourceObjects: List<UUID>,
+    val agentId: Uuid,
+    val signaled: Map<Uuid, Int>,
+    val sourceObjects: List<Uuid>,
 )
 
 /**
@@ -61,13 +61,13 @@ data class AvatarAnimationState(
  * TypeData stays raw in the parsed message and is not interpreted here —
  * neither viewer reads it on receipt.
  */
-class AvatarAppearanceStore(private val selfId: () -> UUID?) {
+class AvatarAppearanceStore(private val selfId: () -> Uuid?) {
 
-    private val _appearances = MutableStateFlow<Map<UUID, AvatarAppearanceState>>(emptyMap())
-    val appearances: StateFlow<Map<UUID, AvatarAppearanceState>> = _appearances
+    private val _appearances = MutableStateFlow<Map<Uuid, AvatarAppearanceState>>(emptyMap())
+    val appearances: StateFlow<Map<Uuid, AvatarAppearanceState>> = _appearances
 
-    private val _animations = MutableStateFlow<Map<UUID, AvatarAnimationState>>(emptyMap())
-    val animations: StateFlow<Map<UUID, AvatarAnimationState>> = _animations
+    private val _animations = MutableStateFlow<Map<Uuid, AvatarAnimationState>>(emptyMap())
+    val animations: StateFlow<Map<Uuid, AvatarAnimationState>> = _animations
 
     /** The newest CofVersion accepted from our own avatar's appearance messages. */
     @Volatile
@@ -76,8 +76,8 @@ class AvatarAppearanceStore(private val selfId: () -> UUID?) {
     /** The newest CofVersion accepted for our own avatar (the central-bake guard's "last received"). */
     val selfCofVersion: Int? get() = lastSelfCofVersion
 
-    fun appearance(agentId: UUID): AvatarAppearanceState? = _appearances.value[agentId]
-    fun animation(agentId: UUID): AvatarAnimationState? = _animations.value[agentId]
+    fun appearance(agentId: Uuid): AvatarAppearanceState? = _appearances.value[agentId]
+    fun animation(agentId: Uuid): AvatarAnimationState? = _animations.value[agentId]
 
     /** Apply one AvatarAppearance. Returns true when the gate accepted it and state changed. */
     fun apply(message: Incoming.AvatarAppearance): Boolean {

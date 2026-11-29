@@ -4,7 +4,7 @@ import app.linkpoint.core.mock.*
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.net.toJava
 import app.linkpoint.core.scene.*
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -28,9 +28,9 @@ class ObjectCodecTest {
     }
 
     private fun spec(extra: ObjectSpec.() -> Unit = {}) = ObjectSpec(
-        77, fullId = UUID(5, 77), position = Vec3(10f, 20f, 30f), rotation = Quat.aroundZ(0.8f), scale = Vec3(1f, 2f, 3f), params = params,
-        textureEntry = Wire.textureEntry(FaceSpec(UUID(1, 2), floatArrayOf(0.2f, 0.4f, 0.6f, 1f), repeatU = 2f), mapOf(2 to FaceSpec(color = floatArrayOf(1f, 0f, 0f, 0.5f), fullbright = true, glow = 0.5f))),
-        sculpt = UUID(8, 8) to 5, text = "label", particles = Wire.particleBlock(textureId = UUID(9, 9)),
+        77, fullId = Uuid(5L, 77L), position = Vec3(10f, 20f, 30f), rotation = Quat.aroundZ(0.8f), scale = Vec3(1f, 2f, 3f), params = params,
+        textureEntry = Wire.textureEntry(FaceSpec(Uuid(1L, 2L), floatArrayOf(0.2f, 0.4f, 0.6f, 1f), repeatU = 2f), mapOf(2 to FaceSpec(color = floatArrayOf(1f, 0f, 0f, 0.5f), fullbright = true, glow = 0.5f))),
+        sculpt = Uuid(8L, 8L) to 5, text = "label", particles = Wire.particleBlock(textureId = Uuid(9L, 9L)),
     ).also(extra)
 
     @Test fun fullAndCompressedUpdatesAgree() {
@@ -39,10 +39,10 @@ class ObjectCodecTest {
             val o = (ObjectDecoder.decode(id, body).single() as ObjectChange.Full).obj
             check(o, s)
             assertEquals("label", o.text)
-            assertEquals(UUID(8, 8), o.sculpt!!.assetId); assertEquals(SculptKind.MESH, o.sculpt!!.kind)
-            assertEquals(UUID(9, 9), o.particles!!.textureId.toJava())
+            assertEquals(Uuid(8L, 8L), o.sculpt!!.assetId); assertEquals(SculptKind.MESH, o.sculpt!!.kind)
+            assertEquals(Uuid(9L, 9L), o.particles!!.textureId)
             val te = o.textures!!
-            assertEquals(UUID(1, 2), te.face(0).textureId); assertEquals(2f, te.face(0).repeatU, 1e-4f)
+            assertEquals(Uuid(1L, 2L), te.face(0).textureId); assertEquals(2f, te.face(0).repeatU, 1e-4f)
             assertEquals(0.5f, te.face(2).color[3], 0.01f); assertTrue(te.face(2).fullbright); assertFalse(te.face(0).fullbright)
             assertEquals(0.5f, te.face(2).glow, 0.01f)
             // Rotation about Z by 0.8 rad survives the packed-quaternion encoding.

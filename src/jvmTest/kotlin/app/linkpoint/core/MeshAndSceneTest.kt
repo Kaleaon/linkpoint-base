@@ -124,7 +124,7 @@ class MeshAndSceneTest {
         val t = TextureEntry.parse(te(200))!!
         assertArrayEquals(floatArrayOf(1f, 0f, 0f, 1f), t.face(0).color, 1e-3f)
         assertEquals(200 / 255f, t.face(1).color[2], 1e-3f)
-        assertEquals(UUID(1, 2), t.face(3).textureId)
+        assertEquals(UUID(1, 2), t.face(3).textureId.toJava())
         assertNull(TextureEntry.parse(ByteArray(4)))
     }
 

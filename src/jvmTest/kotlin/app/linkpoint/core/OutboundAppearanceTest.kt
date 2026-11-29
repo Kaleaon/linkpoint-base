@@ -13,7 +13,6 @@ import app.linkpoint.core.scene.OwnAppearance
 import app.linkpoint.core.scene.TextureIndex
 import app.linkpoint.core.scene.VisualParams
 import app.linkpoint.core.scene.WearableType
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,9 +30,9 @@ import org.junit.Test
  */
 class OutboundAppearanceTest {
 
-    private val agent = UUID(1000, 1)
-    private val session = UUID(1000, 2)
-    private val other = UUID(1000, 3)
+    private val agent = Uuid(1000L, 1L)
+    private val session = Uuid(1000L, 2L)
+    private val other = Uuid(1000L, 3L)
 
     private fun ownAppearance(sent: MutableList<Outgoing>, bakes: MutableList<Int> = mutableListOf()) =
         OwnAppearance(
@@ -48,13 +47,13 @@ class OutboundAppearanceTest {
     // ------------------------------------------------------------------
 
     @Test fun textureEntryPackRoundTripsThroughTheReader() {
-        val default = Uuid(7, 7)
+        val default = Uuid(7L, 7L)
         val faces = linkedMapOf(
-            TextureIndex.TEX_HEAD_BAKED to Uuid(2000, 8),
-            TextureIndex.TEX_UPPER_BAKED to Uuid(2000, 9),
-            TextureIndex.TEX_LOWER_BAKED to Uuid(2000, 9), // same texture as upper: one exception group
-            TextureIndex.TEX_AUX3_BAKED to Uuid(2000, 44),  // highest slot: widest bitfield
-            TextureIndex.TEX_SKIRT to Uuid(0, 0),           // explicit zero overrides the default
+            TextureIndex.TEX_HEAD_BAKED to Uuid(2000L, 8L),
+            TextureIndex.TEX_UPPER_BAKED to Uuid(2000L, 9L),
+            TextureIndex.TEX_LOWER_BAKED to Uuid(2000L, 9L), // same texture as upper: one exception group
+            TextureIndex.TEX_AUX3_BAKED to Uuid(2000L, 44L),  // highest slot: widest bitfield
+            TextureIndex.TEX_SKIRT to Uuid.ZERO,           // explicit zero overrides the default
         )
         val packed = AppearanceTextureEntry.pack(AppearanceTextures(default, faces))
         val parsed = AppearanceTextureEntry.parse(packed)
@@ -62,17 +61,17 @@ class OutboundAppearanceTest {
         for (index in TextureIndex.entries) {
             assertEquals("slot $index", AppearanceTextures(default, faces).texture(index), parsed.texture(index))
         }
-        assertEquals(faces.filterValues { it != Uuid(0, 0) }, parsed.explicitTextures)
+        assertEquals(faces.filterValues { it != Uuid.ZERO }, parsed.explicitTextures)
     }
 
     @Test fun textureEntryPackOfAFaceListHasNoDefault() {
-        val ids = MutableList(45) { Uuid(0, 0) }
-        ids[8] = Uuid(3000, 8); ids[20] = Uuid(3000, 20)
+        val ids = MutableList(45) { Uuid.ZERO }
+        ids[8] = Uuid(3000L, 8L); ids[20] = Uuid(3000L, 20L)
         val packed = AppearanceTextureEntry.pack(AppearanceTextures.fromFaceList(ids))
         val parsed = AppearanceTextureEntry.parse(packed)
         assertNull(parsed.texture(TextureIndex.TEX_HEAD_BODYPAINT))
-        assertEquals(Uuid(3000, 8), parsed.texture(TextureIndex.TEX_HEAD_BAKED))
-        assertEquals(Uuid(3000, 20), parsed.texture(TextureIndex.TEX_HAIR_BAKED))
+        assertEquals(Uuid(3000L, 8L), parsed.texture(TextureIndex.TEX_HEAD_BAKED))
+        assertEquals(Uuid(3000L, 20L), parsed.texture(TextureIndex.TEX_HAIR_BAKED))
     }
 
     // ------------------------------------------------------------------
@@ -81,10 +80,10 @@ class OutboundAppearanceTest {
 
     @Test fun avatarAppearanceBuilderRoundTripsThroughTheParseArm() {
         val te = AppearanceTextureEntry.pack(
-            AppearanceTextures(IMG_DEFAULT_AVATAR, mapOf(TextureIndex.TEX_HEAD_BAKED to Uuid(2000, 8))),
+            AppearanceTextures(IMG_DEFAULT_AVATAR, mapOf(TextureIndex.TEX_HEAD_BAKED to Uuid(2000L, 8L))),
         )
         val params = VisualParams.encodeWeights(mapOf(33 to 0.5f, 664 to -0.65f))
-        val attachment = UUID(4000, 1) to 38
+        val attachment = Uuid(4000L, 1L) to 38
         val out = Messages.avatarAppearance(
             agentId = agent, isTrial = true, textureEntry = te, visualParams = params,
             appearanceVersion = 1, cofVersion = 1234,
@@ -106,7 +105,7 @@ class OutboundAppearanceTest {
         assertEquals(listOf(attachment), parsed.attachments)
         // The composed message is acceptable to the AV-3 gate (version 1, params present).
         val decoded = AppearanceTextureEntry.parse(parsed.textureEntry)
-        assertEquals(Uuid(2000, 8), decoded.baked(BakedTexture.BAKED_HEAD))
+        assertEquals(Uuid(2000L, 8L), decoded.baked(BakedTexture.BAKED_HEAD))
     }
 
     @Test fun avatarAppearanceWithoutHoverWritesAnEmptyHoverBlock() {
@@ -135,12 +134,12 @@ class OutboundAppearanceTest {
         assertEquals(IMG_DEFAULT_AVATAR, outbound.texture(TextureIndex.TEX_HEAD_BODYPAINT))
         assertEquals(IMG_DEFAULT_AVATAR, outbound.texture(TextureIndex.TEX_UPPER_SHIRT))
         // ...baked slots keep their baked ids.
-        assertEquals(Uuid(5000, 8), outbound.texture(TextureIndex.TEX_HEAD_BAKED))
-        assertEquals(Uuid(5000, 44), outbound.texture(TextureIndex.TEX_AUX3_BAKED))
+        assertEquals(Uuid(5000L, 8L), outbound.texture(TextureIndex.TEX_HEAD_BAKED))
+        assertEquals(Uuid(5000L, 44L), outbound.texture(TextureIndex.TEX_AUX3_BAKED))
         // And nothing but IMG_DEFAULT_AVATAR + baked exceptions is packed.
         val reparsed = AppearanceTextureEntry.parse(AppearanceTextureEntry.pack(outbound))
         assertEquals(IMG_DEFAULT_AVATAR, reparsed.texture(TextureIndex.TEX_LOWER_PANTS))
-        assertEquals(Uuid(5000, 10), reparsed.texture(TextureIndex.TEX_LOWER_BAKED))
+        assertEquals(Uuid(5000L, 10L), reparsed.texture(TextureIndex.TEX_LOWER_BAKED))
     }
 
     @Test fun appearanceSendInjectsVersionAndHoverParams() {
@@ -164,14 +163,14 @@ class OutboundAppearanceTest {
     // Wearables: inbound guard + outbound sender
     // ------------------------------------------------------------------
 
-    private fun wearablesBody(serial: Int, entries: List<Triple<UUID, UUID, Int>>): ByteArray {
-        val w = WireWriter().uuid(agent.toBase()).uuid(session.toBase()).u32(serial.toLong()).u8(entries.size)
-        entries.forEach { (item, asset, type) -> w.uuid(item.toBase()).uuid(asset.toBase()).u8(type) }
+    private fun wearablesBody(serial: Int, entries: List<Triple<Uuid, Uuid, Int>>): ByteArray {
+        val w = WireWriter().uuid(agent).uuid(session).u32(serial.toLong()).u8(entries.size)
+        entries.forEach { (item, asset, type) -> w.uuid(item).uuid(asset).u8(type) }
         return w.toByteArray()
     }
 
     @Test fun agentWearablesUpdateParsesAndTheSerialGuardDropsStaleCopies() {
-        val item = UUID(6000, 1); val asset = UUID(6000, 2)
+        val item = Uuid(6000L, 1L); val asset = Uuid(6000L, 2L)
         val body = wearablesBody(5, listOf(Triple(item, asset, WearableType.SHIRT.id)))
         val parsed = Messages.parse(Msg.AgentWearablesUpdate, body) as Incoming.AgentWearablesUpdate
         assertEquals(agent, parsed.agentId)
@@ -198,19 +197,19 @@ class OutboundAppearanceTest {
     @Test fun agentIsNowWearingCarriesTheFullWornSet() {
         val sent = mutableListOf<Outgoing>()
         val own = ownAppearance(sent)
-        val shirt = WearableEntry(UUID(6000, 1), UUID(6000, 2), WearableType.SHIRT.id)
-        val pants = WearableEntry(UUID(6000, 3), UUID(6000, 4), WearableType.PANTS.id)
+        val shirt = WearableEntry(Uuid(6000L, 1L), Uuid(6000L, 2L), WearableType.SHIRT.id)
+        val pants = WearableEntry(Uuid(6000L, 3L), Uuid(6000L, 4L), WearableType.PANTS.id)
         own.setWearables(listOf(shirt, pants))
         val out = sent.single()
         assertEquals(Msg.AgentIsNowWearing, out.id)
         assertTrue(out.reliable)
         // AgentIsNowWearing has no parse arm (it is outbound-only): read the fields back directly.
         val r = WireReader(out.body)
-        assertEquals(agent, r.uuid().toJava())
-        assertEquals(session, r.uuid().toJava())
+        assertEquals(agent, r.uuid())
+        assertEquals(session, r.uuid())
         assertEquals(2, r.u8())
-        assertEquals(shirt.itemId, r.uuid().toJava()); assertEquals(shirt.wearableType, r.u8())
-        assertEquals(pants.itemId, r.uuid().toJava()); assertEquals(pants.wearableType, r.u8())
+        assertEquals(shirt.itemId, r.uuid()); assertEquals(shirt.wearableType, r.u8())
+        assertEquals(pants.itemId, r.uuid()); assertEquals(pants.wearableType, r.u8())
         assertEquals(0, r.remaining)
     }
 
@@ -222,7 +221,7 @@ class OutboundAppearanceTest {
         val sent = mutableListOf<Outgoing>()
         val bakes = mutableListOf<Int>()
         val own = ownAppearance(sent, bakes)
-        val shirt = WearableEntry(UUID(6000, 1), UUID(6000, 2), WearableType.SHIRT.id)
+        val shirt = WearableEntry(Uuid(6000L, 1L), Uuid(6000L, 2L), WearableType.SHIRT.id)
         own.updateAppearanceFromCOF(listOf(shirt), 42)
         assertEquals(42, own.cofVersion)
         assertEquals(listOf(shirt), own.wearables.value)
@@ -237,11 +236,11 @@ class OutboundAppearanceTest {
         val out = Messages.avatarTexturesRequest(agent, session)
         assertEquals(Msg.GenericMessage, out.id)
         val r = WireReader(out.body)
-        assertEquals(agent, r.uuid().toJava())
-        assertEquals(session, r.uuid().toJava())
-        assertEquals(UUID(0, 0), r.uuid().toJava()) // TransactionID
+        assertEquals(agent, r.uuid())
+        assertEquals(session, r.uuid())
+        assertEquals(Uuid.ZERO, r.uuid()) // TransactionID
         assertEquals("avatartexturesrequest", String(r.bin1(), Charsets.UTF_8))
-        assertEquals(UUID(0, 0), r.uuid().toJava()) // Invoice
+        assertEquals(Uuid.ZERO, r.uuid()) // Invoice
         assertEquals(1, r.u8())
         assertEquals(agent.toString(), String(r.bin1(), Charsets.UTF_8))
         assertEquals(0, r.remaining)
@@ -266,7 +265,7 @@ class OutboundAppearanceTest {
     @Test fun disconnectResetsOutfitAndAppearanceState() {
         val sent = mutableListOf<Outgoing>()
         val own = ownAppearance(sent)
-        own.updateAppearanceFromCOF(listOf(WearableEntry(UUID(6000, 1), UUID(6000, 2), 4)), 42)
+        own.updateAppearanceFromCOF(listOf(WearableEntry(Uuid(6000L, 1L), Uuid(6000L, 2L), 4)), 42)
         own.hoverHeight = 0.5f
         own.onDisconnected()
         assertEquals(-1, own.cofVersion)

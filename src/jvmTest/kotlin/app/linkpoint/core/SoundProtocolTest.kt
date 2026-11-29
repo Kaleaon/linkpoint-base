@@ -8,7 +8,7 @@ import app.linkpoint.core.mock.ObjectSpec
 import app.linkpoint.core.model.*
 import app.linkpoint.core.net.*
 import app.linkpoint.core.scene.*
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.*
 import org.junit.Assert.*
@@ -16,14 +16,14 @@ import org.junit.Test
 
 /** Wire formats of sounds and parcel media (layouts from the official message template), and what the session does with them. */
 class SoundProtocolTest {
-    private val snd = UUID.fromString("5a5a5a5a-0000-4000-8000-000000000001")
-    private val obj = UUID.fromString("0b0b0b0b-0000-4000-8000-000000000002")
-    private val owner = UUID.fromString("0c0c0c0c-0000-4000-8000-000000000003")
+    private val snd = Uuid.fromString("5a5a5a5a-0000-4000-8000-000000000001")
+    private val obj = Uuid.fromString("0b0b0b0b-0000-4000-8000-000000000002")
+    private val owner = Uuid.fromString("0c0c0c0c-0000-4000-8000-000000000003")
 
     // ---- message parsing ------------------------------------------------------------------------
 
     @Test fun soundTriggerParses() {
-        val body = WireWriter().uuid((snd).toBase()).uuid((owner).toBase()).uuid((obj).toBase()).uuid((UUID(0, 0)).toBase()).u64(0x1122334455667788L).vec3(10f, 20f, 30f).f32(0.75f).toByteArray()
+        val body = WireWriter().uuid((snd)).uuid((owner)).uuid((obj)).uuid((Uuid.ZERO)).u64(0x1122334455667788L).vec3(10f, 20f, 30f).f32(0.75f).toByteArray()
         val m = Messages.parse(Msg.SoundTrigger, body) as Incoming.SoundTrigger
         assertEquals(snd, m.soundId); assertEquals(owner, m.ownerId); assertEquals(obj, m.objectId)
         assertEquals(0x1122334455667788L, m.regionHandle)
@@ -31,26 +31,26 @@ class SoundProtocolTest {
     }
 
     @Test fun attachedSoundAndGainChangeParse() {
-        val a = Messages.parse(Msg.AttachedSound, WireWriter().uuid((snd).toBase()).uuid((obj).toBase()).uuid((owner).toBase()).f32(0.5f).u8(SoundFlags.LOOP or SoundFlags.QUEUE).toByteArray()) as Incoming.AttachedSound
+        val a = Messages.parse(Msg.AttachedSound, WireWriter().uuid((snd)).uuid((obj)).uuid((owner)).f32(0.5f).u8(SoundFlags.LOOP or SoundFlags.QUEUE).toByteArray()) as Incoming.AttachedSound
         assertEquals(snd, a.soundId); assertEquals(obj, a.objectId); assertEquals(0.5f, a.gain, 0f); assertEquals(0x11, a.flags)
-        val g = Messages.parse(Msg.AttachedSoundGainChange, WireWriter().uuid((obj).toBase()).f32(0.25f).toByteArray()) as Incoming.AttachedSoundGainChange
+        val g = Messages.parse(Msg.AttachedSoundGainChange, WireWriter().uuid((obj)).f32(0.25f).toByteArray()) as Incoming.AttachedSoundGainChange
         assertEquals(obj, g.objectId); assertEquals(0.25f, g.gain, 0f)
     }
 
     @Test fun preloadSoundHoldsAVariableNumberOfTriples() {
-        val other = UUID.randomUUID()
-        val m = Messages.parse(Msg.PreloadSound, WireWriter().u8(2).uuid((obj).toBase()).uuid((owner).toBase()).uuid((snd).toBase()).uuid((obj).toBase()).uuid((owner).toBase()).uuid((other).toBase()).toByteArray()) as Incoming.PreloadSound
+        val other = Uuid.random()
+        val m = Messages.parse(Msg.PreloadSound, WireWriter().u8(2).uuid((obj)).uuid((owner)).uuid((snd)).uuid((obj)).uuid((owner)).uuid((other)).toByteArray()) as Incoming.PreloadSound
         assertEquals(listOf(snd, other), m.entries.map { it.third })
         assertEquals(0, (Messages.parse(Msg.PreloadSound, WireWriter().u8(0).toByteArray()) as Incoming.PreloadSound).entries.size)
     }
 
     @Test fun parcelMediaUpdateParsesWithAndWithoutTheExtendedBlock() {
-        val id = UUID.randomUUID()
-        val full = Messages.parse(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/v.mp4").uuid((id).toBase()).u8(1)
+        val id = Uuid.random()
+        val full = Messages.parse(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/v.mp4").uuid((id)).u8(1)
             .str1("video/mp4").str1("Demo reel").s32(640).s32(360).u8(1).toByteArray()) as Incoming.ParcelMediaUpdate
         assertEquals("http://example.test/v.mp4", full.url); assertEquals(id, full.mediaId); assertTrue(full.autoScale)
         assertEquals("video/mp4", full.type); assertEquals("Demo reel", full.description); assertEquals(640, full.width); assertEquals(360, full.height); assertTrue(full.loop)
-        val old = Messages.parse(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/a.mp3").uuid((id).toBase()).u8(0).toByteArray()) as Incoming.ParcelMediaUpdate
+        val old = Messages.parse(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/a.mp3").uuid((id)).u8(0).toByteArray()) as Incoming.ParcelMediaUpdate
         assertEquals("http://example.test/a.mp3", old.url); assertEquals("", old.type); assertEquals(0, old.width); assertFalse(old.loop)
     }
 
@@ -76,7 +76,7 @@ class SoundProtocolTest {
     }
 
     @Test fun aCompressedUpdateCarriesTheObjectSoundAndStillParsesWhatFollows() {
-        val spec = ObjectSpec(8, position = Vec3(4f, 5f, 6f), sound = loop, text = "label", sculpt = UUID.randomUUID() to 5)
+        val spec = ObjectSpec(8, position = Vec3(4f, 5f, 6f), sound = loop, text = "label", sculpt = Uuid.random() to 5)
         val o = (ObjectDecoder.decode(Msg.ObjectUpdateCompressed, ObjectPackets.compressed(spec)).single() as ObjectChange.Full).obj
         assertEquals(snd, o.sound!!.soundId); assertEquals(25f, o.sound!!.radius, 0f)
         assertEquals("label", o.text) // fields after the sound block are not shifted
@@ -87,7 +87,7 @@ class SoundProtocolTest {
         for ((id, body) in listOf(Msg.ObjectUpdate to ObjectPackets.full(ObjectSpec(9, position = Vec3.ZERO)), Msg.ObjectUpdateCompressed to ObjectPackets.compressed(ObjectSpec(9, position = Vec3.ZERO)))) {
             assertNull(((ObjectDecoder.decode(id, body).single()) as ObjectChange.Full).obj.sound)
         }
-        val nil = ObjectSound(UUID(0, 0), 1f, 0, 0f)
+        val nil = ObjectSound(Uuid.ZERO, 1f, 0, 0f)
         assertNull((ObjectDecoder.decode(Msg.ObjectUpdate, ObjectPackets.full(ObjectSpec(10, position = Vec3.ZERO, sound = nil))).single() as ObjectChange.Full).obj.sound)
     }
 
@@ -106,7 +106,7 @@ class SoundProtocolTest {
     private val noHttp = FakeHttp { _, _ -> HttpResponse(404, ByteArray(0)) }
     private fun scope() = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private fun login(sim: FakeSim, seed: String = "") = LoginResult(
-        agentId = sim.agent.toString(), sessionId = UUID.randomUUID().toString(), secureSessionId = "", circuitCode = 99,
+        agentId = sim.agent.toString(), sessionId = Uuid.random().toString(), secureSessionId = "", circuitCode = 99,
         simIp = "127.0.0.1", simPort = sim.socket.localPort, seedCapability = seed, firstName = "Test", lastName = "Resident",
         regionX = 256000, regionY = 256256, message = "", buddies = emptyList(), inventoryRootId = null, mfaHash = null, raw = emptyMap(),
     )
@@ -125,10 +125,10 @@ class SoundProtocolTest {
             val events = java.util.concurrent.CopyOnWriteArrayList<SoundEvent>()
             sc.launch(start = CoroutineStart.UNDISPATCHED) { s.soundEvents.collect { events += it } }
             s.connect(login(sim))
-            sim.inject(Outgoing(Msg.SoundTrigger, WireWriter().uuid((snd).toBase()).uuid((owner).toBase()).uuid((obj).toBase()).uuid((UUID(0, 0)).toBase()).u64(0).vec3(11f, 22f, 33f).f32(3f).toByteArray(), false))
-            sim.inject(Outgoing(Msg.AttachedSound, WireWriter().uuid((snd).toBase()).uuid((obj).toBase()).uuid((owner).toBase()).f32(0.6f).u8(SoundFlags.LOOP).toByteArray(), true))
-            sim.inject(Outgoing(Msg.AttachedSoundGainChange, WireWriter().uuid((obj).toBase()).f32(0.1f).toByteArray(), true))
-            sim.inject(Outgoing(Msg.PreloadSound, WireWriter().u8(1).uuid((obj).toBase()).uuid((owner).toBase()).uuid((snd).toBase()).toByteArray(), true))
+            sim.inject(Outgoing(Msg.SoundTrigger, WireWriter().uuid((snd)).uuid((owner)).uuid((obj)).uuid((Uuid.ZERO)).u64(0).vec3(11f, 22f, 33f).f32(3f).toByteArray(), false))
+            sim.inject(Outgoing(Msg.AttachedSound, WireWriter().uuid((snd)).uuid((obj)).uuid((owner)).f32(0.6f).u8(SoundFlags.LOOP).toByteArray(), true))
+            sim.inject(Outgoing(Msg.AttachedSoundGainChange, WireWriter().uuid((obj)).f32(0.1f).toByteArray(), true))
+            sim.inject(Outgoing(Msg.PreloadSound, WireWriter().u8(1).uuid((obj)).uuid((owner)).uuid((snd)).toByteArray(), true))
             eventually { events.takeIf { it.size >= 4 } }
             val t = events.filterIsInstance<SoundEvent.Trigger>().single()
             assertEquals(snd, t.soundId); assertEquals(Vec3(11f, 22f, 33f), t.position); assertEquals("gain is clamped to 1", 1f, t.gain, 0f)
@@ -177,7 +177,7 @@ class SoundProtocolTest {
         FakeSim().use { sim ->
             val caps = EventCaps(); val sc = scope(); val s = ViewerSession(caps.http(), sc)
             s.connect(login(sim, "http://caps.test/seed"))
-            val tex = UUID.randomUUID()
+            val tex = Uuid.random()
             caps.queue += parcelEvent(
                 mapOf("MediaURL" to "http://example.test/clip.mp4", "MediaID" to tex, "MediaAutoScale" to true),
                 mapOf("MediaDesc" to "Clip", "MediaType" to "video/mp4", "MediaWidth" to 320, "MediaHeight" to 240, "MediaLoop" to true),
@@ -195,7 +195,7 @@ class SoundProtocolTest {
         FakeSim().use { sim ->
             val caps = EventCaps(); val sc = scope(); val s = ViewerSession(caps.http(), sc)
             s.connect(login(sim, "http://caps.test/seed"))
-            caps.queue += parcelEvent(mapOf("MediaURL" to "", "MediaID" to UUID(0, 0)))
+            caps.queue += parcelEvent(mapOf("MediaURL" to "", "MediaID" to Uuid.ZERO))
             eventually { s.parcel.value }
             assertNull(s.parcelMedia.value)
             s.logout(); sc.cancel()
@@ -206,9 +206,9 @@ class SoundProtocolTest {
         FakeSim().use { sim ->
             val caps = EventCaps(); val sc = scope(); val s = ViewerSession(caps.http(), sc)
             s.connect(login(sim, "http://caps.test/seed"))
-            caps.queue += parcelEvent(mapOf("MediaURL" to "http://example.test/s.mp3", "MediaID" to UUID(0, 0)), mapOf("MediaType" to "none/none", "MediaDesc" to "", "MediaWidth" to 0, "MediaHeight" to 0, "MediaLoop" to false))
+            caps.queue += parcelEvent(mapOf("MediaURL" to "http://example.test/s.mp3", "MediaID" to Uuid.ZERO), mapOf("MediaType" to "none/none", "MediaDesc" to "", "MediaWidth" to 0, "MediaHeight" to 0, "MediaLoop" to false))
             assertEquals("", eventually { s.parcelMedia.value }.type)
-            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/t.mp3").uuid((UUID(0, 0)).toBase()).u8(0).str1("none/none").str1("").s32(0).s32(0).u8(0).toByteArray(), true))
+            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/t.mp3").uuid((Uuid.ZERO)).u8(0).str1("none/none").str1("").s32(0).s32(0).u8(0).toByteArray(), true))
             assertEquals("http://example.test/t.mp3", eventually { s.parcelMedia.value?.takeIf { it.url.endsWith("t.mp3") } }.url)
             assertEquals("", s.parcelMedia.value!!.type)
             assertTrue("with no type the address decides: .mp3 is audio", s.parcelMedia.value!!.isAudioOnly)
@@ -220,7 +220,7 @@ class SoundProtocolTest {
         FakeSim().use { sim ->
             val caps = EventCaps(); val sc = scope(); val s = ViewerSession(caps.http(), sc)
             s.connect(login(sim, "http://caps.test/seed"))
-            caps.queue += parcelEvent(mapOf("MediaURL" to "", "MediaID" to UUID.randomUUID()))
+            caps.queue += parcelEvent(mapOf("MediaURL" to "", "MediaID" to Uuid.random()))
             assertNotNull(eventually { s.parcelMedia.value })
             s.logout(); sc.cancel()
         }
@@ -230,10 +230,10 @@ class SoundProtocolTest {
         FakeSim().use { sim ->
             val sc = scope(); val s = ViewerSession(noHttp, sc)
             s.connect(login(sim))
-            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/live.mp3").uuid((UUID(0, 0)).toBase()).u8(0).str1("audio/mpeg").str1("Radio").s32(0).s32(0).u8(0).toByteArray(), true))
+            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/live.mp3").uuid((Uuid.ZERO)).u8(0).str1("audio/mpeg").str1("Radio").s32(0).s32(0).u8(0).toByteArray(), true))
             val m = eventually { s.parcelMedia.value }
             assertEquals("http://example.test/live.mp3", m.url); assertTrue(m.isAudioOnly)
-            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("").uuid((UUID(0, 0)).toBase()).u8(0).toByteArray(), true))
+            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("").uuid((Uuid.ZERO)).u8(0).toByteArray(), true))
             until { s.parcelMedia.value == null }
             s.logout(); sc.cancel()
         }
@@ -263,7 +263,7 @@ class SoundProtocolTest {
         FakeSim().use { sim ->
             val sc = scope(); val s = ViewerSession(noHttp, sc)
             s.connect(login(sim))
-            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/x.mp4").uuid((UUID(0, 0)).toBase()).u8(0).toByteArray(), true))
+            sim.inject(Outgoing(Msg.ParcelMediaUpdate, WireWriter().str1("http://example.test/x.mp4").uuid((Uuid.ZERO)).u8(0).toByteArray(), true))
             eventually { s.parcelMedia.value }; command(sim, 2)
             eventually { s.mediaPlayback.value.takeIf { it.state == MediaState.PLAYING } }
             command(sim, 8)
@@ -287,7 +287,7 @@ class SoundProtocolTest {
             }
             val sc = scope(); val s = ViewerSession(http, sc)
             s.connect(login(west, "http://caps.test/west/seed"))
-            queue("west") += parcelEvent(mapOf("MediaURL" to "http://example.test/west.mp4", "MediaID" to UUID.randomUUID()))
+            queue("west") += parcelEvent(mapOf("MediaURL" to "http://example.test/west.mp4", "MediaID" to Uuid.random()))
             eventually { s.parcelMedia.value }; command(west, 2); eventually { s.mediaPlayback.value.takeIf { it.state == MediaState.PLAYING } }
             queue("west") += mapOf("message" to "CrossedRegion", "body" to mapOf("RegionData" to listOf(mapOf("SimIP" to byteArrayOf(127, 0, 0, 1), "SimPort" to east.socket.localPort, "SeedCapability" to "http://caps.test/east/seed"))))
             until { s.region.value?.name == "East" }

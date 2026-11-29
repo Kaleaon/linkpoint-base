@@ -1,5 +1,6 @@
 package app.linkpoint.core
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginFailure
@@ -7,7 +8,6 @@ import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.model.*
 import app.linkpoint.core.net.UrlConnectionHttp
-import app.linkpoint.core.net.toBase
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -187,7 +187,7 @@ class OpenSimLiveSessionTest {
         val obj = eventually(what = "the rigged mesh object streamed") { s.scene.snapshot().firstOrNull { it.sculpt?.assetId == app.linkpoint.core.mock.Wire.RIGGED_LIMB_ID } }
         assertEquals(app.linkpoint.core.scene.SculptKind.MESH, obj.sculpt!!.kind)
         val fetcher = app.linkpoint.core.scene.MeshFetcher(l.http, l.scope, { caps["GetMesh2"] ?: caps["GetMesh"] })
-        val mesh = fetcher.request(obj.sculpt!!.assetId.toBase())!!.await().getOrThrow()
+        val mesh = fetcher.request(obj.sculpt!!.assetId)!!.await().getOrThrow()
         val skin = mesh.skin
         assertNotNull("the rig must survive the trip through OpenSim", skin)
         println("LIVE rigged mesh: joints=${skin!!.jointNames}, faces=${mesh.faces.size}, vertices=${mesh.faces.sumOf { it.vertexCount }}, unknown joints=${skin.unknownJoints}")
@@ -204,13 +204,13 @@ class OpenSimLiveSessionTest {
 
     // ---- sounds and parcel media (from the generated OAR: a looping "Speaker", a short-range "Chime", a parcel with music + media) ----
 
-    private val toneId = java.util.UUID.fromString("a0a0a0a0-0000-4000-8000-000000000020")
+    private val toneId = Uuid.fromString("a0a0a0a0-0000-4000-8000-000000000020")
 
     private class Recorder : app.linkpoint.core.audio.SoundBackend {
-        class Play(val soundId: java.util.UUID, val loop: Boolean, val left: Float, val right: Float)
+        class Play(val soundId: Uuid, val loop: Boolean, val left: Float, val right: Float)
         val plays = java.util.concurrent.CopyOnWriteArrayList<Play>()
         val stops = java.util.concurrent.CopyOnWriteArrayList<Int>()
-        override fun play(channel: Int, soundId: java.util.UUID, loop: Boolean, left: Float, right: Float) { plays += Play(soundId, loop, left, right) }
+        override fun play(channel: Int, soundId: Uuid, loop: Boolean, left: Float, right: Float) { plays += Play(soundId, loop, left, right) }
         override fun setVolume(channel: Int, left: Float, right: Float) {}
         override fun stop(channel: Int) { stops += channel }
     }
@@ -258,7 +258,7 @@ class OpenSimLiveSessionTest {
         val media = eventually(what = "parcel media") { s.parcelMedia.value }
         println("LIVE parcel media: url='${media.url}' id=${media.mediaId} type='${media.type}' desc='${media.description}' ${media.width}x${media.height} loop=${media.loop} autoScale=${media.autoScale}")
         assertEquals("http://media.test/linkpoint-clip.mp4", media.url)
-        assertEquals(java.util.UUID.fromString("a0a0a0a0-0000-4000-8000-000000000001"), media.mediaId)
+        assertEquals(Uuid.fromString("a0a0a0a0-0000-4000-8000-000000000001"), media.mediaId)
         assertTrue(media.autoScale)
         // OpenSim 0.9.3 does not carry a parcel's media type / description / size / loop through an OAR (it reports "none/none",
         // which the viewer reads as "no type"); accept either so a fixed OpenSim does not fail this test.

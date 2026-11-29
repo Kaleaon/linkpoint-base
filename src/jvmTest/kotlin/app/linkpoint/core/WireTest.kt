@@ -2,7 +2,6 @@ package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.*
-import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -49,8 +48,8 @@ class WireTest {
     }
 
     @Test fun chatFromSimulatorParses() {
-        val src = UUID.randomUUID()
-        val body = WireWriter().str1("Bob Resident").uuid(src.toBase()).uuid(src.toBase()).u8(1).u8(1).u8(1).vec3(1f, 2f, 3f).str2("hi there").toByteArray()
+        val src = Uuid.random()
+        val body = WireWriter().str1("Bob Resident").uuid(src).uuid(src).u8(1).u8(1).u8(1).vec3(1f, 2f, 3f).str2("hi there").toByteArray()
         val m = Messages.parse(Msg.ChatFromSimulator, body) as Incoming.ChatFromSimulator
         assertEquals("Bob Resident", m.fromName); assertEquals("hi there", m.message); assertEquals(src, m.sourceId)
     }
@@ -60,7 +59,7 @@ class WireTest {
     }
 
     @Test fun imSessionIdIsSymmetric() {
-        val a = UUID.randomUUID(); val b = UUID.randomUUID()
+        val a = Uuid.random(); val b = Uuid.random()
         assertEquals(Messages.imSessionId(a, b), Messages.imSessionId(b, a))
     }
 }

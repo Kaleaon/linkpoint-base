@@ -10,7 +10,7 @@ import app.linkpoint.core.scene.KeyframeAnimation
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.RotKey
 import java.io.ByteArrayOutputStream
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -25,8 +25,8 @@ import org.junit.Test
  */
 class AnimationPlayerTest {
 
-    private val subject = UUID.randomUUID()
-    private val animId = UUID.randomUUID()
+    private val subject = Uuid.random()
+    private val animId = Uuid.random()
 
     private fun anim(
         duration: Float = 4f,
@@ -121,7 +121,7 @@ class AnimationPlayerTest {
         var now = 0.0
         var loaderCalls = 0
         val player = AnimationPlayer(loader = { loaderCalls++; anim() }, scope = this, clock = { now })
-        player.setAnimations(subject, listOf(AnimationPlayer.Request(UUID(0, 0), 1)))
+        player.setAnimations(subject, listOf(AnimationPlayer.Request(Uuid.ZERO, 1)))
         runCurrent()
         assertEquals(0, loaderCalls)
         assertTrue(player.playing(subject).isEmpty())
@@ -185,22 +185,22 @@ class AnimationPlayerTest {
     @Test fun fetcherDownloadsAndDecodesViaViewerAsset() = runTest {
         val http = FakeHttp { _, _ -> HttpResponse(200, minimalAnimBytes()) }
         val fetcher = AnimationFetcher(http, this, { "https://region.example/caps/viewer-asset" })
-        val result = fetcher.request(animId.toBase())!!.await()
+        val result = fetcher.request(animId)!!.await()
         assertTrue(result.isSuccess)
         assertEquals("mPelvis", result.getOrNull()!!.joints[0].name)
         assertEquals(1, http.requests.size)
         assertTrue(http.requests[0].first.contains("animatn_id=$animId"))
         // Cached: a second request joins the same download.
-        fetcher.request(animId.toBase())!!.await()
+        fetcher.request(animId)!!.await()
         assertEquals(1, http.requests.size)
-        assertNotNull(fetcher.peek(animId.toBase()))
+        assertNotNull(fetcher.peek(animId))
     }
 
     @Test fun fetcherReportsHttpFailure() = runTest {
         val http = FakeHttp { _, _ -> HttpResponse(404, ByteArray(0)) }
         val fetcher = AnimationFetcher(http, this, { "https://region.example/caps/viewer-asset" })
-        val result = fetcher.request(animId.toBase())!!.await()
+        val result = fetcher.request(animId)!!.await()
         assertTrue(result.isFailure)
-        assertNotNull(fetcher.failure(animId.toBase()))
+        assertNotNull(fetcher.failure(animId))
     }
 }

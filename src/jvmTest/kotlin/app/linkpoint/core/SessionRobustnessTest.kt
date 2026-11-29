@@ -10,7 +10,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
@@ -21,8 +21,8 @@ class SessionRobustnessTest {
     private val loopback = byteArrayOf(127, 0, 0, 1)
     private val noHttp = FakeHttp { _, _ -> HttpResponse(404, ByteArray(0)) }
 
-    private fun login(port: Int, agent: UUID, seed: String = "") = LoginResult(
-        agentId = agent.toString(), sessionId = UUID.randomUUID().toString(), secureSessionId = "", circuitCode = 99,
+    private fun login(port: Int, agent: Uuid, seed: String = "") = LoginResult(
+        agentId = agent.toString(), sessionId = Uuid.random().toString(), secureSessionId = "", circuitCode = 99,
         simIp = "127.0.0.1", simPort = port, seedCapability = seed, firstName = "Test", lastName = "Resident",
         regionX = 256000, regionY = 256256, message = "", buddies = emptyList(), inventoryRootId = null, mfaHash = null, raw = emptyMap(),
     )
@@ -83,7 +83,7 @@ class SessionRobustnessTest {
         val silent = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         val sc = scope()
         val s = ViewerSession(noHttp, sc, handshakeTimeoutMs = 400)
-        assertThrows(app.linkpoint.core.net.HttpException::class.java) { runBlocking { s.connect(login(silent.localPort, UUID.randomUUID())) } }
+        assertThrows(app.linkpoint.core.net.HttpException::class.java) { runBlocking { s.connect(login(silent.localPort, Uuid.random())) } }
         assertEquals(ConnectionState.DISCONNECTED, s.state.value)
         assertNull(s.currentCircuit)
 
@@ -115,7 +115,7 @@ class SessionRobustnessTest {
             val s = ViewerSession(noHttp, sc)
             val notices = collectNotices(s, sc)
             s.connect(login(sim.socket.localPort, sim.agent))
-            sim.inject(Outgoing(Msg.KickUser, WireWriter().bytes(ByteArray(6)).uuid((sim.agent).toBase()).uuid((UUID.randomUUID()).toBase()).str2("Logged in elsewhere").toByteArray(), true))
+            sim.inject(Outgoing(Msg.KickUser, WireWriter().bytes(ByteArray(6)).uuid((sim.agent)).uuid((Uuid.random())).str2("Logged in elsewhere").toByteArray(), true))
             val d = eventually { notices.filterIsInstance<ViewerNotice.Disconnected>().firstOrNull() }
             assertEquals("Logged in elsewhere", d.reason)
             eventually { s.state.value.takeIf { it == ConnectionState.DISCONNECTED } }
@@ -220,8 +220,8 @@ class SessionRobustnessTest {
     }
 
     private fun im(sim: FakeSim, dialog: Int, text: String, fromGroup: Boolean = false) = sim.inject(Outgoing(Msg.ImprovedInstantMessage,
-        WireWriter().uuid((UUID(7, 7)).toBase()).uuid((UUID(0, 0)).toBase()).bool(fromGroup).uuid((sim.agent).toBase()).u32(0).uuid((UUID(0, 0)).toBase()).vec3(0f, 0f, 0f).u8(0).u8(dialog)
-            .uuid((UUID(5, 5)).toBase()).u32(0).str1("Visiting Avatar").str2(text).bin2(ByteArray(0)).u32(0).toByteArray(), true))
+        WireWriter().uuid((Uuid(7L, 7L))).uuid((Uuid.ZERO)).bool(fromGroup).uuid((sim.agent)).u32(0).uuid((Uuid.ZERO)).vec3(0f, 0f, 0f).u8(0).u8(dialog)
+            .uuid((Uuid(5L, 5L))).u32(0).str1("Visiting Avatar").str2(text).bin2(ByteArray(0)).u32(0).toByteArray(), true))
 
     @Test fun instantMessagesAreFilteredByDialogType() = runBlocking {
         FakeSim().use { sim ->
@@ -252,10 +252,10 @@ class SessionRobustnessTest {
         c.start()
         val got = java.util.concurrent.CopyOnWriteArrayList<Int>()
         sc.launch(start = CoroutineStart.UNDISPATCHED) { c.messages.collect { got += it.id } }
-        c.send(Messages.useCircuitCode(1, UUID.randomUUID(), UUID.randomUUID())) // makes the circuit learn our port
+        c.send(Messages.useCircuitCode(1, Uuid.random(), Uuid.random())) // makes the circuit learn our port
         val hello = DatagramPacket(ByteArray(2048), 2048); sim.receive(hello)
 
-        val pkt = PacketCodec.encode(77, PacketFlags.RELIABLE, Msg.KickUser, WireWriter().bytes(ByteArray(6)).uuid((UUID(1, 1)).toBase()).uuid((UUID(1, 1)).toBase()).str2("x").toByteArray())
+        val pkt = PacketCodec.encode(77, PacketFlags.RELIABLE, Msg.KickUser, WireWriter().bytes(ByteArray(6)).uuid((Uuid(1L, 1L))).uuid((Uuid(1L, 1L))).str2("x").toByteArray())
         val dest = InetSocketAddress("127.0.0.1", c.localPort)
         repeat(3) { sim.send(DatagramPacket(pkt, pkt.size, dest)) }
         eventually { got.firstOrNull() }
@@ -281,7 +281,7 @@ class SessionRobustnessTest {
         val c = Circuit.to(sc, "127.0.0.1", sim.localPort, resendIntervalMs = 60, maxResends = 2, ackIntervalMs = 30)
         c.start()
         val lost = sc.async(start = CoroutineStart.UNDISPATCHED) { withTimeoutOrNull(3000) { c.lost.first() } }
-        c.send(Messages.useCircuitCode(1, UUID.randomUUID(), UUID.randomUUID()))
+        c.send(Messages.useCircuitCode(1, Uuid.random(), Uuid.random()))
         assertEquals(Msg.UseCircuitCode, lost.await())
         c.close(); sim.close(); sc.cancel()
     }
@@ -291,7 +291,7 @@ class SessionRobustnessTest {
         val sc = scope()
         val c = Circuit.to(sc, "127.0.0.1", sim.localPort, resendIntervalMs = 100, maxResends = 5, ackIntervalMs = 30)
         c.start()
-        c.send(Messages.useCircuitCode(1, UUID.randomUUID(), UUID.randomUUID()))
+        c.send(Messages.useCircuitCode(1, Uuid.random(), Uuid.random()))
         val first = DatagramPacket(ByteArray(2048), 2048); sim.receive(first)
         val seq = PacketCodec.decode(first.data, first.length).sequence
         val ack = Messages.packetAck(listOf(seq))
@@ -316,7 +316,7 @@ class SessionRobustnessTest {
             val s = ViewerSession(noHttp, sc)
             s.connect(login(sim.socket.localPort, sim.agent))
             assertEquals(10f, s.region.value!!.position!![0], 0f) // from AgentMovementComplete
-            sim.inject(Outgoing(Msg.TeleportLocal, WireWriter().uuid((sim.agent).toBase()).u32(0).vec3(100f, 90f, 40f).vec3(1f, 0f, 0f).u32(0).toByteArray(), true))
+            sim.inject(Outgoing(Msg.TeleportLocal, WireWriter().uuid((sim.agent)).u32(0).vec3(100f, 90f, 40f).vec3(1f, 0f, 0f).u32(0).toByteArray(), true))
             eventually { s.region.value?.position?.takeIf { it[0] == 100f } }
             assertArrayEquals(floatArrayOf(100f, 90f, 40f), s.region.value!!.position!!, 0f)
             eventually { s.region.value?.name?.takeIf { it == "Testville" } } // the handshake may trail connect(); the teleport must not lose it

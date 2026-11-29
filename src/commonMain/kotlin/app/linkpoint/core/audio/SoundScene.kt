@@ -4,21 +4,22 @@ import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.SoundFlags
 import app.linkpoint.core.scene.Vec3
-import java.util.UUID
+import app.linkpoint.base.Uuid
+import kotlinx.datetime.Clock
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
 /** Plays sound channels. [channel] numbers are chosen by [SoundScene]; the backend reports a finished one-shot with [SoundScene.onChannelFinished]. */
 interface SoundBackend {
-    fun play(channel: Int, soundId: UUID, loop: Boolean, left: Float, right: Float)
+    fun play(channel: Int, soundId: Uuid, loop: Boolean, left: Float, right: Float)
     fun setVolume(channel: Int, left: Float, right: Float)
     fun stop(channel: Int)
 }
 
 /** Where sound data comes from. [request] must be cheap to call repeatedly (it is called every tick for sounds not yet ready). */
 interface SoundAssets {
-    fun request(soundId: UUID)
-    fun isReady(soundId: UUID): Boolean
+    fun request(soundId: Uuid)
+    fun isReady(soundId: Uuid): Boolean
 }
 
 /**
@@ -33,7 +34,7 @@ interface SoundAssets {
 class SoundScene(
     private val backend: SoundBackend,
     private val assets: SoundAssets,
-    private val clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     var maxChannels: Int = 16,
 ) {
     /** 0..1, applied on top of everything. */
@@ -41,12 +42,12 @@ class SoundScene(
     @Volatile var enabled: Boolean = true
 
     private sealed class Key {
-        data class Obj(val id: UUID) : Key()
+        data class Obj(val id: Uuid) : Key()
         data class Shot(val n: Long) : Key()
     }
-    private class Channel(val key: Key, val id: Int, val soundId: UUID, val loop: Boolean)
-    private class Shot(val n: Long, val soundId: UUID, val position: Vec3, val gain: Float, val createdAt: Long)
-    private class Candidate(val key: Key, val soundId: UUID, val loop: Boolean, val params: SpatialParams)
+    private class Channel(val key: Key, val id: Int, val soundId: Uuid, val loop: Boolean)
+    private class Shot(val n: Long, val soundId: Uuid, val position: Vec3, val gain: Float, val createdAt: Long)
+    private class Candidate(val key: Key, val soundId: Uuid, val loop: Boolean, val params: SpatialParams)
 
     // Seam #8's lock form (docs/CONCURRENCY-SEAM-DESIGN.md §3), applied
     // in place; the file itself stays jvmMain behind the scene model.
@@ -59,9 +60,9 @@ class SoundScene(
     private var nextChannel = 1
     private var nextShot = 1L
     /** Play-once object sounds that have already played: object -> sound. Cleared when the object stops carrying that sound. */
-    private val playedOnce = HashMap<UUID, UUID>()
-    private val attached = HashMap<UUID, SoundEvent.Attached>()
-    private val gainChanges = HashMap<UUID, Float>()
+    private val playedOnce = HashMap<Uuid, Uuid>()
+    private val attached = HashMap<Uuid, SoundEvent.Attached>()
+    private val gainChanges = HashMap<Uuid, Float>()
 
     val activeChannels: Int get() = synchronized(lock) { channels.size }
 
@@ -104,8 +105,8 @@ class SoundScene(
         val wanted = ArrayList<Candidate>()
 
         // ---- object sounds: from updates, and from AttachedSound messages for objects whose update names none
-        val seen = HashSet<UUID>()
-        fun consider(o: SimObject, soundId: UUID, loops: Boolean, baseGain: Float, radius: Float) {
+        val seen = HashSet<Uuid>()
+        fun consider(o: SimObject, soundId: Uuid, loops: Boolean, baseGain: Float, radius: Float) {
             val id = o.fullId ?: return
             seen += id
             val pos = scene.worldTransform(o)?.first ?: return

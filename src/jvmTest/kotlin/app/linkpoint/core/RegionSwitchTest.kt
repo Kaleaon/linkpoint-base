@@ -4,7 +4,7 @@ import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.model.*
 import app.linkpoint.core.net.*
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.*
 import org.junit.Assert.*
@@ -38,7 +38,7 @@ class RegionSwitchTest {
     }
 
     private fun login(sim: FakeSim, seed: String) = LoginResult(
-        agentId = sim.agent.toString(), sessionId = UUID.randomUUID().toString(), secureSessionId = "", circuitCode = 99,
+        agentId = sim.agent.toString(), sessionId = Uuid.random().toString(), secureSessionId = "", circuitCode = 99,
         simIp = "127.0.0.1", simPort = sim.socket.localPort, seedCapability = seed, firstName = "Test", lastName = "Resident",
         regionX = sim.gridX * 256, regionY = sim.gridY * 256, message = "", buddies = emptyList(),
         inventoryRootId = null, mfaHash = null, raw = emptyMap(),
@@ -131,8 +131,8 @@ class RegionSwitchTest {
         } }
     }
 
-    private fun lureIm(sim: FakeSim, lureId: UUID) = sim.inject(Outgoing(Msg.ImprovedInstantMessage, WireWriter().uuid((UUID(7, 7)).toBase()).uuid((UUID(0, 0)).toBase())
-        .bool(false).uuid((sim.agent).toBase()).u32(0).uuid((UUID(0, 0)).toBase()).vec3(0f, 0f, 0f).u8(0).u8(22).uuid((lureId).toBase()).u32(0).str1("Visiting Avatar").str2("Join me at the beach").bin2(ByteArray(0)).u32(0).toByteArray(), true))
+    private fun lureIm(sim: FakeSim, lureId: Uuid) = sim.inject(Outgoing(Msg.ImprovedInstantMessage, WireWriter().uuid((Uuid(7L, 7L))).uuid((Uuid.ZERO))
+        .bool(false).uuid((sim.agent)).u32(0).uuid((Uuid.ZERO)).vec3(0f, 0f, 0f).u8(0).u8(22).uuid((lureId)).u32(0).str1("Visiting Avatar").str2("Join me at the beach").bin2(ByteArray(0)).u32(0).toByteArray(), true))
 
     @Test fun acceptingALureSendsTheLureIdAndFollowsTheTeleport() = runBlocking {
         FakeSim("Origin", 1000, 1001).use { origin -> FakeSim("Beach", 3000, 3001).use { beach ->
@@ -142,7 +142,7 @@ class RegionSwitchTest {
             s.connect(login(origin, caps.seed("origin")))
             eventually { s.region.value?.takeIf { it.name == "Origin" } }
 
-            val lureId = UUID.randomUUID()
+            val lureId = Uuid.random()
             lureIm(origin, lureId)
             val offer = eventually { s.offers.value.filterIsInstance<PendingOffer.Lure>().firstOrNull() }
             assertEquals(lureId, offer.id); assertEquals("Join me at the beach", offer.text)
@@ -167,7 +167,7 @@ class RegionSwitchTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val s = ViewerSession(caps.http(), scope)
             s.connect(login(origin, caps.seed("origin")))
-            lureIm(origin, UUID.randomUUID())
+            lureIm(origin, Uuid.random())
             val offer = eventually { s.offers.value.firstOrNull() }
             s.declineOffer(offer)
             assertTrue(s.offers.value.isEmpty())
@@ -187,7 +187,7 @@ class RegionSwitchTest {
 
             s.teleportHome()
             eventually { away.landmarkRequests.firstOrNull() }
-            assertEquals(listOf(UUID(0, 0)), away.landmarkRequests.toList())
+            assertEquals(listOf(Uuid.ZERO), away.landmarkRequests.toList())
 
             caps.queue("away").add(simEvent("TeleportFinish", "Info", home, caps.seed("home")))
             eventually { s.region.value?.takeIf { it.name == "Home" } }
@@ -204,7 +204,7 @@ class RegionSwitchTest {
             val notices = java.util.concurrent.CopyOnWriteArrayList<ViewerNotice>()
             scope.launch(start = CoroutineStart.UNDISPATCHED) { s.notices.collect { notices += it } }
             s.connect(login(origin, caps.seed("origin")))
-            origin.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid((origin.agent).toBase()).str1("Region is full").u8(0).toByteArray(), true))
+            origin.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid((origin.agent)).str1("Region is full").u8(0).toByteArray(), true))
             val err = eventually { notices.filterIsInstance<ViewerNotice.Error>().firstOrNull() }
             assertTrue(err.toString(), err.toString().contains("Region is full"))
             assertEquals(ConnectionState.CONNECTED, s.state.value)
@@ -216,7 +216,7 @@ class RegionSwitchTest {
     @Test fun teleportHomeAndLureRequireAConnection() {
         val s = ViewerSession(Caps().http(), CoroutineScope(Dispatchers.Default))
         assertThrows(IllegalStateException::class.java) { s.teleportHome() }
-        assertThrows(IllegalStateException::class.java) { s.acceptOffer(PendingOffer.Lure(UUID.randomUUID(), "x", "y")) }
+        assertThrows(IllegalStateException::class.java) { s.acceptOffer(PendingOffer.Lure(Uuid.random(), "x", "y")) }
     }
 
     private fun enableSimulator(sim: FakeSim) =
@@ -344,12 +344,12 @@ class RegionSwitchTest {
             assertTrue(notices.filterIsInstance<ViewerNotice.Teleport>().any { it.text.contains("trying again") })
             assertTrue("a retried teleport is not an error yet", notices.none { it is ViewerNotice.Error })
             // OpenSim reports the abandoned first attempt as failed right after the re-request: that is not the new teleport failing.
-            away.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid((away.agent).toBase()).str1("Problems connecting to destination").u8(0).toByteArray(), true))
+            away.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid((away.agent)).str1("Problems connecting to destination").u8(0).toByteArray(), true))
             delay(400)
             assertTrue("a stale failure must not be shown as an error: $notices", notices.none { it is ViewerNotice.Error })
             // Once the new attempt has started, a failure IS the retry failing and must be reported.
             away.inject(Outgoing(Msg.TeleportStart, WireWriter().u32(0).toByteArray(), true))
-            away.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid((away.agent).toBase()).str1("Region is full").u8(0).toByteArray(), true))
+            away.inject(Outgoing(Msg.TeleportFailed, WireWriter().uuid((away.agent)).str1("Region is full").u8(0).toByteArray(), true))
             val genuine = eventually { notices.filterIsInstance<ViewerNotice.Error>().firstOrNull() }
             assertTrue(genuine.text, genuine.text.contains("Region is full"))
             notices.clear()

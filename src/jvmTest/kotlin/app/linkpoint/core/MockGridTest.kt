@@ -79,23 +79,23 @@ class MockGridTest {
             // Capabilities, then textures, a mesh and a sculpt map through the real fetchers.
             val caps = eventually(what = "capabilities") { s.capabilities.value.takeIf { "GetTexture" in it && "GetMesh2" in it } }
             val textures = TextureFetcher(http, scope, { caps["GetTexture"] })
-            textures.request(MockGrid.TEX_CHECKER.toBase())
-            for (id in MockGrid.TERRAIN_DETAIL) textures.request(id.toBase())
-            val checker = eventually(what = "checker texture") { textures.peek(MockGrid.TEX_CHECKER.toBase()) }
+            textures.request(MockGrid.TEX_CHECKER)
+            for (id in MockGrid.TERRAIN_DETAIL) textures.request(id)
+            val checker = eventually(what = "checker texture") { textures.peek(MockGrid.TEX_CHECKER) }
             assertEquals(128, checker.width); assertEquals(8, checker.levels.size) // 128 .. 1
             // Once uploaded, the CPU copy can be released; asking again fetches it again.
-            textures.release(MockGrid.TEX_CHECKER.toBase()); assertNull(textures.peek(MockGrid.TEX_CHECKER.toBase()))
-            textures.request(MockGrid.TEX_CHECKER.toBase()); eventually(what = "re-fetch after release") { textures.peek(MockGrid.TEX_CHECKER.toBase()) }
-            eventually(what = "terrain textures") { if (MockGrid.TERRAIN_DETAIL.all { textures.peek(it.toBase()) != null }) true else null }
+            textures.release(MockGrid.TEX_CHECKER); assertNull(textures.peek(MockGrid.TEX_CHECKER))
+            textures.request(MockGrid.TEX_CHECKER); eventually(what = "re-fetch after release") { textures.peek(MockGrid.TEX_CHECKER) }
+            eventually(what = "terrain textures") { if (MockGrid.TERRAIN_DETAIL.all { textures.peek(it) != null }) true else null }
 
             val meshes = MeshFetcher(http, scope, { caps["GetMesh2"] })
-            meshes.request(MockGrid.MESH_PYRAMID.toBase())
-            val mesh = eventually(what = "mesh") { meshes.peek(MockGrid.MESH_PYRAMID.toBase()) }
+            meshes.request(MockGrid.MESH_PYRAMID)
+            val mesh = eventually(what = "mesh") { meshes.peek(MockGrid.MESH_PYRAMID) }
             assertEquals(1, mesh.faces.size); assertEquals(18, mesh.faces[0].indices.size)
 
             val sculpts = SculptFetcher(http, scope, { caps["GetTexture"] })
-            sculpts.request(MockGrid.TEX_SCULPT.toBase())
-            val image = eventually(what = "sculpt map") { sculpts.peek(MockGrid.TEX_SCULPT.toBase()) }
+            sculpts.request(MockGrid.TEX_SCULPT)
+            val image = eventually(what = "sculpt map") { sculpts.peek(MockGrid.TEX_SCULPT) }
             val face = Sculpt.build(image, 1)
             assertEquals(32 * 32, face.vertexCount)
 

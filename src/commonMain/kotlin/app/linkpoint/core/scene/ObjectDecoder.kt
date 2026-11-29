@@ -1,9 +1,8 @@
 package app.linkpoint.core.scene
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.net.WireReader
-import app.linkpoint.core.net.toJava
-import java.util.UUID
 
 /**
  * Decodes the simulator's object messages into [ObjectChange]s. Layouts follow the official
@@ -49,7 +48,7 @@ object ObjectDecoder {
         val out = ArrayList<ObjectChange>(n)
         repeat(n) {
             val localId = r.u32(); r.u8()
-            val fullId = r.uuid().toJava(); r.u32()
+            val fullId = r.uuid(); r.u32()
             val pcode = r.u8(); r.u8(); r.u8()
             val scale = vec(r.vec3())
             val motion = r.bin1()
@@ -68,7 +67,7 @@ object ObjectDecoder {
             val text = r.str1(); r.bytes(4); r.str1() // text, text colour, media url
             val ps = r.bin1()
             val extra = r.bin1()
-            val soundId = r.uuid().toJava(); val soundOwner = r.uuid().toJava(); val soundGain = r.f32(); val soundFlags = r.u8(); val soundRadius = r.f32()
+            val soundId = r.uuid(); val soundOwner = r.uuid(); val soundGain = r.f32(); val soundFlags = r.u8(); val soundRadius = r.f32()
             r.u8(); r.vec3(); r.vec3()                    // joint
 
             val (pos, rot) = motionBlock(motion)
@@ -184,7 +183,7 @@ object ObjectDecoder {
     }
 
     /** A sound is only present when the simulator names one (a nil id means "no sound"). */
-    private fun sound(id: UUID, gain: Float, flags: Int, radius: Float, owner: UUID?): ObjectSound? =
+    private fun sound(id: Uuid, gain: Float, flags: Int, radius: Float, owner: Uuid?): ObjectSound? =
         if (id.mostSignificantBits == 0L && id.leastSignificantBits == 0L) null
         else ObjectSound(id, gain.coerceIn(0f, 1f), flags, radius.coerceAtLeast(0f), owner)
 
@@ -237,15 +236,15 @@ object ObjectDecoder {
         fun byteAt(i: Int): Int = d[i].toInt() and 0xFF
         fun u16(): Int = u8() or (u8() shl 8)
         fun u32(): Long = u16().toLong() or (u16().toLong() shl 16)
-        fun f32(): Float = java.lang.Float.intBitsToFloat(u32().toInt())
+        fun f32(): Float = Float.fromBits(u32().toInt())
         fun skip(n: Int) { if (n < 0 || pos + n > d.size) throw IndexOutOfBoundsException(); pos += n }
         fun u16f(lo: Float, hi: Float): Float = u16() / 65535f * (hi - lo) + lo
-        fun uuid(): UUID { val u = uuidAt(pos); pos += 16; return u }
-        fun uuidAt(p: Int): UUID {
+        fun uuid(): Uuid { val u = uuidAt(pos); pos += 16; return u }
+        fun uuidAt(p: Int): Uuid {
             var msb = 0L; var lsb = 0L
             for (i in 0 until 8) msb = (msb shl 8) or (d[p + i].toLong() and 0xFF)
             for (i in 8 until 16) lsb = (lsb shl 8) or (d[p + i].toLong() and 0xFF)
-            return UUID(msb, lsb)
+            return Uuid(msb, lsb)
         }
         fun cstring(): String {
             val start = pos

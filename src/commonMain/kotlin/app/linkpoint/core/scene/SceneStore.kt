@@ -1,23 +1,24 @@
 package app.linkpoint.core.scene
 
 import app.linkpoint.core.net.Received
-import java.util.concurrent.ConcurrentHashMap
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.concurrent.SynchronizedMap
 
 /**
  * The objects of the current region as the simulator described them. Pure state: it neither
  * draws nor talks to the network. [version] changes whenever the set or any object changes.
  */
 class SceneStore {
-    private val objects = ConcurrentHashMap<Long, SimObject>()
+    private val objects = SynchronizedMap<Long, SimObject>()
     @Volatile var version: Long = 0; private set
 
     val size: Int get() = objects.size
     fun get(localId: Long): SimObject? = objects[localId]
-    fun snapshot(): List<SimObject> = objects.values.toList()
+    fun snapshot(): List<SimObject> = objects.valuesSnapshot()
     /** Objects that currently have a sound, without copying the whole scene (called several times a second). */
-    fun withSound(): List<SimObject> = objects.values.filter { it.sound != null }
+    fun withSound(): List<SimObject> = objects.valuesSnapshot().filter { it.sound != null }
     /** The object with this full id (e.g. our own avatar), without copying the whole scene. */
-    fun findByFullId(id: java.util.UUID): SimObject? = objects.values.firstOrNull { it.fullId == id }
+    fun findByFullId(id: Uuid): SimObject? = objects.valuesSnapshot().firstOrNull { it.fullId == id }
 
     fun clear() { objects.clear(); version++ }
 

@@ -1,6 +1,8 @@
 package app.linkpoint.core.scene
 
-import java.util.UUID
+import app.linkpoint.base.Uuid
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.delay
@@ -125,21 +127,21 @@ object AnimationBlending {
  * skipped; a failed asset load is retried after [RETRY_AFTER_SECONDS],
  * at most [MAX_RETRIES] times, while the animation is still wanted.
  *
- * Animations are fetched by UUID through the injected [loader] — the
+ * Animations are fetched by Uuid through the injected [loader] — the
  * session wires it to [AnimationFetcher] (the ViewerAsset cap). The 118
  * built-in animations are ordinary grid assets under this rule; nothing
- * is bundled. Subjects are any UUID: avatars and Animesh objects share
+ * is bundled. Subjects are any Uuid: avatars and Animesh objects share
  * one player, as in the port.
  *
  * [clock] returns seconds (monotonic); tests inject a fake.
  */
 class AnimationPlayer(
-    private val loader: suspend (UUID) -> KeyframeAnimation?,
+    private val loader: suspend (Uuid) -> KeyframeAnimation?,
     private val scope: CoroutineScope,
     private val clock: () -> Double,
 ) {
     /** One wanted animation from a signaled list: its ID and the AnimSequenceID it arrived with. */
-    data class Request(val id: UUID, val sequenceId: Int)
+    data class Request(val id: Uuid, val sequenceId: Int)
 
     private sealed interface Slot {
         val sequenceId: Int
@@ -152,7 +154,7 @@ class AnimationPlayer(
     ) : Slot
 
     private data class Entry(
-        val id: UUID,
+        val id: Uuid,
         override val sequenceId: Int,
         val animation: KeyframeAnimation,
         override val startedAt: Double,
@@ -161,23 +163,23 @@ class AnimationPlayer(
 
     private class LoadEntry(val deferred: Deferred<KeyframeAnimation?>, var failedAt: Double?)
 
-    private val lock = Any()
-    private val cache = HashMap<UUID, LoadEntry>()
-    private val running = HashMap<UUID, HashMap<UUID, Slot>>()
-    private val wanted = HashMap<UUID, Map<UUID, Request>>()
+    private val lock = SynchronizedObject()
+    private val cache = HashMap<Uuid, LoadEntry>()
+    private val running = HashMap<Uuid, HashMap<Uuid, Slot>>()
+    private val wanted = HashMap<Uuid, Map<Uuid, Request>>()
     private val retries = HashMap<String, Int>()
 
     /** Preload and cache an animation asset without playing it on any subject. */
-    fun preload(id: UUID) {
+    fun preload(id: Uuid) {
         load(id)
     }
 
     /** Drop cached load state for [id] so the next request fetches fresh bytes immediately. */
-    fun invalidate(id: UUID) {
+    fun invalidate(id: Uuid) {
         synchronized(lock) { cache.remove(id) }
     }
 
-    private fun load(id: UUID): Deferred<KeyframeAnimation?> {
+    private fun load(id: Uuid): Deferred<KeyframeAnimation?> {
         synchronized(lock) {
             val cached = cache[id]
             if (cached != null && (cached.failedAt == null || clock() - cached.failedAt!! < RETRY_AFTER_SECONDS)) {
@@ -202,7 +204,7 @@ class AnimationPlayer(
     }
 
     /** A failed download is asked for again while the animation is still wanted, up to [MAX_RETRIES] times. */
-    private fun retryLater(subjectId: UUID, id: UUID, sequenceId: Int) {
+    private fun retryLater(subjectId: Uuid, id: Uuid, sequenceId: Int) {
         val key = "$subjectId:$id"
         synchronized(lock) {
             val attempts = (retries[key] ?: 0) + 1
@@ -228,12 +230,12 @@ class AnimationPlayer(
      * AvatarAnimation list). New IDs start now, a changed sequence ID
      * restarts, disappeared IDs ease out.
      */
-    fun setAnimations(subjectId: UUID, animations: List<Request>) {
+    fun setAnimations(subjectId: Uuid, animations: List<Request>) {
         val now = clock()
-        val toLoad = ArrayList<Triple<UUID, Int, Double>>()
+        val toLoad = ArrayList<Triple<Uuid, Int, Double>>()
         synchronized(lock) {
             val current = running.getOrPut(subjectId) { HashMap() }
-            val newWanted = LinkedHashMap<UUID, Request>()
+            val newWanted = LinkedHashMap<Uuid, Request>()
             for (a in animations) {
                 if (a.id.mostSignificantBits != 0L || a.id.leastSignificantBits != 0L) newWanted[a.id] = a
             }
@@ -285,7 +287,7 @@ class AnimationPlayer(
     }
 
     /** Blended joint pose for [subjectId] at [now]; empty when nothing is running. Finished motions drop out. */
-    fun pose(subjectId: UUID, now: Double = clock()): Map<String, JointPose> {
+    fun pose(subjectId: Uuid, now: Double = clock()): Map<String, JointPose> {
         val live = ArrayList<RunningMotion>()
         synchronized(lock) {
             val current = running[subjectId] ?: return emptyMap()
@@ -307,12 +309,12 @@ class AnimationPlayer(
     }
 
     /** The animations currently loaded and playing (or easing out) on [subjectId]. */
-    fun playing(subjectId: UUID): Set<UUID> = synchronized(lock) {
+    fun playing(subjectId: Uuid): Set<Uuid> = synchronized(lock) {
         running[subjectId]?.values?.filterIsInstance<Entry>()?.map { it.id }?.toSet() ?: emptySet()
     }
 
     /** True while [subjectId] has any animation that still changes its pose. */
-    fun isAnimating(subjectId: UUID): Boolean = synchronized(lock) {
+    fun isAnimating(subjectId: Uuid): Boolean = synchronized(lock) {
         val current = running[subjectId] ?: return false
         val now = clock()
         current.values.any { slot ->
@@ -325,7 +327,7 @@ class AnimationPlayer(
         }
     }
 
-    fun remove(subjectId: UUID) {
+    fun remove(subjectId: Uuid) {
         synchronized(lock) {
             running.remove(subjectId)
             wanted.remove(subjectId)
@@ -341,7 +343,7 @@ class AnimationPlayer(
         }
     }
 
-    fun subjects(): Set<UUID> = synchronized(lock) { running.keys.toSet() }
+    fun subjects(): Set<Uuid> = synchronized(lock) { running.keys.toSet() }
 
     companion object {
         /** A failed download is retried after this many seconds (an unknown animation is not hammered every message). */

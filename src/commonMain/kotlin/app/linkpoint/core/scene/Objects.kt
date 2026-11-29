@@ -1,6 +1,6 @@
 package app.linkpoint.core.scene
 
-import java.util.UUID
+import app.linkpoint.base.Uuid
 
 /** Shape parameters of a prim, already scaled to their natural units. */
 data class PrimParams(
@@ -20,7 +20,7 @@ data class PrimParams(
 
 enum class SculptKind { NONE, SCULPT, MESH }
 
-data class SculptInfo(val assetId: UUID, val type: Int) {
+data class SculptInfo(val assetId: Uuid, val type: Int) {
     /** Sculpt type 5 marks a mesh asset; 1-4 are sculpt maps. */
     val kind: SculptKind get() = if ((type and 7) == 5) SculptKind.MESH else SculptKind.SCULPT
 }
@@ -45,7 +45,7 @@ object SoundFlags {
 }
 
 /** The sound an object plays ([radius] is the half-width of the cube, in metres, outside which it is silent; 0 means no limit). */
-data class ObjectSound(val soundId: UUID, val gain: Float, val flags: Int, val radius: Float, val ownerId: UUID? = null) {
+data class ObjectSound(val soundId: Uuid, val gain: Float, val flags: Int, val radius: Float, val ownerId: Uuid? = null) {
     val loops get() = flags and SoundFlags.LOOP != 0
     val stopped get() = flags and SoundFlags.STOP != 0
 }
@@ -53,7 +53,7 @@ data class ObjectSound(val soundId: UUID, val gain: Float, val flags: Int, val r
 /** An object in the region as last described by the simulator. Fields the grid has not sent stay null. */
 data class SimObject(
     val localId: Long,
-    val fullId: UUID? = null,
+    val fullId: Uuid? = null,
     val parentId: Long = 0,
     val pcode: Int = PCode.PRIM,
     val scale: Vec3 = Vec3(0.5f, 0.5f, 0.5f),

@@ -12,10 +12,13 @@ import app.linkpoint.core.scene.ObjectDecoder
 import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.terrain.Heightmap
 import app.linkpoint.core.terrain.TerrainDecoder
-import java.net.InetSocketAddress
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
+import app.linkpoint.core.concurrent.SynchronizedMap
+import kotlin.math.pow
+import kotlin.math.sqrt
+import kotlin.time.TimeSource
+import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.*
+import kotlinx.datetime.Clock
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.withLock
@@ -41,12 +44,12 @@ class ViewerSession(
     private val http: Http,
     private val scope: CoroutineScope,
     private val circuitFactory: (CoroutineScope, String, Int) -> Circuit = { s, h, p -> Circuit.to(s, h, p) },
-    private val clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val handshakeTimeoutMs: Long = 30_000,
     private val silenceTimeoutMs: Long = 60_000,
     private val watchdogIntervalMs: Long = 5_000,
 ) {
-    private val ids = AtomicLong(1)
+    private val ids = atomic(1L)
     private val _state = MutableStateFlow(ConnectionState.DISCONNECTED)
     val state: StateFlow<ConnectionState> = _state
     private val _chat = MutableStateFlow<List<ChatEntry>>(emptyList())
@@ -74,7 +77,7 @@ class ViewerSession(
     val parcel: StateFlow<ParcelInfo?> = _parcel
     private val _offers = MutableStateFlow<List<PendingOffer>>(emptyList())
     val offers: StateFlow<List<PendingOffer>> = _offers
-    private val profileWaits = java.util.concurrent.ConcurrentHashMap<UUID, CompletableDeferred<Incoming.AvatarProperties>>()
+    private val profileWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.AvatarProperties>>()
     private val _environment = MutableStateFlow(RegionEnvironment.FALLBACK)
     /** The region's sky/water settings, or an estimated Windlight sky until the region answers. */
     val environment: StateFlow<RegionEnvironment> = _environment
@@ -128,7 +131,7 @@ class ViewerSession(
             requestBake = { cof -> scope.launch { centralBake.requestBake(cof) } },
         )
 
-    /** Animation asset downloads (AV-5): `.anim` files fetched by UUID through the ViewerAsset cap. */
+    /** Animation asset downloads (AV-5): `.anim` files fetched by Uuid through the ViewerAsset cap. */
     val animationAssets: app.linkpoint.core.scene.AnimationFetcher =
         app.linkpoint.core.scene.AnimationFetcher(http, scope, { _capabilities.value["ViewerAsset"] })
 
@@ -137,11 +140,14 @@ class ViewerSession(
      * AvatarAnimation messages; renderers sample
      * `animationPlayer.pose(agentId)` for the blended joint poses.
      */
+    /** Monotonic origin for the animation clock (seam #7 rule 4): one mark, captured at construction. */
+    private val animationOrigin = TimeSource.Monotonic.markNow()
+
     val animationPlayer: app.linkpoint.core.scene.AnimationPlayer =
         app.linkpoint.core.scene.AnimationPlayer(
-            loader = { id -> animationAssets.request(id.toBase())?.await()?.getOrNull() },
+            loader = { id -> animationAssets.request(id)?.await()?.getOrNull() },
             scope = scope,
-            clock = { System.nanoTime() / 1e9 },
+            clock = { animationOrigin.elapsedNow().inWholeNanoseconds / 1e9 },
         )
 
     /** Objects of the current region, kept up to date from the simulator's object messages. */
@@ -151,19 +157,19 @@ class ViewerSession(
     val heightmap = Heightmap()
 
     private var login: LoginResult? = null
-    private lateinit var agentId: UUID
-    private lateinit var sessionId: UUID
+    private lateinit var agentId: Uuid
+    private lateinit var sessionId: Uuid
     @Volatile private var circuit: Circuit? = null
     private var jobs = mutableListOf<Job>()
     private var circuitJobs = mutableListOf<Job>()
-    private val names = HashMap<UUID, String>()
-    private val requestedNames = HashSet<UUID>()
+    private val names = HashMap<Uuid, String>()
+    private val requestedNames = HashSet<Uuid>()
     private var movementDone: CompletableDeferred<Unit>? = null
     private var logoutDone: CompletableDeferred<Unit>? = null
     private var mapReply: CompletableDeferred<List<MapBlockInfo>>? = null
     private var coarse: Incoming.CoarseLocations? = null
 
-    val selfId: UUID? get() = if (::agentId.isInitialized) agentId else null
+    val selfId: Uuid? get() = if (::agentId.isInitialized) agentId else null
     val selfName: String? get() = login?.fullName
     val currentCircuit: Circuit? get() = circuit
 
@@ -175,18 +181,15 @@ class ViewerSession(
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
             login = result
-            agentId = UUID.fromString(result.agentId)
-            sessionId = UUID.fromString(result.sessionId)
+            agentId = Uuid.fromString(result.agentId)
+            sessionId = Uuid.fromString(result.sessionId)
             names[agentId] = result.fullName
             _inventory.value = InventoryState(
-                rootId = result.inventoryRootId?.let { runCatching { UUID.fromString(it) }.getOrNull() },
-                // InventoryFolder is a common type with common Uuid ids since the
-                // Login move (seam #3 step 4); InventoryState still keys folders by
-                // java.util.UUID until its own UUID chunk, so convert at the boundary.
-                folders = result.inventorySkeleton.associateBy { it.id.toJava() },
+                rootId = result.inventoryRootId?.let { runCatching { Uuid.fromString(it) }.getOrNull() },
+                folders = result.inventorySkeleton.associateBy { it.id },
             )
             _friends.value = result.buddies.mapNotNull { b ->
-                runCatching { Friend(UUID.fromString(b.id), null, null, b.rightsGiven, b.rightsHas) }.getOrNull()
+                runCatching { Friend(Uuid.fromString(b.id), null, null, b.rightsGiven, b.rightsHas) }.getOrNull()
             }
             enterSimulator(result.simIp, result.simPort, result.seedCapability)
             _state.value = ConnectionState.CONNECTED
@@ -211,8 +214,8 @@ class ViewerSession(
         /** True once the neighbour has sent us anything: its side of the child agent exists. */
         @Volatile var heard = false
     }
-    private val children = java.util.concurrent.ConcurrentHashMap<String, Child>()
-    private val pendingChildren = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val children = SynchronizedMap<String, Child>()
+    private val pendingChildren = SynchronizedMap<String, Int>()
 
     @Volatile private var arrivedAt = 0L
 
@@ -355,7 +358,7 @@ class ViewerSession(
         pendingChildren.remove("$ip:$port")
         val key = "$ip:$port"
         val root = circuit?.remote
-        if (children.containsKey(key) || (root != null && root.address.hostAddress == ip && root.port == port)) return
+        if (children.containsKey(key) || (root != null && root.host == ip && root.port == port)) return
         val c = circuitFactory(scope, ip, port)
         lateinit var child: Child
         c.start()
@@ -376,7 +379,7 @@ class ViewerSession(
 
     private fun processPendingChildren() {
         if (teleportInFlight) return
-        val pending = pendingChildren.toMap()
+        val pending = pendingChildren.entriesSnapshot().associate { it.key to it.value }
         for ((key, code) in pending) {
             val ip = key.substringBeforeLast(":")
             val portStr = key.substringAfterLast(":")
@@ -399,13 +402,13 @@ class ViewerSession(
         val grace = arrivedAt + ARRIVAL_GRACE_MS - clock()
         if (arrivedAt != 0L && grace > 0) delay(grace)
         val end = clock() + maxWaitMs
-        while (clock() < end && children.values.any { !it.heard && clock() - it.openedAt < maxWaitMs }) delay(50)
-        if (children.isNotEmpty()) delay(500) // the neighbour answered; let its presence finish setting up
+        while (clock() < end && children.valuesSnapshot().any { !it.heard && clock() - it.openedAt < maxWaitMs }) delay(50)
+        if (children.size > 0) delay(500) // the neighbour answered; let its presence finish setting up
     }
 
     private fun closeChildren() {
         pendingChildren.clear()
-        for (k in children.keys.toList()) children.remove(k)?.let { it.job.cancel(); it.circuit.close() }
+        for (k in children.keysSnapshot()) children.remove(k)?.let { it.job.cancel(); it.circuit.close() }
     }
 
     /** Open a circuit to a simulator and complete the handshake. Used at login, teleport and region crossing. */
@@ -529,11 +532,11 @@ class ViewerSession(
                 }
             }
             // Event bodies are LLSD values: since seam #4 their uuid entries are the
-            // common Uuid, converted back here via UuidBridge (see fetchInventoryFolder).
+            // common Uuid, used directly.
             "AgentGroupDataUpdate" -> {
                 val list = e.body["GroupData"].asLlsdList().orEmpty().mapNotNull { g ->
                     val m = g.asLlsdMap() ?: return@mapNotNull null
-                    GroupInfo((m["GroupID"] as? Uuid)?.toJava() ?: return@mapNotNull null, m["GroupName"]?.toString() ?: "", m["AcceptNotices"] == true)
+                    GroupInfo((m["GroupID"] as? Uuid) ?: return@mapNotNull null, m["GroupName"]?.toString() ?: "", m["AcceptNotices"] == true)
                 }
                 if (list.isNotEmpty()) _groups.value = list.sortedBy { it.name.lowercase() }
             }
@@ -542,7 +545,7 @@ class ViewerSession(
                 fun int(k: String) = (d[k] as? Number)?.toInt()
                 _parcel.value = ParcelInfo(
                     int("LocalID") ?: -1, d["Name"]?.toString() ?: "", d["Desc"]?.toString() ?: "", int("Area") ?: 0,
-                    (d["OwnerID"] as? Uuid)?.toJava()?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
+                    (d["OwnerID"] as? Uuid)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
                     int("MaxPrims"), int("TotalPrims"), d["MusicURL"]?.toString() ?: "", d["MediaURL"]?.toString() ?: "",
                     media = parcelMediaOf(d, e.body["MediaData"].asLlsdList()?.firstOrNull().asLlsdMap()),
                 ).also { info ->
@@ -589,7 +592,7 @@ class ViewerSession(
         fun int(k: String) = ((extra?.get(k) ?: d[k]) as? Number)?.toInt() ?: 0
         fun bool(k: String) = when (val v = extra?.get(k) ?: d[k]) { is Boolean -> v; is Number -> v.toInt() != 0; else -> false }
         val url = d["MediaURL"]?.toString().orEmpty()
-        val id = (d["MediaID"] as? Uuid)?.toJava()?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L }
+        val id = (d["MediaID"] as? Uuid)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L }
         if (url.isBlank() && id == null) return null
         return ParcelMedia(url, id, bool("MediaAutoScale"), mediaType(str("MediaType")), str("MediaDesc"), int("MediaWidth"), int("MediaHeight"), bool("MediaLoop"))
     }
@@ -742,16 +745,16 @@ class ViewerSession(
     }
 
     /** Ask [toId] to be friends. The answer arrives later as a friendship accepted/declined message. */
-    fun sendFriendRequest(toId: UUID, message: String = "Would you like to be my friend?") {
+    fun sendFriendRequest(toId: Uuid, message: String = "Would you like to be my friend?") {
         requireConnected()
         require(toId != agentId) { "You cannot befriend yourself" }
         // The transaction id of a friendship offer is carried in the IM session id field.
-        circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, message.trim(), dialog = 38, sessionIdForIm = UUID.randomUUID()))
+        circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, message.trim(), dialog = 38, sessionIdForIm = Uuid.random()))
         system("Friend request sent")
     }
 
     /** Offer [toId] a teleport to where we are. */
-    fun offerTeleport(toId: UUID, message: String = "Join me") {
+    fun offerTeleport(toId: Uuid, message: String = "Join me") {
         requireConnected()
         require(toId != agentId) { "You cannot offer a teleport to yourself" }
         circuit!!.send(Messages.startLure(agentId, sessionId, toId, message.trim()))
@@ -760,7 +763,7 @@ class ViewerSession(
 
     private fun applyCoarse(c: Incoming.CoarseLocations) {
         val me = c.locations.getOrNull(c.youIndex)
-        val missing = ArrayList<UUID>()
+        val missing = ArrayList<Uuid>()
         val out = ArrayList<NearbyAvatar>()
         // AgentData is parallel to Location and includes our own slot (verified against a live OpenSim 0.9.3; the
         // official viewer also reads the two lists by the same index). A location without an id is skipped.
@@ -769,7 +772,7 @@ class ViewerSession(
             val id = c.ids.getOrNull(i) ?: continue
             if (id == agentId) continue
             val z = loc[2] * 4
-            val dist = me?.let { Math.sqrt(Math.pow((loc[0] - it[0]).toDouble(), 2.0) + Math.pow((loc[1] - it[1]).toDouble(), 2.0) + Math.pow((z - it[2] * 4).toDouble(), 2.0)) }
+            val dist = me?.let { sqrt((loc[0] - it[0]).toDouble().pow(2.0) + (loc[1] - it[1]).toDouble().pow(2.0) + (z - it[2] * 4).toDouble().pow(2.0)) }
             out += NearbyAvatar(id, names[id], loc[0], loc[1], z, dist)
             if (id !in names) missing += id
         }
@@ -777,7 +780,7 @@ class ViewerSession(
         requestNames(missing)
     }
 
-    private fun requestNames(wanted: List<UUID>) {
+    private fun requestNames(wanted: List<Uuid>) {
         val fresh = wanted.filter { it !in names && requestedNames.add(it) }
         for (chunk in fresh.chunked(50)) circuit?.send(Messages.uuidNameRequest(chunk))
     }
@@ -791,7 +794,7 @@ class ViewerSession(
         circuit!!.send(Messages.chatFromViewer(agentId, sessionId, t, chatType, channel))
     }
 
-    fun sendInstantMessage(toId: UUID, text: String) {
+    fun sendInstantMessage(toId: Uuid, text: String) {
         requireConnected()
         val t = text.trim()
         if (t.isEmpty()) return
@@ -801,47 +804,44 @@ class ViewerSession(
     }
 
     /** Fetch the contents of one inventory folder through the region's inventory capability. */
-    suspend fun fetchInventoryFolder(folderId: UUID) {
+    suspend fun fetchInventoryFolder(folderId: Uuid) {
         requireConnected()
         val cap = _capabilities.value["FetchInventoryDescendents2"] ?: throw HttpException("This region does not offer inventory fetching")
-        // Since seam #4 the LLSD value model carries the common Uuid; this file still holds
-        // java.util.UUID until its own UUID-migration chunk (docs/UUID-DECISION.md step 6),
-        // so ids convert at the boundary via UuidBridge, in both directions.
-        val request = Llsd.toXml(mapOf("folders" to listOf(mapOf("folder_id" to folderId.toBase(), "owner_id" to agentId.toBase(), "fetch_folders" to true, "fetch_items" to true, "sort_order" to 1))))
+        val request = Llsd.toXml(mapOf("folders" to listOf(mapOf("folder_id" to folderId, "owner_id" to agentId, "fetch_folders" to true, "fetch_items" to true, "sort_order" to 1))))
         val r = http.post(cap, request.toByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 60_000)
         if (!r.ok) throw HttpException("Inventory service answered HTTP ${r.status}", r.status)
         val folders = Llsd.parseXml(r.body).asLlsdMap()?.get("folders").asLlsdList().orEmpty()
         var folderUpdates = emptyList<InventoryFolder>()
-        val newItems = HashMap<UUID, List<InventoryItem>>()
+        val newItems = HashMap<Uuid, List<InventoryItem>>()
         for (f in folders) {
             val fm = f.asLlsdMap() ?: continue
-            val fid = (fm["folder_id"] as? Uuid)?.toJava() ?: continue
+            val fid = (fm["folder_id"] as? Uuid) ?: continue
             folderUpdates = folderUpdates + fm["categories"].asLlsdList().orEmpty().mapNotNull { c ->
                 val cm = c.asLlsdMap() ?: return@mapNotNull null
-                // InventoryFolder takes the common Uuid directly since the Login
-                // move (seam #3 step 4) — only the parent fallback (fid, this
-                // file's java.util.UUID) still converts, the other way.
-                InventoryFolder(cm["category_id"] as? Uuid ?: return@mapNotNull null, (cm["parent_id"] as? Uuid) ?: fid.toBase(), cm["name"]?.toString() ?: "", (cm["type_default"] as? Number)?.toInt() ?: -1, (cm["version"] as? Number)?.toInt() ?: 0)
+                InventoryFolder(cm["category_id"] as? Uuid ?: return@mapNotNull null, (cm["parent_id"] as? Uuid) ?: fid, cm["name"]?.toString() ?: "", (cm["type_default"] as? Number)?.toInt() ?: -1, (cm["version"] as? Number)?.toInt() ?: 0)
             }
             newItems[fid] = fm["items"].asLlsdList().orEmpty().mapNotNull { i ->
                 val im = i.asLlsdMap() ?: return@mapNotNull null
                 InventoryItem(
-                    (im["item_id"] as? Uuid)?.toJava() ?: return@mapNotNull null, (im["parent_id"] as? Uuid)?.toJava() ?: fid, im["name"]?.toString() ?: "",
+                    (im["item_id"] as? Uuid) ?: return@mapNotNull null, (im["parent_id"] as? Uuid) ?: fid, im["name"]?.toString() ?: "",
                     (im["type"] as? Number)?.toInt() ?: -1, (im["inv_type"] as? Number)?.toInt() ?: -1, im["desc"]?.toString() ?: "",
-                    (im["asset_id"] as? Uuid)?.toJava()?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
+                    (im["asset_id"] as? Uuid)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
                 )
             }.sortedBy { it.name.lowercase() }
         }
         _inventory.update { st ->
             // Replace the folder's contents wholesale rather than merging, so deleted items disappear.
-            st.copy(folders = st.folders + folderUpdates.associateBy { it.id.toJava() }, items = st.items + newItems, loaded = st.loaded + newItems.keys)
+            st.copy(folders = st.folders + folderUpdates.associateBy { it.id }, items = st.items + newItems, loaded = st.loaded + newItems.keys)
         }
     }
 
     /** Ask the grid for a resident's profile; null if it does not answer in time. */
-    suspend fun requestProfile(avatarId: UUID): AvatarProfile? {
+    suspend fun requestProfile(avatarId: Uuid): AvatarProfile? {
         requireConnected()
-        val wait = profileWaits.getOrPut(avatarId) { CompletableDeferred() }
+        val wait = profileWaits[avatarId] ?: run {
+            val d = CompletableDeferred<Incoming.AvatarProperties>()
+            profileWaits.putIfAbsent(avatarId, d) ?: d
+        }
         circuit!!.send(Messages.avatarPropertiesRequest(agentId, sessionId, avatarId))
         val p = withTimeoutOrNull(15_000) { wait.await() } ?: run { profileWaits.remove(avatarId); return null }
         return AvatarProfile(
@@ -860,7 +860,7 @@ class ViewerSession(
             }
             is PendingOffer.Friend -> {
                 val inv = _inventory.value
-                val cards = inv.folders.values.firstOrNull { it.typeDefault == 2 }?.id?.toJava() ?: inv.rootId ?: UUID(0, 0)
+                val cards = inv.folders.values.firstOrNull { it.typeDefault == 2 }?.id ?: inv.rootId ?: Uuid.ZERO
                 circuit!!.send(Messages.acceptFriendship(agentId, sessionId, offer.id, cards))
             }
         }

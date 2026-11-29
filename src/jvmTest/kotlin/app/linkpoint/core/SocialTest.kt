@@ -3,7 +3,7 @@ package app.linkpoint.core
 import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.model.*
 import app.linkpoint.core.net.*
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -14,7 +14,7 @@ class SocialTest {
     private fun scope() = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private fun login(sim: FakeSim) = LoginResult(
-        agentId = sim.agent.toString(), sessionId = UUID.randomUUID().toString(), secureSessionId = "", circuitCode = 99,
+        agentId = sim.agent.toString(), sessionId = Uuid.random().toString(), secureSessionId = "", circuitCode = 99,
         simIp = "127.0.0.1", simPort = sim.socket.localPort, seedCapability = "", firstName = "Test", lastName = "Resident",
         regionX = 256000, regionY = 256256, message = "", buddies = emptyList(), inventoryRootId = null, mfaHash = null, raw = emptyMap(),
     )
@@ -25,15 +25,15 @@ class SocialTest {
         throw AssertionError("condition not met in ${timeoutMs}ms")
     }
 
-    private fun im(sim: FakeSim, from: UUID, name: String, dialog: Int, text: String) = sim.inject(Outgoing(Msg.ImprovedInstantMessage,
-        WireWriter().uuid((from).toBase()).uuid((UUID(0, 0)).toBase()).bool(false).uuid((sim.agent).toBase()).u32(0).uuid((UUID(0, 0)).toBase()).vec3(0f, 0f, 0f).u8(0).u8(dialog)
-            .uuid((UUID(5, 5)).toBase()).u32(0).str1(name).str2(text).bin2(ByteArray(0)).u32(0).toByteArray(), true))
+    private fun im(sim: FakeSim, from: Uuid, name: String, dialog: Int, text: String) = sim.inject(Outgoing(Msg.ImprovedInstantMessage,
+        WireWriter().uuid((from)).uuid((Uuid.ZERO)).bool(false).uuid((sim.agent)).u32(0).uuid((Uuid.ZERO)).vec3(0f, 0f, 0f).u8(0).u8(dialog)
+            .uuid((Uuid(5L, 5L))).u32(0).str1(name).str2(text).bin2(ByteArray(0)).u32(0).toByteArray(), true))
 
     @Test fun aFriendRequestIsSentAsDialog38ToTheRightPerson() = runBlocking {
         FakeSim().use { sim ->
             val sc = scope(); val s = ViewerSession(noHttp, sc)
             s.connect(login(sim))
-            val pal = UUID.randomUUID()
+            val pal = Uuid.random()
             s.sendFriendRequest(pal, "be my friend")
             val sent = eventually { sim.imsSent.firstOrNull() }
             assertEquals(38, sent.first); assertEquals(pal, sent.second); assertEquals("be my friend", sent.third)
@@ -46,7 +46,7 @@ class SocialTest {
         FakeSim().use { sim ->
             val sc = scope(); val s = ViewerSession(noHttp, sc)
             s.connect(login(sim))
-            val pal = UUID.randomUUID()
+            val pal = Uuid.random()
             im(sim, pal, "Pal Friendly", 39, "")
             val f = eventually { s.friends.value.firstOrNull { it.id == pal } }
             assertEquals("Pal Friendly", f.name)
@@ -62,7 +62,7 @@ class SocialTest {
         FakeSim().use { sim ->
             val sc = scope(); val s = ViewerSession(noHttp, sc)
             s.connect(login(sim))
-            im(sim, UUID.randomUUID(), "Shy Person", 40, "")
+            im(sim, Uuid.random(), "Shy Person", 40, "")
             eventually { s.chat.value.firstOrNull { it.text.contains("declined your friendship") } }
             assertTrue(s.friends.value.isEmpty())
             s.logout(); sc.cancel()
@@ -73,7 +73,7 @@ class SocialTest {
         FakeSim().use { sim ->
             val sc = scope(); val s = ViewerSession(noHttp, sc)
             s.connect(login(sim))
-            val pal = UUID.randomUUID()
+            val pal = Uuid.random()
             s.offerTeleport(pal, "come over")
             val offer = eventually { sim.lureOffers.firstOrNull() }
             assertEquals(pal, offer.first); assertEquals("come over", offer.second)
@@ -93,8 +93,8 @@ class SocialTest {
 
     @Test fun socialActionsNeedAConnection() {
         val s = ViewerSession(noHttp, CoroutineScope(Dispatchers.Default))
-        assertThrows(IllegalStateException::class.java) { s.sendFriendRequest(UUID.randomUUID()) }
-        assertThrows(IllegalStateException::class.java) { s.offerTeleport(UUID.randomUUID()) }
+        assertThrows(IllegalStateException::class.java) { s.sendFriendRequest(Uuid.random()) }
+        assertThrows(IllegalStateException::class.java) { s.offerTeleport(Uuid.random()) }
     }
 }
 
@@ -116,17 +116,17 @@ class RadarTest {
         FakeSim().use { sim ->
             val sc = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val s = ViewerSession(noHttp, sc)
-            s.connect(LoginResult(agentId = sim.agent.toString(), sessionId = UUID.randomUUID().toString(), secureSessionId = "", circuitCode = 99,
+            s.connect(LoginResult(agentId = sim.agent.toString(), sessionId = Uuid.random().toString(), secureSessionId = "", circuitCode = 99,
                 simIp = "127.0.0.1", simPort = sim.socket.localPort, seedCapability = "", firstName = "Test", lastName = "Resident",
                 regionX = 256000, regionY = 256256, message = "", buddies = emptyList(), inventoryRootId = null, mfaHash = null, raw = emptyMap()))
-            val other = UUID.randomUUID()
+            val other = Uuid.random()
             sim.inject(Outgoing(Msg.CoarseLocationUpdate, WireWriter().u8(2).u8(0x7f).u8(0x7f).u8(6).u8(0x80).u8(0x7f).u8(7)
-                .u16(0).u16(0xFFFF).u8(2).uuid((sim.agent).toBase()).uuid((other).toBase()).toByteArray(), false))
+                .u16(0).u16(0xFFFF).u8(2).uuid((sim.agent)).uuid((other)).toByteArray(), false))
             val near = eventually { s.nearby.value.takeIf { it.isNotEmpty() } }
             assertEquals("only the other avatar is listed, never ourselves", listOf(other), near.map { it.id })
             assertEquals(128, near[0].x); assertEquals(28, near[0].z)
             // A later update where the neighbour left leaves an empty radar rather than a stale entry.
-            sim.inject(Outgoing(Msg.CoarseLocationUpdate, WireWriter().u8(1).u8(0x7f).u8(0x7f).u8(6).u16(0).u16(0xFFFF).u8(1).uuid((sim.agent).toBase()).toByteArray(), false))
+            sim.inject(Outgoing(Msg.CoarseLocationUpdate, WireWriter().u8(1).u8(0x7f).u8(0x7f).u8(6).u16(0).u16(0xFFFF).u8(1).uuid((sim.agent)).toByteArray(), false))
             eventually { s.nearby.value.takeIf { it.isEmpty() } }
             s.logout(); sc.cancel()
         }

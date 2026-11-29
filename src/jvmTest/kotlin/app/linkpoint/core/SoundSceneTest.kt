@@ -6,16 +6,16 @@ import app.linkpoint.core.mock.ObjectSpec
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.net.Received
 import app.linkpoint.core.scene.*
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import org.junit.Assert.*
 import org.junit.Test
 
 class SoundSceneTest {
-    private class Call(val op: String, val channel: Int, val soundId: UUID? = null, val loop: Boolean = false, val left: Float = 0f, val right: Float = 0f)
+    private class Call(val op: String, val channel: Int, val soundId: Uuid? = null, val loop: Boolean = false, val left: Float = 0f, val right: Float = 0f)
 
     private class FakeBackend : SoundBackend {
         val calls = ArrayList<Call>()
-        override fun play(channel: Int, soundId: UUID, loop: Boolean, left: Float, right: Float) { calls += Call("play", channel, soundId, loop, left, right) }
+        override fun play(channel: Int, soundId: Uuid, loop: Boolean, left: Float, right: Float) { calls += Call("play", channel, soundId, loop, left, right) }
         override fun setVolume(channel: Int, left: Float, right: Float) { calls += Call("vol", channel, left = left, right = right) }
         override fun stop(channel: Int) { calls += Call("stop", channel) }
         fun plays() = calls.filter { it.op == "play" }
@@ -24,15 +24,15 @@ class SoundSceneTest {
     }
 
     private class FakeAssets : SoundAssets {
-        val ready = HashSet<UUID>()
-        val requested = ArrayList<UUID>()
-        override fun request(soundId: UUID) { requested += soundId }
-        override fun isReady(soundId: UUID) = soundId in ready
+        val ready = HashSet<Uuid>()
+        val requested = ArrayList<Uuid>()
+        override fun request(soundId: Uuid) { requested += soundId }
+        override fun isReady(soundId: Uuid) = soundId in ready
     }
 
-    private val a = UUID.fromString("5a5a5a5a-0000-4000-8000-00000000000a")
-    private val b = UUID.fromString("5a5a5a5a-0000-4000-8000-00000000000b")
-    private val c = UUID.fromString("5a5a5a5a-0000-4000-8000-00000000000c")
+    private val a = Uuid.fromString("5a5a5a5a-0000-4000-8000-00000000000a")
+    private val b = Uuid.fromString("5a5a5a5a-0000-4000-8000-00000000000b")
+    private val c = Uuid.fromString("5a5a5a5a-0000-4000-8000-00000000000c")
 
     private val backend = FakeBackend()
     private val assets = FakeAssets()
@@ -44,8 +44,8 @@ class SoundSceneTest {
     private fun put(spec: ObjectSpec) { world.process(Received(Msg.ObjectUpdate, ObjectPackets.full(spec))) }
     private fun emitter(local: Long, x: Float, y: Float, sound: ObjectSound, parent: Long = 0, z: Float = 30f) =
         put(ObjectSpec(local, position = Vec3(x, y, z), parent = parent, sound = sound))
-    private fun loop(id: UUID, gain: Float = 1f, radius: Float = 0f) = ObjectSound(id, gain, SoundFlags.LOOP, radius)
-    private fun once(id: UUID, gain: Float = 1f) = ObjectSound(id, gain, 0, 0f)
+    private fun loop(id: Uuid, gain: Float = 1f, radius: Float = 0f) = ObjectSound(id, gain, SoundFlags.LOOP, radius)
+    private fun once(id: Uuid, gain: Float = 1f) = ObjectSound(id, gain, 0, 0f)
     private fun fullId(local: Long) = world.get(local)!!.fullId!!
 
     // ---- looping object sounds -----------------------------------------------------------------
@@ -183,7 +183,7 @@ class SoundSceneTest {
 
     @Test fun aTriggeredSoundPlaysOnceAtItsPlace() {
         assets.ready += a
-        sounds.onEvent(SoundEvent.Trigger(a, UUID.randomUUID(), UUID.randomUUID(), Vec3(103f, 100f, 30f), 0.5f))
+        sounds.onEvent(SoundEvent.Trigger(a, Uuid.random(), Uuid.random(), Vec3(103f, 100f, 30f), 0.5f))
         sounds.tick(here, world)
         val p = backend.plays().single()
         assertFalse(p.loop)
@@ -194,7 +194,7 @@ class SoundSceneTest {
     }
 
     @Test fun aTriggeredSoundWaitsForItsDataThenPlays() {
-        sounds.onEvent(SoundEvent.Trigger(a, UUID.randomUUID(), UUID.randomUUID(), Vec3(101f, 100f, 30f), 1f))
+        sounds.onEvent(SoundEvent.Trigger(a, Uuid.random(), Uuid.random(), Vec3(101f, 100f, 30f), 1f))
         sounds.tick(here, world)
         assertTrue(backend.plays().isEmpty()); assertTrue(a in assets.requested)
         now += 2_000; assets.ready += a
@@ -203,7 +203,7 @@ class SoundSceneTest {
     }
 
     @Test fun aTriggeredSoundWhoseDataNeverComesIsDroppedNotPlayedLate() {
-        sounds.onEvent(SoundEvent.Trigger(a, UUID.randomUUID(), UUID.randomUUID(), Vec3(101f, 100f, 30f), 1f))
+        sounds.onEvent(SoundEvent.Trigger(a, Uuid.random(), Uuid.random(), Vec3(101f, 100f, 30f), 1f))
         sounds.tick(here, world)
         now += SoundScene.ONE_SHOT_PATIENCE_MS + 1
         assets.ready += a
@@ -213,7 +213,7 @@ class SoundSceneTest {
 
     @Test fun aTriggeredSoundOutOfEarshotIsDiscarded() {
         assets.ready += a
-        sounds.onEvent(SoundEvent.Trigger(a, UUID.randomUUID(), UUID.randomUUID(), Vec3(250f, 250f, 30f), 1f))
+        sounds.onEvent(SoundEvent.Trigger(a, Uuid.random(), Uuid.random(), Vec3(250f, 250f, 30f), 1f))
         sounds.tick(here, world)
         sounds.tick(Listener(Vec3(250f, 249f, 30f)), world) // we walk up to where it went off
         assertTrue(backend.plays().isEmpty())
@@ -221,7 +221,7 @@ class SoundSceneTest {
 
     @Test fun twoTriggersOfTheSameSoundBothPlay() {
         assets.ready += a
-        repeat(2) { sounds.onEvent(SoundEvent.Trigger(a, UUID.randomUUID(), UUID.randomUUID(), Vec3(101f, 100f, 30f), 1f)) }
+        repeat(2) { sounds.onEvent(SoundEvent.Trigger(a, Uuid.random(), Uuid.random(), Vec3(101f, 100f, 30f), 1f)) }
         sounds.tick(here, world)
         assertEquals(2, backend.plays().size)
         assertEquals(2, backend.plays().map { it.channel }.toSet().size)
@@ -251,7 +251,7 @@ class SoundSceneTest {
 
     @Test fun anAttachedSoundForAnObjectNotYetSeenWaitsForIt() {
         assets.ready += a
-        val future = UUID(0x1234, 6) // the id ObjectSpec(6) will get
+        val future = Uuid(0x1234L, 6) // the id ObjectSpec(6) will get
         sounds.onEvent(SoundEvent.Attached(a, future, 1f, SoundFlags.LOOP))
         sounds.tick(here, world)
         assertTrue(backend.plays().isEmpty())
@@ -323,7 +323,7 @@ class SoundSceneTest {
     @Test fun stopAllSilencesAndForgets() {
         assets.ready += a
         emitter(1, 102f, 100f, loop(a))
-        sounds.onEvent(SoundEvent.Trigger(a, UUID.randomUUID(), UUID.randomUUID(), Vec3(101f, 100f, 30f), 1f))
+        sounds.onEvent(SoundEvent.Trigger(a, Uuid.random(), Uuid.random(), Vec3(101f, 100f, 30f), 1f))
         sounds.tick(here, world)
         sounds.stopAll()
         assertEquals(0, sounds.activeChannels)

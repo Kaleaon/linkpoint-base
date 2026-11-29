@@ -26,16 +26,24 @@ order.*
 
 ## The seam queue (from docs/CORE-MIGRATION.md)
 
-1. **UUID unification** — IN PROGRESS (goal:linkpoint-viewer-new-version-continual-development, 2026-11-28) — the core still uses `java.util.UUID` in 18 files (the "14" in docs/CORE-MIGRATION.md §The UUID question is stale — re-counted 2026-11-28: 18 jvmMain files; see docs/UUID-DECISION.md for the audit); the base skeleton has its own `app.linkpoint.base.Uuid`.
+1. **UUID unification** — DONE (main session at Joe's direction, 2026-11-28) — the core used `java.util.UUID` in 18 files (the "14" in docs/CORE-MIGRATION.md §The UUID question is stale — re-counted 2026-11-28: 18 jvmMain files; see docs/UUID-DECISION.md for the audit); the base skeleton has its own `app.linkpoint.base.Uuid`.
    One deliberate, tested change: pick the common type, migrate the core onto it, keep the wire behaviour identical (watch
-   `java.util.UUID.fromString` leniency differences).
+   `java.util.UUID.fromString` leniency differences). The per-file migrations rode each file's seam move; the last ones (Models, Messages, SceneStore, the scene/audio clusters, Circuit, ViewerSession) landed with the ViewerSession chunk (see item 4's landing note): **no `java.util.UUID` remains in main code** (grep-verified across commonMain + jvmMain). `UuidBridge` is KEPT, deliberately: its old header ordered its own deletion at this point, but docs/UUID-DECISION.md never did, jvmTest fixtures still bridge through it, and the consumer follow-ups recorded under items 6/8/9 point JVM platform shells at `UuidBridge.toBase()` — its header now states it serves jvmTest + JVM shells only, and nothing in main code may import it.
 2. **UDP socket seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `Circuit`'s `DatagramSocket` is the hardest
    JVM coupling. Design an expect/actual UDP surface narrow enough for
    Kotlin/Native (POSIX sockets), Win32 and Linux. Design landed as
    docs/UDP-SEAM-DESIGN.md (session 202); implementation follows the
    5-step migration plan there, one bounded chunk each. Steps 1–3 landed
    (sessions 203/204, remote `1931a4f5` — interface + JVM actual +
-   Circuit injection + POSIX/WinSock actuals).
+   Circuit injection + POSIX/WinSock actuals). Step 4 LANDED (main
+   session, 2026-11-28, with the ViewerSession chunk): `Circuit`
+   moved to commonMain consuming `createUdpSocket()` — no
+   `DatagramSocket` anywhere in main code. Its `remote` is now the
+   common `Endpoint(host, port)` data class (was
+   `java.net.InetSocketAddress`), taken from the socket's resolved
+   peer after connect; a failed connect closes the socket before
+   propagating (the old resolve-first order never created one).
+   Remaining: step 5 (first Apple compile on a real toolchain).
 3. **HTTP seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `HttpURLConnection` behind an expect/actual client
    (or Ktor); caps calls are the consumers. Design landed as
    docs/HTTP-SEAM-DESIGN.md (session 213): `Http` + `HttpResponse` move
@@ -125,7 +133,10 @@ order.*
    follow-up (item 6's chunk, main session, 2026-11-28):
    `AnimationFetcher` + `AssetFetcher` moved to commonMain — see
    item 6's landing note; `SoundFetcher` remains gated (the
-   `SoundScene` web + its item-7 clock default).
+   `SoundScene` web + its item-7 clock default). Step 8 LANDED
+   (main session, 2026-11-28): `ViewerSession` → commonMain — see
+   item 4's landing note for the full record. Remaining in this
+   item: steps 5–7 (the native HTTP actuals).
 4. **XML seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `org.w3c.dom` parsing (XML-RPC login, LLSD XML) to a
    common parser or expect/actual. Design landed as docs/XML-SEAM-DESIGN.md (session 210): hand-rolled common `XmlLite` parser, no library, no expect/actual DOMs; Base64 moves with this seam. Implementation of the design's enabling chunk (migration-plan step 1) claimed by the main session at Joe's direction, 2026-11-28. Enabling chunk LANDED (main session, 2026-11-28): `XmlLite` + common `Base64` in commonMain; `Llsd` + `XmlRpc` + `LlsdDate` moved to commonMain (writers verbatim; readers on `XmlLite`; `Uuid` type swap, `NIL_UUID` = `Uuid.ZERO`). The design's open point 4 under-counted the value-model ripple — the jvmMain readers of LLSD uuid values convert at the boundary via `UuidBridge`: `ViewerSession.fetchInventoryFolder` (both directions), its event-body casts (GroupID / parcel OwnerID / MediaID — `SimEvent` bodies are EventQueue LLSD), `CentralBake.requestBake`, and the `MockGrid` inventory + `CentralBakeTest` fixtures. Tests: `llsdRoundTrip` / `llsdRejectsDoctype` ported to commonTest with a seam-level methodCall-identity test and a direct `parseResponse` fault test (the end-to-end originals stay in `LoginTest` — `LoginClient` is still jvmMain, so commonTest cannot call it), the design's Double vectors (1.0e-7, 1e20), RFC 4648 Base64 vectors, and a JVM parity test pinning the common codec against `java.util.Base64` (its MIME semantics probed against the JDK first). Lenient-UUID re-check (open point 3): no non-canonical UUID reaches `Llsd.parseXml` in tests or vectors. Live-verified against the local OpenSim (production login + caps seed fetch, 10 caps). Non-socket suite 417 tests — every seam test green; the single failure was `TextureTest.fetcherDownloadsDecodesAndRemembersFailures`, an intermittent load-dependent flake in code this seam does not touch (passed 3/3 in isolation immediately after). Recorded delta: `Llsd.parseXml(ByteArray)` decodes UTF-8 (the DOM path honoured the declaration's encoding; LLSD is UTF-8 and the String overload always forced it). Remaining (design steps 3–5): Login → commonMain, Windlight / CentralBake / VoiceSignaling moves, ViewerSession last; `LlsdBinary` separately on seams #1 + #6. (Step 2 — Caps + EventQueue → commonMain — LANDED with seam #3's step 3, main session, 2026-11-28; see that item's landing note.) Step 3 LANDED (main session, 2026-11-28 — the same chunk as seam #3's step 4): Login → commonMain (see item 3's landing note and the step-3 landing section in docs/XML-SEAM-DESIGN.md). Remaining (design steps 4–5): Windlight / CentralBake / VoiceSignaling moves, ViewerSession last; `LlsdBinary` separately on seams #1 + #6. Step 4 claimed by the main session at Joe's direction, 2026-11-28 (the same chunk as seam #3's step-4 remainder). Step 4 LANDED
    (main session, 2026-11-28): per-file gate audit — `Environment.kt`
@@ -179,6 +190,87 @@ order.*
    ride-alongs, #6 cursor, #7 clock swaps, #8 concurrency
    surface, #9 exception precedent). Per-file audit first; only
    files the audit proves ungated move.
+   **ViewerSession chunk LANDED (main session, 2026-11-28) —
+   step 5 of this item and step 8 of item 3 are DONE; the seam
+   queue's move programme is complete.** All 18 audited files
+   moved to commonMain; jvmMain now holds only the five by-design
+   JVM files (`PlatformJvm`, `BundledResourceJvm`,
+   `UrlConnectionHttp` in `net/Http.kt`, `UdpSocketJvm`,
+   `UuidBridge`). Per file: `Models` (UUID web → common `Uuid`;
+   `startedAt` → item 7's rule-1 Clock swap, discharging item
+   7's last in-place rider; the `InventoryState.children`
+   boundary conversion deleted — folder ids are common on both
+   sides now); `Objects`, `TextureEntry` (`NULL_ID` =
+   `Uuid.ZERO`, `BLANK_ID` via strict `Uuid.fromString`,
+   `Float.fromBits`, `kotlin.math.PI`), `ObjectDecoder`,
+   `SoundEvents`, `terrain/BitReader` (`Float.fromBits` /
+   `toBits()`), `TerrainDecoder`, `Sculpt`
+   (`Math.round` → `kotlin.math.roundToInt`), `PrimVolume`
+   (pure rename — its gate was `PrimParams` in `Objects.kt`) —
+   the leaf batch. `Messages` (every `.toBase()`/`.toJava()`
+   dropped — params and parse results are common `Uuid`
+   throughout; `NULL_UUID` = `Uuid.ZERO`; `imSessionId` xor on
+   the common type), `SceneStore` (`ConcurrentHashMap` →
+   `SynchronizedMap`, snapshot reads), `AvatarAppearanceStore`,
+   `AnimationPlayer` (`Any()` lock → atomicfu
+   `SynchronizedObject`), `OwnAppearance`, `SoundScene`
+   (clock default → rule-1 Clock lambda), `SoundFetcher` (UUID
+   ride-along only — its LRU's access-order `LinkedHashMap`
+   constructor was probe-verified against the common stdlib
+   surface under `-Xmulti-platform` before landing; JVM
+   behaviour is `java.util.LinkedHashMap` by construction,
+   the Native actual's access-order fidelity stays
+   UNVERIFIED-ON-NATIVE like every native claim here) — the
+   mid batch. `Circuit` (see item 2's step-4 note; its four
+   clock sites incl. `resend()` → rule-1, discharging item 7's
+   Circuit rider) and `ViewerSession` itself — the final batch:
+   `AtomicLong` → atomicfu, the three `ConcurrentHashMap`s →
+   `SynchronizedMap` (`requestProfile`'s getOrPut inlined via
+   `putIfAbsent` — the seam surface is unchanged), the
+   animation clock → item 7's rule 4 (one `TimeSource.Monotonic`
+   mark captured at construction), `UUID.randomUUID()` →
+   `Uuid.random()`, `applyCoarse`'s `Math.sqrt`/`Math.pow` →
+   `kotlin.math` (bit-identical on the JVM), and every LLSD
+   boundary conversion deleted (event bodies, fetchInventoryFolder
+   in both directions, `acceptOffer`'s card-folder id).
+   The four `IOException` throws the datetime design predicted
+   were already `HttpException` in the current code — no
+   exception work remained. Decisions recorded: (1)
+   `ObjectDecoder`'s private `Bytes` cursor was NOT unified
+   onto `ByteCursor` (item 6's §9 follow-up, evaluated on the
+   path): `parseCompressed` catches `IndexOutOfBoundsException`
+   to drop one object, while `ByteCursor` throws
+   `IllegalArgumentException`, which would escape to
+   `decode()`'s catch and drop the whole message — a behaviour
+   change; `Bytes` stays, with the minimal float-bits swap.
+   (2) `UuidBridge` is kept — see item 1's note. Test side:
+   jvmTest fixtures + the `MockGrid`/`Encoders` harness migrated
+   to the common type with bridges only at genuine crossings
+   (assertions unchanged; one assertion in `MeshAndSceneTest`
+   gained the `.toJava()` bridge its moved counterpart now
+   requires — same 128 bits compared). Common-source audit:
+   exactly the four by-design expect errors. Non-socket suite
+   469 green (baseline 469, no test count change; the single
+   first-run failure was that `MeshAndSceneTest` bridge,
+   fixed and green in isolation + full re-run). Live-verified
+   against the local OpenSim (production login + `Caps.fetch`
+   through the moved code: agent 602328bc…, inventory root
+   65190d3d…, 20 skeleton folders parsed through the migrated
+   path, 10 caps, Windlight ambient in tolerance).
+   Session-establishment live proof stays environment-blocked
+   (this VM's UDP policy), as recorded before. **Consumer
+   follow-ups:** Linkpoint-Android's core consumers and
+   linkpoint-pc's app (session/scene/audio call sites, incl.
+   `View3DPanel`/`VoicePanel`) name moved types on their next
+   builds against base: `java.util.UUID` → common `Uuid` across
+   the `Models`/`ViewerSession`/`Messages`/`SceneStore`/
+   `SoundScene` APIs, and `Circuit.remote` is now
+   `Endpoint(host, port)`, not `InetSocketAddress` — bridge via
+   `UuidBridge` where a shell still holds the JDK type. What
+   remains in the base queue is under "After the seams":
+   androidMain population + the Linkpoint-Android switchover,
+   first native builds on real toolchain machines, and the
+   platform shells' first screens.
 5. **MessageDigest seam** — DONE (main session at Joe's direction, 2026-11-28; design + initial claim: goal:linkpoint-viewer-for-apple-platforms-continual-development, session 215) — hand-rolled common MD5 + SHA-256 (`app.linkpoint.core.digest.Digests`), no expect/actual, no third-party lib; MD5 is wire-mandated, SHA-256 is a storage key. `AccountKey` moved to commonMain on `Digests.sha256Hex`, its test to commonTest with the pinned storage vector (`35e7e6f1…`) now asserted. `LoginClient.md5Hex` delegates to `Digests` and the design §6 wire vectors are pinned in `LoginTest` — `Login.kt` itself stays in jvmMain until seams #3/#4 let it move, but no `java.security.MessageDigest` remains anywhere in main code (grep-verified, so the design's step-3 end-state is reached). Published vectors all pass: RFC 1321 suite + million-'a', FIPS 180-4 examples, the §6 boundary/wire vectors, and the password fix's cross-checks (full password `097a1d48…`, truncated form `a7e79b56…`). Non-socket suite 397 tests green.
 6. **ByteBuffer codec seam** — LANDED (main session at Joe's direction, 2026-11-28) — the message codec's `ByteBuffer` use to
    a common byte buffer abstraction. Design + implementation-landing
