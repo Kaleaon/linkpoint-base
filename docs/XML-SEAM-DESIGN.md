@@ -426,3 +426,19 @@ compilation of the moved files is JVM-verified only —
 UNVERIFIED-ON-APPLE, per the standing label. Remaining in this
 design: step 4's gated files (above), step 5 (`ViewerSession`),
 step 6 (`LlsdBinary`, on seams #1 + #6).
+
+## Step 4 follow-up (seam #8 chunk, main session, 2026-11-28)
+
+Seam #8 (docs/CONCURRENCY-SEAM-DESIGN.md) landed and cleared two of
+this step's gates: **the Voice cluster moved to commonMain** (all
+six files; `VoiceSession`'s `AtomicReference` was the root gate)
+and **`TextureData` moved** (its `ConcurrentHashMap` was the gate;
+its decode dependency `J2kDecoder` moved with it after a
+`System.arraycopy` → `copyInto` swap). Still gated from this
+step's set: `AssetFetcher` (seam #9 via `LlMesh`), `AnimationFetcher`
+(seam #6 via `KeyframeMotion`), `SoundFetcher`'s move (the
+`SoundScene`/`SoundAssets` web + its seam-#7 clock default; its
+seam-#8 lock migration is applied in place), the bake cluster
+(seam #9), and `Windlight` (the unspecified resource-loader seam).
+Suite 423; live login + caps proof passed. See the seam-#8 design
+doc's implementation-landing section for the full record.

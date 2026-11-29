@@ -1,7 +1,10 @@
 package app.linkpoint.core.voice
 
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
+import app.linkpoint.base.Uuid
+import kotlinx.atomicfu.AtomicRef
+import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -33,7 +36,7 @@ import kotlinx.coroutines.withContext
  * small) or funnel onto the session scope. Nothing here runs on, or
  * allocates in, an audio callback; capture/render live inside the
  * engine. The fastest path is the 100 ms spatial ticker, which reads a
- * single-slot AtomicReference (latest position wins — backpressure by
+ * single-slot atomicfu AtomicRef (latest position wins — backpressure by
  * construction).
  */
 class VoiceChannelSession(
@@ -55,8 +58,8 @@ class VoiceChannelSession(
     /** Why the session reached FAILED, when it did. */
     val failure: StateFlow<String?> = _failure
 
-    private val _participants = MutableStateFlow<Map<UUID, VoiceParticipant>>(emptyMap())
-    val participants: StateFlow<Map<UUID, VoiceParticipant>> = _participants
+    private val _participants = MutableStateFlow<Map<Uuid, VoiceParticipant>>(emptyMap())
+    val participants: StateFlow<Map<Uuid, VoiceParticipant>> = _participants
 
     private val _parcelVoice = MutableStateFlow<ParcelVoiceInfo?>(null)
     /** The parcel voice info this session's join negotiated from, when it asked. */
@@ -85,6 +88,7 @@ class VoiceChannelSession(
 
     /** Candidates gathered before the answer lands; drained by the flush loop. */
     private val pendingIce = ArrayDeque<VoiceCandidate>()
+    private val pendingIceLock = SynchronizedObject()
 
     private data class SpatialUpdate(
         val sp: SlData.GlobalPos, val sh: SlData.Heading,
@@ -92,7 +96,7 @@ class VoiceChannelSession(
     )
 
     /** Latest spatial update awaiting the ticker; single slot, latest wins. */
-    private val pendingSpatial = AtomicReference<SpatialUpdate?>(null)
+    private val pendingSpatial: AtomicRef<SpatialUpdate?> = atomic(null)
     private var lastSentSpatial: SpatialUpdate? = null
 
     // ------------------------------------------------------------------
@@ -254,25 +258,25 @@ class VoiceChannelSession(
         maybeSendJoin()
     }
 
-    fun setPeerMuted(agentId: UUID, muted: Boolean) {
+    fun setPeerMuted(agentId: Uuid, muted: Boolean) {
         sendData(SlData.muteFrame(agentId, muted))
     }
 
     /** [initialJoin] selects the viewer's x200 join scale vs the x220 slider scale. */
-    fun setPeerVolume(agentId: UUID, volume: Float, initialJoin: Boolean) {
+    fun setPeerVolume(agentId: Uuid, volume: Float, initialJoin: Boolean) {
         sendData(SlData.gainFrame(agentId, volume, initialJoin))
     }
 
     /**
      * Offer the latest spatial state. Cheap to call at render cadence:
-     * one AtomicReference swap; the 100 ms ticker does the sending and
+     * one atomicfu AtomicRef swap; the 100 ms ticker does the sending and
      * drops intermediate values by design (the viewer does the same).
      */
     fun updateSpatial(
         sp: SlData.GlobalPos, sh: SlData.Heading,
         lp: SlData.GlobalPos, lh: SlData.Heading,
     ) {
-        pendingSpatial.set(SpatialUpdate(sp, sh, lp, lh))
+        pendingSpatial.value = SpatialUpdate(sp, sh, lp, lh)
     }
 
     // ------------------------------------------------------------------
@@ -296,7 +300,7 @@ class VoiceChannelSession(
         scope.launch {
             while (isActive) {
                 delay(spatialIntervalMs)
-                val update = pendingSpatial.get() ?: continue
+                val update = pendingSpatial.value ?: continue
                 if (update == lastSentSpatial) continue
                 if (sendData(SlData.spatialFrame(update.sp, update.sh, update.lp, update.lh))) {
                     lastSentSpatial = update
@@ -312,7 +316,7 @@ class VoiceChannelSession(
                 // Cap absent -> trickle is silently dropped, exactly the
                 // viewer's behaviour. Media still flows for candidates
                 // the server gathers itself; nothing to do.
-                synchronized(pendingIce) { pendingIce.clear() }
+                synchronized(pendingIceLock) { pendingIce.clear() }
                 return@launch
             }
             while (isActive) {
@@ -330,12 +334,21 @@ class VoiceChannelSession(
 
     private suspend fun flushIce(signalingUrl: String) {
         val session = viewerSession ?: return
-        val batch: List<VoiceCandidate>
-        synchronized(pendingIce) {
-            if (pendingIce.isEmpty()) return
-            batch = ArrayList(pendingIce)
-            pendingIce.clear()
+        // The batch is the block's return value, not an outer val
+        // assigned inside it: atomicfu's synchronized carries no
+        // callsInPlace contract, so definite assignment through the
+        // lambda is not provable (the seam-#8 landing's one shape
+        // change — semantics identical).
+        val batch: List<VoiceCandidate> = synchronized(pendingIceLock) {
+            if (pendingIce.isEmpty()) {
+                emptyList()
+            } else {
+                val b = ArrayList(pendingIce)
+                pendingIce.clear()
+                b
+            }
         }
+        if (batch.isEmpty()) return
         if (!signaling.trickle(signalingUrl, session, batch, completed = false)) {
             // The viewer restarts the connection on trickle HTTP failure
             // (VOICE_STATE_SESSION_RETRY). Session-level retry policy
@@ -376,7 +389,7 @@ class VoiceChannelSession(
 
     private val peerListener = object : VoicePeerListener {
         override fun onIceCandidate(candidate: VoiceCandidate) {
-            synchronized(pendingIce) { pendingIce.addLast(candidate) }
+            synchronized(pendingIceLock) { pendingIce.addLast(candidate) }
         }
 
         override fun onIceGatheringComplete() {

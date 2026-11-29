@@ -1,11 +1,12 @@
 package app.linkpoint.core
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.image.*
+import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.toBase
 import app.linkpoint.core.scene.*
 import java.io.File
-import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -43,7 +44,7 @@ class TextureTest {
     }
 
     @Test fun fetcherDownloadsDecodesAndRemembersFailures() = runBlocking {
-        val good = UUID.randomUUID(); val bad = UUID.randomUUID()
+        val good = Uuid.random(); val bad = Uuid.random()
         val bytes = fixture("rev5.j2k")
         val http = FakeHttp { url, _ -> if (url.contains(good.toString())) HttpResponse(200, bytes) else HttpResponse(404, ByteArray(0)) }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -53,7 +54,7 @@ class TextureTest {
         while ((f.peek(good) == null || f.failure(bad) == null) && System.currentTimeMillis() < end) delay(20)
         val tex = f.peek(good)!!
         assertEquals(61, tex.width); assertEquals(37, tex.height)
-        assertTrue(f.failure(bad) is java.io.IOException)
+        assertTrue(f.failure(bad) is HttpException)
         assertEquals(listOf("https://sim/gettexture?texture_id=$good"), http.requests.map { it.first }.filter { it.contains(good.toString()) }.distinct())
         f.request(good) // already known: no second download
         assertEquals(1, http.requests.count { it.first.contains(good.toString()) })
@@ -62,7 +63,7 @@ class TextureTest {
     }
 
     @Test fun fetcherDownscalesLargeTextures() = runBlocking {
-        val id = UUID.randomUUID()
+        val id = Uuid.random()
         val http = FakeHttp { _, _ -> HttpResponse(200, fixture("rev5.j2k")) }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val f = TextureFetcher(http, scope, { "https://sim/t" }, maxDimension = 20)
@@ -127,7 +128,7 @@ class TextureTest {
 
     @Test fun textureEntryCarriesOffsetRotationAndFullbright() {
         val w = app.linkpoint.core.net.WireWriter()
-        w.uuid((UUID(5, 6)).toBase()).u8(0)
+        w.uuid((java.util.UUID(5, 6)).toBase()).u8(0)
         w.bytes(byteArrayOf(0, 0, 0, 0)).u8(0)                 // colour: opaque white (inverted zeros)... alpha stored inverted too
         w.f32(2f).u8(0).f32(3f).u8(0)                           // repeat u, v
         w.u16(16384).u8(0)                                      // offset u = ~0.5

@@ -4,7 +4,7 @@ import app.linkpoint.core.FakeHttp
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.net.HttpResponse
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -234,7 +234,7 @@ class VoiceSessionTest {
         s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
         val channel = engine.peers.single().channel
         channel.open()
-        val peerId = UUID(7, 8)
+        val peerId = Uuid(7, 8)
         channel.incoming("{\"$peerId\":{\"j\":{\"p\":true}}}")
         eventually { s.participants.value[peerId] }
         channel.incoming("{\"$peerId\":{\"p\":40.0,\"V\":true}}")

@@ -44,6 +44,9 @@ kotlin {
         }
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+            // Seam #8 (docs/CONCURRENCY-SEAM-DESIGN.md): explicit atomic
+            // classes + locks only; no atomicfu Gradle plugin.
+            implementation("org.jetbrains.kotlinx:atomicfu:0.29.0")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.8.1")
             // The migrated core uses kotlinx.serialization.json (was an
             // `api` dependency of the Android core module).

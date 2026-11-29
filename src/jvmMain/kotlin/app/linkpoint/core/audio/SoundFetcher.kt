@@ -2,6 +2,8 @@ package app.linkpoint.core.audio
 
 import app.linkpoint.core.net.Http
 import java.util.UUID
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -27,7 +29,11 @@ class SoundFetcher(
     maxConcurrent: Int = 4,
 ) : SoundAssets {
     private val gate = Semaphore(maxConcurrent)
-    private val lock = Any()
+    // Seam #8's lock form (docs/CONCURRENCY-SEAM-DESIGN.md §3), applied
+    // in place: this file's move to commonMain still waits on the
+    // SoundAssets interface's home (SoundScene) and its
+    // System::currentTimeMillis default clock (seam #7).
+    private val lock = SynchronizedObject()
     private class Entry(val result: CompletableDeferred<Result<Sound>>, var at: Long = 0L)
     private val entries = object : LinkedHashMap<UUID, Entry>(64, 0.75f, true) {}
     private var cachedBytes = 0L
@@ -41,17 +47,23 @@ class SoundFetcher(
     override fun request(soundId: UUID) {
         val cap = capability() ?: return
         val mine = CompletableDeferred<Result<Sound>>()
-        val entry: Entry
-        synchronized(lock) {
+        // The entry is the block's return value, not an outer val
+        // assigned inside it: atomicfu's synchronized carries no
+        // callsInPlace contract, so definite assignment through the
+        // lambda is not provable (seam #8 — semantics identical).
+        val entry: Entry = synchronized(lock) {
             val existing = entries[soundId]
-            if (existing != null) {
+            val keep = existing != null && run {
                 val done = existing.result.isCompleted
                 val failed = done && existing.result.getCompleted().isFailure
-                if (!failed || clock() - existing.at < retryAfterMs) return // cached, in flight, or failed too recently to retry
+                !failed || clock() - existing.at < retryAfterMs
             }
-            entry = Entry(mine, clock())
-            entries[soundId] = entry
-        }
+            if (keep) {
+                null // cached, in flight, or failed too recently to retry
+            } else {
+                Entry(mine, clock()).also { entries[soundId] = it }
+            }
+        } ?: return
         scope.async {
             val result = gate.withPermit {
                 runCatching {

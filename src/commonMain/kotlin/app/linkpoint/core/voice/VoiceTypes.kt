@@ -1,6 +1,6 @@
 package app.linkpoint.core.voice
 
-import java.util.UUID
+import app.linkpoint.base.Uuid
 
 /**
  * WebRTC voice for Second Life grids: HTTPS LLSD capability signaling in
@@ -105,7 +105,7 @@ sealed interface VoiceAvailability {
 
 /** One participant of the current voice channel, from SLData mixer frames. */
 data class VoiceParticipant(
-    val agentId: UUID,
+    val agentId: Uuid,
     /** UI level in [0,1] on the official viewer's meter curve. */
     val level: Float = 0f,
     val speaking: Boolean = false,

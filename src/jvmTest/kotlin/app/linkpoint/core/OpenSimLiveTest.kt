@@ -5,6 +5,7 @@ import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.net.UrlConnectionHttp
+import app.linkpoint.core.net.toBase
 import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.scene.*
 import kotlinx.coroutines.*
@@ -72,9 +73,9 @@ class OpenSimLiveTest {
         }
         val textures = TextureFetcher(http, scope, { caps["GetTexture"] })
         val wanted = texIds.filter { it != app.linkpoint.core.scene.FaceAppearance.BLANK_ID && it != app.linkpoint.core.scene.FaceAppearance.NULL_ID }
-        wanted.forEach { textures.request(it) }
+        wanted.forEach { textures.request(it.toBase()) }
         delay(8000)
-        for (id in wanted) println("LIVE  texture $id -> ${textures.peek(id)?.let { "${it.width}x${it.height}, ${it.levels.size} mips" } ?: "NOT LOADED"}")
+        for (id in wanted) println("LIVE  texture $id -> ${textures.peek(id.toBase())?.let { "${it.width}x${it.height}, ${it.levels.size} mips" } ?: "NOT LOADED"}")
         val meshes = MeshFetcher(http, scope, { caps["GetMesh2"] ?: caps["GetMesh"] })
         val sculpts = SculptFetcher(http, scope, { caps["GetTexture"] })
         for (o in objs) { val sc = o.sculpt ?: continue; if (sc.kind == SculptKind.MESH) meshes.request(sc.assetId) else sculpts.request(sc.assetId) }
@@ -126,8 +127,8 @@ class OpenSimLiveTest {
         println("LIVE distinct texture refs=${texIds.size}, held by archive=${texIds.count { it.held() }}")
         val texList = texIds.filter { it != FaceAppearance.BLANK_ID && it != FaceAppearance.NULL_ID && it.held() }.take(lim("TEXTURES", 200))
         val meshes = MeshFetcher(http, scope, { caps["GetMesh2"] ?: caps["GetMesh"] }); val sculpts = SculptFetcher(http, scope, { caps["GetTexture"] }); val textures = TextureFetcher(http, scope, { caps["GetTexture"] })
-        meshIds.forEach { meshes.request(it) }; sculptIds.forEach { sculpts.request(it) }; texList.forEach { textures.request(it) }
-        fun done() = meshIds.all { meshes.peek(it) != null || meshes.failure(it) != null } && sculptIds.all { sculpts.peek(it) != null || sculpts.failure(it) != null } && texList.all { textures.peek(it) != null || textures.failure(it) != null }
+        meshIds.forEach { meshes.request(it) }; sculptIds.forEach { sculpts.request(it) }; texList.forEach { textures.request(it.toBase()) }
+        fun done() = meshIds.all { meshes.peek(it) != null || meshes.failure(it) != null } && sculptIds.all { sculpts.peek(it) != null || sculpts.failure(it) != null } && texList.all { textures.peek(it.toBase()) != null || textures.failure(it.toBase()) != null }
         val a0 = System.currentTimeMillis()
         while (!done() && System.currentTimeMillis() - a0 < 300_000) delay(500)
         println("LIVE assets waited ${(System.currentTimeMillis() - a0) / 1000}s, finished=${done()}")
@@ -139,9 +140,9 @@ class OpenSimLiveTest {
             "weights usable on ${rigged.count { m -> m.faces.isNotEmpty() && m.faces.all { it.isRigged } }}; " +
             "non-standard joints seen: ${rigged.flatMap { it.skin?.unknownJoints.orEmpty() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(8)}")
         println("LIVE failing mesh ids: ${meshIds.filter { meshes.failure(it) != null }}")
-        println("LIVE failing texture ids: ${texList.filter { textures.failure(it) != null }}")
-        val tOk = texList.count { textures.peek(it) != null }; val tFail = texList.mapNotNull { textures.failure(it)?.toString() }
-        println("LIVE textures: requested ${texList.size}, decoded $tOk, failed ${tFail.size}; sizes=${texList.mapNotNull { textures.peek(it) }.groupingBy { "${it.width}x${it.height}" }.eachCount().entries.sortedByDescending { it.value }.take(6)}; failures: ${tFail.groupingBy { it.take(90) }.eachCount().entries.take(5)}")
+        println("LIVE failing texture ids: ${texList.filter { textures.failure(it.toBase()) != null }}")
+        val tOk = texList.count { textures.peek(it.toBase()) != null }; val tFail = texList.mapNotNull { textures.failure(it.toBase())?.toString() }
+        println("LIVE textures: requested ${texList.size}, decoded $tOk, failed ${tFail.size}; sizes=${texList.mapNotNull { textures.peek(it.toBase()) }.groupingBy { "${it.width}x${it.height}" }.eachCount().entries.sortedByDescending { it.value }.take(6)}; failures: ${tFail.groupingBy { it.take(90) }.eachCount().entries.take(5)}")
         val sOk = sculptIds.count { sculpts.peek(it) != null }; val sFail = sculptIds.mapNotNull { sculpts.failure(it)?.toString() }
         println("LIVE sculpt maps: requested ${sculptIds.size}, decoded $sOk, failed ${sFail.size}; failures: ${sFail.groupingBy { it.take(90) }.eachCount().entries.take(5)}")
         s.logout(); scope.cancel()

@@ -1,6 +1,6 @@
 package app.linkpoint.core.voice
 
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlin.math.roundToInt
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
@@ -99,14 +99,14 @@ object SlData {
         return sb.toString()
     }
 
-    fun muteFrame(agentId: UUID, muted: Boolean): String =
+    fun muteFrame(agentId: Uuid, muted: Boolean): String =
         "{\"m\":{\"$agentId\":$muted}}"
 
     /**
      * Per-peer gain frame. [initialJoin] selects the viewer's join scale
      * (x200); a user slider change uses the setUserVolume scale (x220).
      */
-    fun gainFrame(agentId: UUID, volume: Float, initialJoin: Boolean): String {
+    fun gainFrame(agentId: Uuid, volume: Float, initialJoin: Boolean): String {
         val scale = if (initialJoin) JOIN_GAIN_SCALE else SET_GAIN_SCALE
         return "{\"ug\":{\"$agentId\":${(volume * scale).roundToInt()}}}"
     }
@@ -142,11 +142,11 @@ object SlData {
     // ------------------------------------------------------------------
 
     sealed interface Inbound {
-        data class PeerJoined(val agentId: UUID, val primary: Boolean) : Inbound
-        data class PeerLeft(val agentId: UUID) : Inbound
-        data class PeerLevel(val agentId: UUID, val level: Float, val speaking: Boolean) : Inbound
-        data class ModeratorMute(val agentId: UUID, val muted: Boolean) : Inbound
-        data class ModeratorGain(val agentId: UUID, val gain: Int) : Inbound
+        data class PeerJoined(val agentId: Uuid, val primary: Boolean) : Inbound
+        data class PeerLeft(val agentId: Uuid) : Inbound
+        data class PeerLevel(val agentId: Uuid, val level: Float, val speaking: Boolean) : Inbound
+        data class ModeratorMute(val agentId: Uuid, val muted: Boolean) : Inbound
+        data class ModeratorGain(val agentId: Uuid, val gain: Int) : Inbound
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -155,6 +155,14 @@ object SlData {
      * Parse one inbound SLData message into zero or more events. Unknown
      * keys and malformed entries are skipped, never thrown — the channel
      * must survive a server frame this client predates.
+     *
+     * Agent-id keys parse with the common strict-canonical
+     * [Uuid.parse] (the seam-#8 move-time decision, per
+     * docs/UUID-DECISION.md's audit: no core call site depends on
+     * `java.util.UUID.fromString`'s lenient forms, and a real mixer's
+     * keys are canonical). A non-canonical key is skipped like any
+     * other malformed entry — the only behavioural delta from the
+     * lenient parser this replaced.
      */
     fun parseInbound(text: String): List<Inbound> {
         val root = try {
@@ -168,11 +176,7 @@ object SlData {
                 "m" -> parseUuidBoolMap(value) { id, muted -> events.add(Inbound.ModeratorMute(id, muted)) }
                 "ug" -> parseUuidIntMap(value) { id, gain -> events.add(Inbound.ModeratorGain(id, gain)) }
                 else -> {
-                    val agentId = try {
-                        UUID.fromString(key)
-                    } catch (e: Exception) {
-                        null
-                    } ?: continue
+                    val agentId = Uuid.parse(key) ?: continue
                     val peer = try {
                         value.jsonObject
                     } catch (e: Exception) {
@@ -201,34 +205,26 @@ object SlData {
         return events
     }
 
-    private inline fun parseUuidBoolMap(value: kotlinx.serialization.json.JsonElement?, emit: (UUID, Boolean) -> Unit) {
+    private inline fun parseUuidBoolMap(value: kotlinx.serialization.json.JsonElement?, emit: (Uuid, Boolean) -> Unit) {
         val map = try {
             value?.jsonObject
         } catch (e: Exception) {
             null
         } ?: return
         for ((key, v) in map) {
-            val id = try {
-                UUID.fromString(key)
-            } catch (e: Exception) {
-                null
-            } ?: continue
+            val id = Uuid.parse(key) ?: continue
             emit(id, v.jsonPrimitive.booleanOrNull ?: false)
         }
     }
 
-    private inline fun parseUuidIntMap(value: kotlinx.serialization.json.JsonElement?, emit: (UUID, Int) -> Unit) {
+    private inline fun parseUuidIntMap(value: kotlinx.serialization.json.JsonElement?, emit: (Uuid, Int) -> Unit) {
         val map = try {
             value?.jsonObject
         } catch (e: Exception) {
             null
         } ?: return
         for ((key, v) in map) {
-            val id = try {
-                UUID.fromString(key)
-            } catch (e: Exception) {
-                null
-            } ?: continue
+            val id = Uuid.parse(key) ?: continue
             // The content fallback keeps string-encoded integers readable.
             val gain = v.jsonPrimitive.intOrNull ?: v.jsonPrimitive.contentOrNull?.toIntOrNull() ?: 0
             emit(id, gain)

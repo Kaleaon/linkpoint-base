@@ -1,7 +1,7 @@
 package app.linkpoint.core.voice
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.Http
-import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,9 +50,9 @@ class VoiceController(
     /** Why the last session failed, when it did. */
     val failure: StateFlow<String?> = _failure
 
-    private val _participants = MutableStateFlow<Map<UUID, VoiceParticipant>>(emptyMap())
+    private val _participants = MutableStateFlow<Map<Uuid, VoiceParticipant>>(emptyMap())
     /** Participants of the active channel, with live speaking levels. */
-    val participants: StateFlow<Map<UUID, VoiceParticipant>> = _participants
+    val participants: StateFlow<Map<Uuid, VoiceParticipant>> = _participants
 
     private val _parcelVoice = MutableStateFlow<ParcelVoiceInfo?>(null)
     /** The current parcel's voice info, once asked (by a join or [refreshParcelVoice]). */
@@ -170,12 +170,12 @@ class VoiceController(
         session?.setMicrophoneEnabled(!muted)
     }
 
-    fun setPeerMuted(agentId: UUID, muted: Boolean) {
+    fun setPeerMuted(agentId: Uuid, muted: Boolean) {
         session?.setPeerMuted(agentId, muted)
     }
 
     /** [initialJoin] selects the viewer's x200 join scale vs the x220 slider scale. */
-    fun setPeerVolume(agentId: UUID, volume: Float, initialJoin: Boolean = false) {
+    fun setPeerVolume(agentId: Uuid, volume: Float, initialJoin: Boolean = false) {
         session?.setPeerVolume(agentId, volume, initialJoin)
     }
 

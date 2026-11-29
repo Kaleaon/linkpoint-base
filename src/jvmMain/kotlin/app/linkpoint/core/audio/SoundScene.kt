@@ -5,6 +5,8 @@ import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.SoundFlags
 import app.linkpoint.core.scene.Vec3
 import java.util.UUID
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 /** Plays sound channels. [channel] numbers are chosen by [SoundScene]; the backend reports a finished one-shot with [SoundScene.onChannelFinished]. */
 interface SoundBackend {
@@ -46,7 +48,11 @@ class SoundScene(
     private class Shot(val n: Long, val soundId: UUID, val position: Vec3, val gain: Float, val createdAt: Long)
     private class Candidate(val key: Key, val soundId: UUID, val loop: Boolean, val params: SpatialParams)
 
-    private val lock = Any()
+    // Seam #8's lock form (docs/CONCURRENCY-SEAM-DESIGN.md §3), applied
+    // in place; the file itself stays jvmMain behind the scene model.
+    // tick() keeps holding the lock for the whole evaluation, backend
+    // calls included — unchanged behaviour, per the design note.
+    private val lock = SynchronizedObject()
     private val shots = ArrayList<Shot>()
     private val channels = HashMap<Key, Channel>()
     private val channelKeys = HashMap<Int, Key>()

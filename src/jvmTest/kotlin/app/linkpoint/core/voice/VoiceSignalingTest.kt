@@ -1,5 +1,6 @@
 package app.linkpoint.core.voice
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.FakeHttp
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdList
@@ -182,7 +183,7 @@ class VoiceSignalingTest {
         assertEquals("{\"j\":{\"p\":false}}", SlData.joinFrame(false))
         assertEquals("{\"l\":true}", SlData.leaveFrame())
 
-        val id = java.util.UUID(1, 2)
+        val id = Uuid(1, 2)
         assertEquals("{\"m\":{\"$id\":true}}", SlData.muteFrame(id, true))
         // The viewer's gain quirk: x200 on join, x220 from the slider.
         assertEquals("{\"ug\":{\"$id\":100}}", SlData.gainFrame(id, 0.5f, initialJoin = true))
@@ -199,7 +200,7 @@ class VoiceSignalingTest {
     }
 
     @Test fun slDataInboundParsesPeersLevelsAndModeration() {
-        val peer = java.util.UUID(3, 4)
+        val peer = Uuid(3, 4)
         val events = SlData.parseInbound("{\"$peer\":{\"j\":{\"p\":true}}}")
         assertEquals(listOf(SlData.Inbound.PeerJoined(peer, true)), events)
 

@@ -275,3 +275,96 @@ the draft above stays faithful:
   moves; the `Circuit`/`SceneStore`/`ViewerSession`/
   `ErrorRecoveryManager` rows belong to those files' own move chunks
   (ViewerSession last, per the queue), which inherit this surface.
+
+## Implementation landing (main session at Joe's direction, 2026-11-28)
+
+The surface landed as designed. `core/concurrent/Concurrent.kt`
+holds §2B's `SynchronizedMap` (shape verbatim); atomicfu 0.29.0 is
+declared in `build.gradle.kts` commonMain (explicit classes + locks
+only, no plugin — the §9 verification in the landing note above).
+§6.1's vectors landed as `commonTest` `SynchronizedMapTest` (6
+tests: putIfAbsent race, computeIfPresent atomicity, snapshot
+isolation, remove(key, value) mismatch, exact size under contention,
+atomics under contention — contention via Dispatchers.Default
+coroutines, multi-threaded on the JVM runner).
+
+One implementation finding the draft did not predict: **atomicfu's
+`synchronized` carries no `callsInPlace` contract**, so a `val`
+assigned inside the block (definite-assignment analysis) does not
+compile, even though the function is inline. Two call sites were
+restructured to value-returning blocks — `VoiceSession.flushIce`
+(the batch is the block's result) and `SoundFetcher.request` (the
+entry is the block's result, null = keep the cached entry). Shape
+changes only; semantics identical.
+
+Moved to commonMain by this chunk:
+
+- **The voice cluster** (all six files, as both seam designs
+  require): `VoiceSession` (`AtomicReference` → atomicfu
+  `AtomicRef`; the ICE deque's guard → a `SynchronizedObject`),
+  `VoiceController`, `VoiceTypes`, `SlData`, plus pure renames
+  `VoiceSignaling` and `VoiceEngine`. The cluster's seam-#1
+  ride-along went with it (`java.util.UUID` → common `Uuid` in
+  `VoiceParticipant.agentId`, the participant maps, and the
+  mute/gain entry points). `SlData`'s move-time parse decision:
+  strict-canonical `Uuid.parse` replaces the lenient
+  `java.util.UUID.fromString` at all three sites (documented in the
+  file; per the UUID-DECISION audit, no call site depends on
+  lenient forms — a non-canonical mixer key is now skipped like any
+  malformed entry).
+- **`image/TextureData.kt`** (`TextureFetcher` + `TextureData` +
+  `TextureOps` + `J2kHeader`): cache → `SynchronizedMap`, ids →
+  common `Uuid`, the one `java.io.IOException` → common
+  `HttpException` (message unchanged, status attached — the
+  established move-time swap).
+- **`image/J2kDecoder.kt`**, TextureData's decode dependency: its
+  only JVM couplings were four `System.arraycopy` calls, swapped to
+  the common `copyInto` (same ranges, same semantics), then moved.
+
+Applied in place (the files stay in jvmMain; their §3 rows are the
+lock swaps): `SoundFetcher` and `SoundScene` — `lock: Any()` →
+`SynchronizedObject()` with atomicfu `synchronized` at every site;
+the access-order `LinkedHashMap` LRU and `SoundScene.tick()`'s
+whole-evaluation lock hold are unchanged.
+
+Still gated, with the exact couplings:
+
+- **`scene/AssetFetcher.kt`** — `MeshFetcher` decodes via `LlMesh`
+  (`java.util.zip.Inflater` + `java.io.ByteArrayOutputStream` —
+  seam #9; `LlsdBinary` — seams #1 + #6). `SculptFetcher` is
+  individually clear (its deps `J2kDecoder`/`J2kHeader` are common
+  now) but shares the file with `MeshFetcher`; the file stays whole
+  until seam #9.
+- **`scene/AnimationFetcher.kt`** — `KeyframeMotion`
+  (`java.nio.ByteBuffer` — seam #6; `java.util.TreeMap` — no common
+  sorted map exists, a seam-#6 decision).
+- **`SoundFetcher`'s move** — it implements `SoundAssets`, defined
+  in `SoundScene.kt`; `SoundScene` is transitively gated on the
+  jvmMain scene model (`SceneStore` → `Received`/`SimObject`,
+  `SoundEvents` → `Vec3`/`Objects.kt`, all still `java.util.UUID`
+  -typed), which is not seam-#8 scope. Its own remaining coupling
+  is the `System::currentTimeMillis` default clock (seam #7
+  territory). The move is mechanical once that web moves.
+- The §3 rows for `Circuit`, `SceneStore`, `ViewerSession`, and
+  `ErrorRecoveryManager` ride those files' own move chunks
+  (ViewerSession last, per the queue), which inherit this surface.
+
+Consumer follow-up outside this repo: linkpoint-pc's voice panel
+and 3D view call the moved APIs (`VoiceController.setPeerMuted` /
+`setPeerVolume` / participants, `TextureFetcher`) with
+`java.util.UUID`; the pc repo's next build against base bridges at
+its call sites via `UuidBridge.toBase()` — the base suite does not
+compile the pc shell.
+
+Verification: full non-socket suite once, with the standing
+exclusions — **423 tests** (417 baseline + 6 new vectors). The
+single failure was `TeleportSessionLifecycleTest`'s
+`retryTeleportRestartsTeleportSession`, the pre-existing timing
+flake proven against earlier baselines (passed 3/3 in isolation
+immediately after; this chunk touches no teleport/session code).
+Live proof against the local OpenSim with the moved code:
+production `LoginClient.login` (17-char-password account) + `Caps`
+seed fetch — login OK, 10 caps, as in every prior chunk. Native
+compilation of the moved files is JVM-verified only —
+UNVERIFIED-ON-NATIVE; §6 step 4's tester-pattern hammer and D6's
+`@Volatile` confirmation remain owed on a capable host.

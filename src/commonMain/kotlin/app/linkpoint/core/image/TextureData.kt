@@ -1,8 +1,9 @@
 package app.linkpoint.core.image
 
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.concurrent.SynchronizedMap
 import app.linkpoint.core.net.Http
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import app.linkpoint.core.net.HttpException
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -75,14 +76,14 @@ class TextureFetcher(
     maxConcurrent: Int = 2,
 ) {
     private val gate = Semaphore(maxConcurrent)
-    private val cache = ConcurrentHashMap<UUID, Deferred<Result<TextureData>>>()
+    private val cache = SynchronizedMap<Uuid, Deferred<Result<TextureData>>>()
 
-    fun peek(id: UUID): TextureData? {
+    fun peek(id: Uuid): TextureData? {
         val d = cache[id] ?: return null
         return if (d.isCompleted) d.getCompleted().getOrNull() else null
     }
 
-    fun failure(id: UUID): Throwable? {
+    fun failure(id: Uuid): Throwable? {
         val d = cache[id] ?: return null
         return if (d.isCompleted) d.getCompleted().exceptionOrNull() else null
     }
@@ -92,15 +93,15 @@ class TextureFetcher(
      * pile up on the heap. Failures are kept so a bad texture is not requested again; a released texture is fetched
      * again only if it is requested again.
      */
-    fun release(id: UUID) {
+    fun release(id: Uuid) {
         val d = cache[id] ?: return
         if (d.isCompleted && d.getCompleted().isSuccess) cache.remove(id, d)
     }
 
-    val pending: Int get() = cache.values.count { !it.isCompleted }
+    val pending: Int get() = cache.valuesSnapshot().count { !it.isCompleted }
 
     /** Start the download if it has not started. Returns false while no capability is known yet. */
-    fun request(id: UUID): Boolean {
+    fun request(id: Uuid): Boolean {
         if (cache.containsKey(id)) return true
         val cap = capability() ?: return false
         val job = scope.async(Dispatchers.Default) {
@@ -108,7 +109,7 @@ class TextureFetcher(
                 runCatching {
                     val sep = if (cap.contains('?')) '&' else '?'
                     val r = http.get("$cap${sep}texture_id=$id", mapOf("Accept" to "image/x-j2c"), 60_000)
-                    if (!r.ok) throw java.io.IOException("Texture $id: HTTP ${r.status}")
+                    if (!r.ok) throw HttpException("Texture $id: HTTP ${r.status}", r.status)
                     val first = J2kDecoder.decode(r.body, discardLevels = discardFor(r.body))
                     TextureOps.fromImage(first)
                 }

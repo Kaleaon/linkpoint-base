@@ -600,7 +600,7 @@ private class Codestream(private val data: ByteArray) {
             // Concatenate this segment's bytes.
             val buf = ByteArray(seg.length)
             var o = 0
-            for (ch in seg.chunks) { System.arraycopy(body, ch[0], buf, o, ch[1] - ch[0]); o += ch[1] - ch[0] }
+            for (ch in seg.chunks) { body.copyInto(buf, o, ch[0], ch[1]); o += ch[1] - ch[0] }
             val isRaw = cod.bypass && passIndex >= 10 && ((passIndex + 2) % 3) != 2
             if (isRaw) dec.initRaw(buf, 0, buf.size) else dec.initMq(buf, 0, buf.size)
             for (k in 0 until seg.passes) {
@@ -641,7 +641,7 @@ private class Codestream(private val data: ByteArray) {
             for (p in tile.parts) total += p[1] - p[0]
             val body = ByteArray(total)
             var o = 0
-            for (p in tile.parts) { System.arraycopy(data, p[0], body, o, p[1] - p[0]); o += p[1] - p[0] }
+            for (p in tile.parts) { data.copyInto(body, o, p[0], p[1]); o += p[1] - p[0] }
             try { parsePackets(tile, body) } catch (e: J2kException) { if (tile.comps.all { c -> c.resolutions.all { r -> r.bands.all { b -> b.precincts.all { it == null || it.blocks.none { cb -> cb.included } } } } }) throw e /* nothing decoded: fail */ }
 
             val planes = Array(csiz) { c -> reconstructComponent(tile, c, body, d) }
@@ -718,9 +718,9 @@ private class Codestream(private val data: ByteArray) {
         if (w <= 0 || h <= 0) return
         val rowBuf = FloatArray(w + 16)
         for (y in 0 until h) {
-            System.arraycopy(a, y * w, rowBuf, 8, w)
+            a.copyInto(rowBuf, 8, y * w, y * w + w)
             filter1d(rowBuf, 8, w, u0, reversible)
-            System.arraycopy(rowBuf, 8, a, y * w, w)
+            rowBuf.copyInto(a, y * w, 8, 8 + w)
         }
         val colBuf = FloatArray(h + 16)
         for (x in 0 until w) {

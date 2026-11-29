@@ -8,6 +8,7 @@ import app.linkpoint.core.mock.MockGrid
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.net.UrlConnectionHttp
+import app.linkpoint.core.net.toBase
 import app.linkpoint.core.scene.*
 import kotlinx.coroutines.*
 import org.junit.Assert.*
@@ -78,14 +79,14 @@ class MockGridTest {
             // Capabilities, then textures, a mesh and a sculpt map through the real fetchers.
             val caps = eventually(what = "capabilities") { s.capabilities.value.takeIf { "GetTexture" in it && "GetMesh2" in it } }
             val textures = TextureFetcher(http, scope, { caps["GetTexture"] })
-            textures.request(MockGrid.TEX_CHECKER)
-            for (id in MockGrid.TERRAIN_DETAIL) textures.request(id)
-            val checker = eventually(what = "checker texture") { textures.peek(MockGrid.TEX_CHECKER) }
+            textures.request(MockGrid.TEX_CHECKER.toBase())
+            for (id in MockGrid.TERRAIN_DETAIL) textures.request(id.toBase())
+            val checker = eventually(what = "checker texture") { textures.peek(MockGrid.TEX_CHECKER.toBase()) }
             assertEquals(128, checker.width); assertEquals(8, checker.levels.size) // 128 .. 1
             // Once uploaded, the CPU copy can be released; asking again fetches it again.
-            textures.release(MockGrid.TEX_CHECKER); assertNull(textures.peek(MockGrid.TEX_CHECKER))
-            textures.request(MockGrid.TEX_CHECKER); eventually(what = "re-fetch after release") { textures.peek(MockGrid.TEX_CHECKER) }
-            eventually(what = "terrain textures") { if (MockGrid.TERRAIN_DETAIL.all { textures.peek(it) != null }) true else null }
+            textures.release(MockGrid.TEX_CHECKER.toBase()); assertNull(textures.peek(MockGrid.TEX_CHECKER.toBase()))
+            textures.request(MockGrid.TEX_CHECKER.toBase()); eventually(what = "re-fetch after release") { textures.peek(MockGrid.TEX_CHECKER.toBase()) }
+            eventually(what = "terrain textures") { if (MockGrid.TERRAIN_DETAIL.all { textures.peek(it.toBase()) != null }) true else null }
 
             val meshes = MeshFetcher(http, scope, { caps["GetMesh2"] })
             meshes.request(MockGrid.MESH_PYRAMID)
