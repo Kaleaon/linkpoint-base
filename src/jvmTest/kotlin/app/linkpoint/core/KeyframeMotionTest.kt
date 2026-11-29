@@ -1,5 +1,6 @@
 package app.linkpoint.core
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.net.WireReader
@@ -319,15 +320,15 @@ class KeyframeMotionTest {
     }
 
     @Test fun sl17206ForcesLoopOffForTheTwoLandAnimations() {
-        val femaleLand = UUID.fromString("ca1baf4d-0a18-5a1f-0330-e4bd1e71f09e")
-        val formalLand = UUID.fromString("6a9a173b-61fa-3ad5-01fa-a851cfc5f66a")
+        val femaleLand = Uuid.fromString("ca1baf4d-0a18-5a1f-0330-e4bd1e71f09e")
+        val formalLand = Uuid.fromString("6a9a173b-61fa-3ad5-01fa-a851cfc5f66a")
         assertFalse(KeyframeMotion.decode(animFile(loop = 1), assetId = femaleLand)!!.loop)
         assertFalse(KeyframeMotion.decode(animFile(loop = 1), assetId = formalLand)!!.loop)
-        assertTrue(KeyframeMotion.decode(animFile(loop = 1), assetId = UUID.randomUUID())!!.loop)
+        assertTrue(KeyframeMotion.decode(animFile(loop = 1), assetId = Uuid.random())!!.loop)
     }
 
     @Test fun emoteEqualToAssetIdRejects() {
-        val id = UUID.randomUUID()
+        val id = Uuid.random()
         assertNull(KeyframeMotion.decode(animFile(emote = id.toString()), assetId = id))
     }
 

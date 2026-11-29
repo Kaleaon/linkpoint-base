@@ -139,7 +139,7 @@ class ViewerSession(
      */
     val animationPlayer: app.linkpoint.core.scene.AnimationPlayer =
         app.linkpoint.core.scene.AnimationPlayer(
-            loader = { id -> animationAssets.request(id)?.await()?.getOrNull() },
+            loader = { id -> animationAssets.request(id.toBase())?.await()?.getOrNull() },
             scope = scope,
             clock = { System.nanoTime() / 1e9 },
         )

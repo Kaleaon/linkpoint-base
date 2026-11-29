@@ -2,6 +2,7 @@ package app.linkpoint.core
 
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
+import app.linkpoint.core.net.toBase
 import app.linkpoint.core.scene.AnimationFetcher
 import app.linkpoint.core.scene.AnimationPlayer
 import app.linkpoint.core.scene.JointMotion
@@ -184,22 +185,22 @@ class AnimationPlayerTest {
     @Test fun fetcherDownloadsAndDecodesViaViewerAsset() = runTest {
         val http = FakeHttp { _, _ -> HttpResponse(200, minimalAnimBytes()) }
         val fetcher = AnimationFetcher(http, this, { "https://region.example/caps/viewer-asset" })
-        val result = fetcher.request(animId)!!.await()
+        val result = fetcher.request(animId.toBase())!!.await()
         assertTrue(result.isSuccess)
         assertEquals("mPelvis", result.getOrNull()!!.joints[0].name)
         assertEquals(1, http.requests.size)
         assertTrue(http.requests[0].first.contains("animatn_id=$animId"))
         // Cached: a second request joins the same download.
-        fetcher.request(animId)!!.await()
+        fetcher.request(animId.toBase())!!.await()
         assertEquals(1, http.requests.size)
-        assertNotNull(fetcher.peek(animId))
+        assertNotNull(fetcher.peek(animId.toBase()))
     }
 
     @Test fun fetcherReportsHttpFailure() = runTest {
         val http = FakeHttp { _, _ -> HttpResponse(404, ByteArray(0)) }
         val fetcher = AnimationFetcher(http, this, { "https://region.example/caps/viewer-asset" })
-        val result = fetcher.request(animId)!!.await()
+        val result = fetcher.request(animId.toBase())!!.await()
         assertTrue(result.isFailure)
-        assertNotNull(fetcher.failure(animId))
+        assertNotNull(fetcher.failure(animId.toBase()))
     }
 }

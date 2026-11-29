@@ -121,7 +121,11 @@ order.*
    `BakedTextures`) moved to commonMain — see item 9's landing
    note; `AssetFetcher` stays gated on `LlMesh` → `LlsdBinary`
    (items 1 + 6), `AnimationFetcher` on item 6 via
-   `KeyframeMotion` (its own couplings are now clear).
+   `KeyframeMotion` (its own couplings are now clear). Step-4
+   follow-up (item 6's chunk, main session, 2026-11-28):
+   `AnimationFetcher` + `AssetFetcher` moved to commonMain — see
+   item 6's landing note; `SoundFetcher` remains gated (the
+   `SoundScene` web + its item-7 clock default).
 4. **XML seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `org.w3c.dom` parsing (XML-RPC login, LLSD XML) to a
    common parser or expect/actual. Design landed as docs/XML-SEAM-DESIGN.md (session 210): hand-rolled common `XmlLite` parser, no library, no expect/actual DOMs; Base64 moves with this seam. Implementation of the design's enabling chunk (migration-plan step 1) claimed by the main session at Joe's direction, 2026-11-28. Enabling chunk LANDED (main session, 2026-11-28): `XmlLite` + common `Base64` in commonMain; `Llsd` + `XmlRpc` + `LlsdDate` moved to commonMain (writers verbatim; readers on `XmlLite`; `Uuid` type swap, `NIL_UUID` = `Uuid.ZERO`). The design's open point 4 under-counted the value-model ripple — the jvmMain readers of LLSD uuid values convert at the boundary via `UuidBridge`: `ViewerSession.fetchInventoryFolder` (both directions), its event-body casts (GroupID / parcel OwnerID / MediaID — `SimEvent` bodies are EventQueue LLSD), `CentralBake.requestBake`, and the `MockGrid` inventory + `CentralBakeTest` fixtures. Tests: `llsdRoundTrip` / `llsdRejectsDoctype` ported to commonTest with a seam-level methodCall-identity test and a direct `parseResponse` fault test (the end-to-end originals stay in `LoginTest` — `LoginClient` is still jvmMain, so commonTest cannot call it), the design's Double vectors (1.0e-7, 1e20), RFC 4648 Base64 vectors, and a JVM parity test pinning the common codec against `java.util.Base64` (its MIME semantics probed against the JDK first). Lenient-UUID re-check (open point 3): no non-canonical UUID reaches `Llsd.parseXml` in tests or vectors. Live-verified against the local OpenSim (production login + caps seed fetch, 10 caps). Non-socket suite 417 tests — every seam test green; the single failure was `TextureTest.fetcherDownloadsDecodesAndRemembersFailures`, an intermittent load-dependent flake in code this seam does not touch (passed 3/3 in isolation immediately after). Recorded delta: `Llsd.parseXml(ByteArray)` decodes UTF-8 (the DOM path honoured the declaration's encoding; LLSD is UTF-8 and the String overload always forced it). Remaining (design steps 3–5): Login → commonMain, Windlight / CentralBake / VoiceSignaling moves, ViewerSession last; `LlsdBinary` separately on seams #1 + #6. (Step 2 — Caps + EventQueue → commonMain — LANDED with seam #3's step 3, main session, 2026-11-28; see that item's landing note.) Step 3 LANDED (main session, 2026-11-28 — the same chunk as seam #3's step 4): Login → commonMain (see item 3's landing note and the step-3 landing section in docs/XML-SEAM-DESIGN.md). Remaining (design steps 4–5): Windlight / CentralBake / VoiceSignaling moves, ViewerSession last; `LlsdBinary` separately on seams #1 + #6. Step 4 claimed by the main session at Joe's direction, 2026-11-28 (the same chunk as seam #3's step-4 remainder). Step 4 LANDED
    (main session, 2026-11-28): per-file gate audit — `Environment.kt`
@@ -140,19 +144,47 @@ order.*
    (item 9's chunk, main session, 2026-11-28): the bake cluster
    moved to commonMain with its seam-#1 ride-along (see item 9's
    landing note); `Windlight` remains gated on the
-   classpath-resource preset load, as recorded.
+   classpath-resource preset load, as recorded. Step-5 follow-up
+   (item 6's chunk, main session, 2026-11-28): `LlsdBinary` moved
+   to commonMain with the ByteBuffer codec — see item 6's landing
+   note; its `'u'` values are the common `Uuid`, matching this
+   item's `Llsd` value model.
 5. **MessageDigest seam** — DONE (main session at Joe's direction, 2026-11-28; design + initial claim: goal:linkpoint-viewer-for-apple-platforms-continual-development, session 215) — hand-rolled common MD5 + SHA-256 (`app.linkpoint.core.digest.Digests`), no expect/actual, no third-party lib; MD5 is wire-mandated, SHA-256 is a storage key. `AccountKey` moved to commonMain on `Digests.sha256Hex`, its test to commonTest with the pinned storage vector (`35e7e6f1…`) now asserted. `LoginClient.md5Hex` delegates to `Digests` and the design §6 wire vectors are pinned in `LoginTest` — `Login.kt` itself stays in jvmMain until seams #3/#4 let it move, but no `java.security.MessageDigest` remains anywhere in main code (grep-verified, so the design's step-3 end-state is reached). Published vectors all pass: RFC 1321 suite + million-'a', FIPS 180-4 examples, the §6 boundary/wire vectors, and the password fix's cross-checks (full password `097a1d48…`, truncated form `a7e79b56…`). Non-socket suite 397 tests green.
-6. **ByteBuffer codec seam** — IN PROGRESS (main session at Joe's direction, 2026-11-28) — the message codec's `ByteBuffer` use to
-   a common byte buffer abstraction. Design landed as
-   docs/BYTEBUFFER-SEAM-DESIGN.md with this claim (Apple-goal
-   session 212 draft, re-verified by its sessions 219/221, +
-   Windows-goal session 6 draft, reconciled — §3 of the design):
-   hand-rolled read-only `ByteCursor` in `core/io`, per-method
-   endianness suffixes, no expect/actual, no new dependency; the
-   writer side is seam #9's already-landed `ByteArrayBuilder`.
-   Implementation + the unblocked moves (`Wire`, `LlsdBinary`,
-   `KeyframeMotion`, the fetchers, `LlMesh` + `PrimVolume`) follow
-   in this chunk.
+6. **ByteBuffer codec seam** — LANDED (main session at Joe's direction, 2026-11-28) — the message codec's `ByteBuffer` use to
+   a common byte buffer abstraction. Design + implementation-landing
+   record: docs/BYTEBUFFER-SEAM-DESIGN.md (Apple-goal session 212
+   draft, re-verified by its sessions 219/221, + Windows-goal
+   session 6 draft, reconciled and landed in-repo with the claim).
+   Surface: `core/io/ByteCursor` — hand-rolled read-only cursor,
+   per-method endianness suffixes, a per-callsite truncation
+   message, atomic multi-byte reads; the writer side is seam #9's
+   already-landed `ByteArrayBuilder`. Moved to commonMain: `Wire`
+   (cursor swap + `f32` → `toBits()`), `LlsdBinary` (cursor swap +
+   its seam-#1 UUID ride-along — binary/notation `'u'` now yield
+   the common `Uuid`, matching the XML `Llsd` model; the
+   silent-cast sweep verified its only main-code consumer,
+   `LlMesh`, casts no UUID values), `KeyframeMotion` (cursor swap
+   + UUID ride-along + `Math.toRadians` → the probed bit-exact
+   `deg * (PI / 180)` form), `AnimationFetcher` + `AssetFetcher`
+   (`SynchronizedMap` caches + UUID ride-alongs; `ViewerSession`'s
+   loader lambda and the test consumers bridge via `toBase()`),
+   `LlMesh`, and `MeshFace` (extracted verbatim from
+   `PrimVolume.kt` — `PrimVolume` itself stays jvmMain behind
+   `PrimParams`/`Objects.kt`). Zero `java.nio` remains in main
+   code. **Consumer follow-up:** linkpoint-pc's `View3DPanel`
+   constructs `MeshFetcher`/`SculptFetcher` and calls them with
+   `java.util.UUID`; its next build against base bridges via
+   `UuidBridge.toBase()`, as with the voice/bake clusters.
+   Still gated / follow-ups (design §9): the
+   `ObjectDecoder.Bytes` / `Particles.Cursor` cursor unification
+   and their float-bits one-liners; `Sculpt` audited clean but
+   unmoved (not required by this chunk). Non-socket suite 460
+   (446 + 14 new commonTest vectors; the first run's two
+   ByteCursor failures were the seam's own — a non-atomic composed
+   read and a test-side wrong-value comparison — fixed and
+   re-run clean; the documented TextureTest load flake fired
+   once, green in isolation); live-verified against the local
+   OpenSim (login + 10 caps).
 7. **java.time → kotlinx-datetime.**
 8. **Concurrency primitives** — LANDED (main session at Joe's direction, 2026-11-28) — `ConcurrentHashMap` / atomics to
    common equivalents. Design: docs/CONCURRENCY-SEAM-DESIGN.md

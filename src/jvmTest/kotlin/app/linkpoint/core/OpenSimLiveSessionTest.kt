@@ -7,6 +7,7 @@ import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.model.*
 import app.linkpoint.core.net.UrlConnectionHttp
+import app.linkpoint.core.net.toBase
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -186,7 +187,7 @@ class OpenSimLiveSessionTest {
         val obj = eventually(what = "the rigged mesh object streamed") { s.scene.snapshot().firstOrNull { it.sculpt?.assetId == app.linkpoint.core.mock.Wire.RIGGED_LIMB_ID } }
         assertEquals(app.linkpoint.core.scene.SculptKind.MESH, obj.sculpt!!.kind)
         val fetcher = app.linkpoint.core.scene.MeshFetcher(l.http, l.scope, { caps["GetMesh2"] ?: caps["GetMesh"] })
-        val mesh = fetcher.request(obj.sculpt!!.assetId)!!.await().getOrThrow()
+        val mesh = fetcher.request(obj.sculpt!!.assetId.toBase())!!.await().getOrThrow()
         val skin = mesh.skin
         assertNotNull("the rig must survive the trip through OpenSim", skin)
         println("LIVE rigged mesh: joints=${skin!!.jointNames}, faces=${mesh.faces.size}, vertices=${mesh.faces.sumOf { it.vertexCount }}, unknown joints=${skin.unknownJoints}")

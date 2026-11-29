@@ -37,8 +37,10 @@ Adjacent JVM leaks in the same files / the codec's blast radius
   (`mayaQuatZyx`, the legacy 0.1 Euler path) — a commonMain compile
   error of the same class seam #9 closed in `TerrainComposition`.
   Swapped with the file's move; the replacement formula is pinned
-  bit-exact against the JDK by a probe before the swap (the JDK's
-  `StrictMath.toRadians` is `angdeg / 180.0 * PI`).
+  bit-exact against the JDK by a probe before the swap (the probe's
+  verdict: `angdeg * (PI / 180.0)` matches `Math.toRadians`
+  bit-for-bit over 200k values on JDK 21; the naive
+  `angdeg / 180.0 * PI` form does not).
 - `KeyframeMotion`'s `java.util.TreeMap` is **already gone** —
   seam #9 step 5 swapped it in place (plain map + sorted reads).
   The Apple draft's §5 gating is stale on this point.
@@ -249,13 +251,16 @@ in front of every read, exactly as today.
 - **`scene/LlMesh.kt` → commonMain.** Its streams couplings were
   swapped by seam #9 in place (`ByteArrayBuilder`, `ZlibInflater`);
   its only remaining gate was `LlsdBinary` (above). One enabling
-  move rides with it: `MeshFace` is defined in
-  `scene/PrimVolume.kt`, and that file's audit is clean — imports
-  are `kotlin.math` only, no JVM type, no jvmMain reference — so
-  **`scene/PrimVolume.kt` moves to commonMain in the same chunk**
-  (the `InventoryFolder`-with-`Login` precedent). `Sculpt.kt` is
-  likewise audited clean but is not required by any file in this
-  chunk; it stays jvmMain (§9).
+  extraction rides with it: `MeshFace` is defined in
+  `scene/PrimVolume.kt`, whose own audit is **not** clean —
+  `PrimVolume` consumes `PrimParams` from jvmMain `Objects.kt`
+  (seam #1's web), so the file stays. `MeshFace` itself is a plain
+  array-carrying class with no dependency beyond its fields, so it
+  is extracted verbatim into commonMain `scene/MeshFace.kt` (the
+  `InventoryFolder`-with-`Login` precedent) and `PrimVolume.kt`
+  keeps `PrimMesh` + the builder in jvmMain, referencing the common
+  `MeshFace`. `Sculpt.kt` is likewise audited clean but is not
+  required by any file in this chunk; it stays jvmMain (§9).
 
 ## 6. Gating — before / after
 
@@ -266,8 +271,8 @@ in front of every read, exactly as today.
 | `scene/KeyframeMotion.kt` | #6 cursor + #1 UUID + #9 TreeMap | **moves** (TreeMap done by #9; ride-along here) |
 | `scene/AnimationFetcher.kt` | #6 via KeyframeMotion + #8 cache + #1 UUID | **moves** |
 | `scene/AssetFetcher.kt` | #6+#1 via LlMesh + own caches | **moves** |
-| `scene/LlMesh.kt` | #6+#1 via LlsdBinary | **moves** (with `PrimVolume.kt`) |
-| `scene/PrimVolume.kt` | (unaudited) | **moves** (audit clean; MeshFace's home) |
+| `scene/LlMesh.kt` | #6+#1 via LlsdBinary | **moves** (with the `MeshFace` extraction) |
+| `scene/PrimVolume.kt` | `PrimParams` (Objects.kt, #1 web) | stays jvmMain; `MeshFace` extracted to commonMain |
 
 Still gated after this seam, unchanged: `Circuit` / `Messages` /
 `ObjectDecoder` (their own couplings — items 2/7/8 and their move
@@ -348,3 +353,75 @@ them, per the queue's standing label.
   it rides the next scene move chunk.
 - Whether `u64` needs a signed alias name — one method per order is
   enough; no call site reads clearer with an `s64` alias today.
+
+## 10. Implementation landing (2026-11-28, main session at Joe's direction)
+
+Landed as designed, with three corrections recorded against the
+claim-commit text of this document (the landing commit carries
+them):
+
+- **§5's `PrimVolume` claim was wrong.** The claim text said the
+  file's audit was clean (imports `kotlin.math` only). The first
+  compile proved otherwise: `PrimVolume` consumes `PrimParams`
+  from jvmMain `Objects.kt` — imports alone do not show
+  same-package references, and the audit missed them. The landing
+  therefore extracts `MeshFace` verbatim into commonMain
+  `scene/MeshFace.kt` and leaves `PrimVolume.kt` (with `PrimMesh`)
+  in jvmMain. §5/§6 are corrected in the landing commit.
+- **§1's `Math.toRadians` formula was wrong.** The claim text
+  asserted the JDK computes `angdeg / 180.0 * PI`. The pre-swap
+  probe (JDK 21, 200,000 values incl. edge cases) shows
+  `angdeg * (PI / 180.0)` is the bit-identical form (0 mismatches;
+  the `/ 180 * PI` form mismatches 49,204 times). The code uses
+  the probed form; §1 is corrected in the landing commit.
+- **`ByteCursor`'s first cut composed reads from guarded
+  sub-reads**, so a truncated multi-byte read consumed bytes
+  before throwing — `ByteBuffer`'s primitive reads are atomic.
+  The seam's own `limitBoundsEveryRead` vector caught it in the
+  first suite run; the reads now guard their full width and
+  assemble directly. (The same run's second failure was a
+  test-side bug — the float sweep compared against a different
+  random value than the one encoded — fixed in the test.)
+
+**As landed.** `core/io/ByteCursor.kt` (§4's surface, plus the
+atomicity note in its doc). Moves, all to commonMain: `net/Wire.kt`
+(cursor + `f32` → `toBits()`), `llsd/LlsdBinary.kt` (cursor + the
+seam-#1 ride-along; the `BufferUnderflowException` catch is gone
+and `read()`'s type byte goes through `s8().toChar()` so the
+unknown-type message matches the old signed-byte semantics),
+`scene/KeyframeMotion.kt` (cursor + UUID ride-along + the
+`toRadians` swap), `scene/AnimationFetcher.kt` and
+`scene/AssetFetcher.kt` (`SynchronizedMap` caches + UUID
+ride-alongs), `scene/LlMesh.kt`, and the extracted
+`scene/MeshFace.kt`. Bridges: `ViewerSession`'s animation loader
+lambda (`id.toBase()`), and the test consumers
+(`AnimationPlayerTest`, `KeyframeMotionTest`'s `assetId` values,
+`MockGridTest`, `RiggedMeshTest`, `OpenSimLiveTest`,
+`OpenSimLiveSessionTest`). Zero `java.nio` remains in main code
+(grep-verified; test-side use stays JVM, per §1).
+
+**Verification.** Common-source audit: `commonMain` compiled alone
+shows exactly three errors, all `expect` declarations without
+actuals in a common-only compile — `platformName` (the skeleton's
+by-design seam), `createHttp` (seam #3) and `createUdpSocket`
+(seam #2) — i.e. no moved file references a JVM type or a jvmMain
+file. Non-socket suite: first run 460 tests with the two
+ByteCursor failures above plus the documented load-dependent
+`TextureTest` flake (green in isolation, as recorded since seam
+#4); after the fixes, a targeted run of the nine affected classes
+passed 94/94 and the final full run is **460 tests, all green**
+(446 baseline + 14 new: `ByteCursorTest` 9, `LlsdBinaryCommonTest`
+5). Live proof: production `LoginClient.login` + `Caps.fetch`
+against the local OpenSim with the moved code — agent
+`602328bc-15b7-4a9b-b81a-27005d389ff4`, 20 skeleton folders,
+exactly the 10 expected caps (three attempts spaced over ~5
+minutes were needed against the grid's "already logged in"
+artefact; the passing run is the proof). Native compilation of
+the moved files remains JVM-verified only — UNVERIFIED-ON-NATIVE,
+per the standing label.
+
+**Consumer follow-up.** linkpoint-pc's `View3DPanel` constructs
+`MeshFetcher`/`SculptFetcher` and calls them with
+`java.util.UUID`; its next build against base bridges via
+`UuidBridge.toBase()` (the seam-#8/#9 pattern). The base suite
+does not compile that repo.

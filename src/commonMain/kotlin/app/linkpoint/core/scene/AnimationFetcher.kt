@@ -2,8 +2,8 @@ package app.linkpoint.core.scene
 
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.concurrent.SynchronizedMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -28,17 +28,17 @@ class AnimationFetcher(
     maxConcurrent: Int = 4,
 ) {
     private val gate = Semaphore(maxConcurrent)
-    private val cache = ConcurrentHashMap<UUID, Deferred<Result<KeyframeAnimation>>>()
+    private val cache = SynchronizedMap<Uuid, Deferred<Result<KeyframeAnimation>>>()
 
     /** The decoded animation if it has arrived, null while pending, failed or unavailable. */
-    fun peek(id: UUID): KeyframeAnimation? {
+    fun peek(id: Uuid): KeyframeAnimation? {
         val d = cache[id] ?: return null
         if (!d.isCompleted) return null
         return d.getCompleted().getOrNull()
     }
 
     /** Start (or join) the download + decode. Cheap to call repeatedly; it is a no-op once started. */
-    fun request(id: UUID): Deferred<Result<KeyframeAnimation>>? {
+    fun request(id: Uuid): Deferred<Result<KeyframeAnimation>>? {
         cache[id]?.let { return it }
         val cap = capability() ?: return null
         val job = scope.async {
@@ -60,7 +60,7 @@ class AnimationFetcher(
         return job
     }
 
-    fun failure(id: UUID): Throwable? {
+    fun failure(id: Uuid): Throwable? {
         val d = cache[id] ?: return null
         return if (d.isCompleted) d.getCompleted().exceptionOrNull() else null
     }

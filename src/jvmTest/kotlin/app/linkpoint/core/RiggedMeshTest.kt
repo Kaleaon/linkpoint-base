@@ -2,6 +2,7 @@ package app.linkpoint.core
 
 import app.linkpoint.core.mock.Wire
 import app.linkpoint.core.net.HttpResponse
+import app.linkpoint.core.net.toBase
 import app.linkpoint.core.scene.AvatarSkeleton
 import app.linkpoint.core.scene.LlMesh
 import app.linkpoint.core.scene.MeshFetcher
@@ -117,10 +118,10 @@ class RiggedMeshTest {
         val http = FakeHttp { url, _ -> if (url.contains("mesh_id=")) HttpResponse(200, asset) else HttpResponse(404, ByteArray(0)) }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val fetcher = MeshFetcher(http, scope, { "http://sim.test/GetMesh2" })
-        val d = fetcher.request(Wire.RIGGED_LIMB_ID)!!.await().getOrThrow()
+        val d = fetcher.request(Wire.RIGGED_LIMB_ID.toBase())!!.await().getOrThrow()
         assertEquals(joints, d.skin!!.jointNames)
         assertTrue(d.faces.single().isRigged)
-        assertSame(d, fetcher.peek(Wire.RIGGED_LIMB_ID))
+        assertSame(d, fetcher.peek(Wire.RIGGED_LIMB_ID.toBase()))
         scope.cancel()
     }
 }

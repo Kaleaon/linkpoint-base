@@ -89,13 +89,13 @@ class MockGridTest {
             eventually(what = "terrain textures") { if (MockGrid.TERRAIN_DETAIL.all { textures.peek(it.toBase()) != null }) true else null }
 
             val meshes = MeshFetcher(http, scope, { caps["GetMesh2"] })
-            meshes.request(MockGrid.MESH_PYRAMID)
-            val mesh = eventually(what = "mesh") { meshes.peek(MockGrid.MESH_PYRAMID) }
+            meshes.request(MockGrid.MESH_PYRAMID.toBase())
+            val mesh = eventually(what = "mesh") { meshes.peek(MockGrid.MESH_PYRAMID.toBase()) }
             assertEquals(1, mesh.faces.size); assertEquals(18, mesh.faces[0].indices.size)
 
             val sculpts = SculptFetcher(http, scope, { caps["GetTexture"] })
-            sculpts.request(MockGrid.TEX_SCULPT)
-            val image = eventually(what = "sculpt map") { sculpts.peek(MockGrid.TEX_SCULPT) }
+            sculpts.request(MockGrid.TEX_SCULPT.toBase())
+            val image = eventually(what = "sculpt map") { sculpts.peek(MockGrid.TEX_SCULPT.toBase()) }
             val face = Sculpt.build(image, 1)
             assertEquals(32 * 32, face.vertexCount)
 

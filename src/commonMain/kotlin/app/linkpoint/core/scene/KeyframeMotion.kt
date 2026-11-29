@@ -1,8 +1,8 @@
 package app.linkpoint.core.scene
 
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.util.UUID
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.io.ByteCursor
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.cos
@@ -126,9 +126,9 @@ object KeyframeMotion {
     const val CONSTRAINT_TYPE_PLANE: Int = 1
 
     /** SL-17206: these two built-ins are forced non-looping by the viewer regardless of the file. */
-    private val FORCE_NO_LOOP: Set<UUID> = setOf(
-        UUID.fromString("ca1baf4d-0a18-5a1f-0330-e4bd1e71f09e"), // female land
-        UUID.fromString("6a9a173b-61fa-3ad5-01fa-a851cfc5f66a"), // formal female land
+    private val FORCE_NO_LOOP: Set<Uuid> = setOf(
+        Uuid.fromString("ca1baf4d-0a18-5a1f-0330-e4bd1e71f09e"), // female land
+        Uuid.fromString("6a9a173b-61fa-3ad5-01fa-a851cfc5f66a"), // formal female land
     )
 
     /**
@@ -141,7 +141,7 @@ object KeyframeMotion {
      * `mRoot` reject the file unconditionally. Returns null for any
      * file the viewer would refuse.
      */
-    fun decode(bytes: ByteArray, assetId: UUID? = null, allowInvalidJoints: Boolean = true): KeyframeAnimation? =
+    fun decode(bytes: ByteArray, assetId: Uuid? = null, allowInvalidJoints: Boolean = true): KeyframeAnimation? =
         try {
             Reader(bytes).decode(assetId, allowInvalidJoints)
         } catch (e: Exception) {
@@ -288,42 +288,42 @@ object KeyframeMotion {
     }
 
     private class Reader(bytes: ByteArray) {
-        private val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        // Seam #6: the common cursor replaces the LE ByteBuffer; its
+        // truncation IllegalArgumentException lands in decode()'s
+        // catch-all -> null, exactly where BufferUnderflowException did.
+        private val cur = ByteCursor(bytes)
 
-        private fun u16(): Int = buf.short.toInt() and 0xFFFF
-        private fun s32(): Int = buf.int
-        private fun u32(): Long = buf.int.toLong() and 0xFFFFFFFFL
-        private fun f32(): Float = buf.float
+        private fun u16(): Int = cur.u16LE()
+        private fun s32(): Int = cur.s32LE()
+        private fun u32(): Long = cur.u32LE()
+        private fun f32(): Float = cur.f32LE()
 
         private fun cstr(): String {
-            val start = buf.position()
+            val start = cur.pos
             var end = start
-            while (end < buf.limit() && buf.get(end).toInt() != 0) end++
-            require(end < buf.limit()) { "unterminated string" }
+            while (end < cur.limit && cur.peekByteAt(end) != 0) end++
+            require(end < cur.limit) { "unterminated string" }
             val text = String(bytesSlice(start, end - start), Charsets.UTF_8)
-            buf.position(end + 1)
+            cur.pos = end + 1
             return text
         }
 
         private fun bytesSlice(offset: Int, length: Int): ByteArray {
-            val out = ByteArray(length)
-            val dup = buf.duplicate()
-            dup.position(offset)
-            dup.get(out)
-            return out
+            val dup = cur.copy()
+            dup.pos = offset
+            return dup.bytes(length)
         }
 
         /** A 16-byte fixed field holding a NUL-padded name (constraint volumes). */
         private fun fixedName16(): String {
-            val raw = ByteArray(16)
-            buf.get(raw)
+            val raw = cur.bytes(16)
             val nul = raw.indexOf(0)
             return String(raw, 0, if (nul >= 0) nul else 16, Charsets.UTF_8)
         }
 
         private fun vec3f(): Vec3 = Vec3(f32(), f32(), f32())
 
-        fun decode(assetId: UUID?, allowInvalidJoints: Boolean): KeyframeAnimation? {
+        fun decode(assetId: Uuid?, allowInvalidJoints: Boolean): KeyframeAnimation? {
             val version = u16()
             val subVersion = u16()
             val oldVersion = version == 0 && subVersion == 1
@@ -364,8 +364,8 @@ object KeyframeMotion {
                 for (c in 0 until numConstraints) {
                     constraints.add(
                         AnimConstraint(
-                            chainLength = buf.get().toInt() and 0xFF,
-                            type = buf.get().toInt() and 0xFF,
+                            chainLength = cur.u8(),
+                            type = cur.u8(),
                             sourceVolume = fixedName16(),
                             sourceOffset = vec3f(),
                             targetVolume = fixedName16(),
@@ -470,7 +470,10 @@ object KeyframeMotion {
         /** Legacy (0.1) rotation keys store Euler angles in degrees; the viewer builds the quaternion ZYX. */
         private fun mayaQuatZyx(eulerDegrees: Vec3): Quat {
             fun axis(angleDegrees: Float, x: Float, y: Float, z: Float): Quat {
-                val half = Math.toRadians(angleDegrees.toDouble()).toFloat() / 2f
+                // Seam #6: deg * (PI / 180) — probed bit-identical to
+                // java.lang.Math.toRadians over 200k values (JDK 21);
+                // the naive deg / 180 * PI form is NOT bit-identical.
+                val half = (angleDegrees.toDouble() * (PI / 180.0)).toFloat() / 2f
                 val s = sin(half)
                 return Quat(x * s, y * s, z * s, cos(half))
             }

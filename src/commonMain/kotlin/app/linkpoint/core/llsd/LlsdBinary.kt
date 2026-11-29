@@ -1,7 +1,7 @@
 package app.linkpoint.core.llsd
 
-import java.nio.ByteBuffer
-import java.util.UUID
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.io.ByteCursor
 
 /**
  * LLSD in its binary and notation encodings. Mesh assets carry their header in one of these and
@@ -28,52 +28,55 @@ object LlsdBinary {
         // Notation maps open with { followed by a quote; binary maps with { followed by a 4-byte count.
         val notation = data[pos].toInt() == '{'.code && pos + 1 < data.size && data[pos + 1].toInt().toChar() in "'\" \n\r\t}"
         return if (notation) LlsdNotation(data, pos).parseTop() else {
-            val buf = ByteBuffer.wrap(data) // big-endian by default
-            buf.position(pos)
-            val v = try { read(buf) } catch (e: java.nio.BufferUnderflowException) { throw IllegalArgumentException("Truncated LLSD", e) }
-            Parsed(v, buf.position())
+            // Seam #6: the common cursor replaces the BE ByteBuffer; its guard
+            // throws "Truncated LLSD" directly, so no underflow catch remains.
+            val cur = ByteCursor(data, pos, truncatedMessage = "Truncated LLSD")
+            val v = read(cur)
+            Parsed(v, cur.pos)
         }
     }
 
-    private fun read(b: ByteBuffer): Any? {
-        require(b.hasRemaining()) { "Truncated LLSD" }
-        return when (val t = b.get().toInt().toChar()) {
+    private fun read(b: ByteCursor): Any? {
+        require(b.remaining > 0) { "Truncated LLSD" }
+        // s8() (signed) preserves the old get().toInt().toChar() semantics
+        // exactly, including the 'Unknown LLSD type' message for bytes >= 0x80.
+        return when (val t = b.s8().toChar()) {
             '!' -> null
             '1' -> true
             '0' -> false
-            'i' -> b.int
-            'r' -> b.double
-            'u' -> { val msb = b.long; val lsb = b.long; UUID(msb, lsb) }
-            'b' -> bytes(b, b.int)
-            's', 'l' -> String(bytes(b, b.int), Charsets.UTF_8)
-            'd' -> LlsdDate(b.double.toString())
+            'i' -> b.s32BE()
+            'r' -> b.f64BE()
+            'u' -> { val msb = b.u64BE(); val lsb = b.u64BE(); Uuid(msb, lsb) }
+            'b' -> bytes(b, b.s32BE())
+            's', 'l' -> String(bytes(b, b.s32BE()), Charsets.UTF_8)
+            'd' -> LlsdDate(b.f64BE().toString())
             '[' -> {
-                val n = b.int
+                val n = b.s32BE()
                 require(n in 0..1_000_000) { "Bad array length" }
                 val list = ArrayList<Any?>(minOf(n, 1024))
                 repeat(n) { list += read(b) }
-                require(b.get().toInt().toChar() == ']') { "Missing ]" }
+                require(b.s8().toChar() == ']') { "Missing ]" }
                 list
             }
             '{' -> {
-                val n = b.int
+                val n = b.s32BE()
                 require(n in 0..1_000_000) { "Bad map length" }
                 val map = LinkedHashMap<String, Any?>()
                 repeat(n) {
-                    require(b.get().toInt().toChar() == 'k') { "Expected map key" }
-                    val key = String(bytes(b, b.int), Charsets.UTF_8)
+                    require(b.s8().toChar() == 'k') { "Expected map key" }
+                    val key = String(bytes(b, b.s32BE()), Charsets.UTF_8)
                     map[key] = read(b)
                 }
-                require(b.get().toInt().toChar() == '}') { "Missing }" }
+                require(b.s8().toChar() == '}') { "Missing }" }
                 map
             }
             else -> throw IllegalArgumentException("Unknown LLSD type '$t'")
         }
     }
 
-    private fun bytes(b: ByteBuffer, n: Int): ByteArray {
-        require(n >= 0 && n <= b.remaining()) { "Truncated LLSD data" }
-        return ByteArray(n).also { b.get(it) }
+    private fun bytes(b: ByteCursor, n: Int): ByteArray {
+        require(n >= 0 && n <= b.remaining) { "Truncated LLSD data" }
+        return b.bytes(n)
     }
 }
 
@@ -116,7 +119,7 @@ internal class LlsdNotation(private val d: ByteArray, private var p: Int) {
             'f', 'F' -> { word(); false }
             '1' -> { p++; true }
             '0' -> { p++; false }
-            'u' -> { p++; java.util.UUID.fromString(String(d, p, 36, Charsets.US_ASCII)).also { p += 36 } }
+            'u' -> { p++; Uuid.fromString(String(d, p, 36, Charsets.US_ASCII)).also { p += 36 } }
             'b' -> {
                 p++
                 if (peek() == '(') {

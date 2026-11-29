@@ -2,8 +2,8 @@ package app.linkpoint.core.scene
 
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.concurrent.SynchronizedMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -22,17 +22,17 @@ class MeshFetcher(
     maxConcurrent: Int = 4,
 ) {
     private val gate = Semaphore(maxConcurrent)
-    private val cache = ConcurrentHashMap<UUID, Deferred<Result<LlMesh.Decoded>>>()
+    private val cache = SynchronizedMap<Uuid, Deferred<Result<LlMesh.Decoded>>>()
 
     /** The decoded mesh if it has arrived, null while pending, failed or unavailable. */
-    fun peek(id: UUID): LlMesh.Decoded? {
+    fun peek(id: Uuid): LlMesh.Decoded? {
         val d = cache[id] ?: return null
         if (!d.isCompleted) return null
         return d.getCompleted().getOrNull()
     }
 
     /** Start (or join) the download. Call every frame for visible meshes; it is cheap once started. */
-    fun request(id: UUID): Deferred<Result<LlMesh.Decoded>>? {
+    fun request(id: Uuid): Deferred<Result<LlMesh.Decoded>>? {
         cache[id]?.let { return it }
         val cap = capability() ?: return null
         val job = scope.async {
@@ -50,7 +50,7 @@ class MeshFetcher(
         return job
     }
 
-    fun failure(id: UUID): Throwable? {
+    fun failure(id: Uuid): Throwable? {
         val d = cache[id] ?: return null
         return if (d.isCompleted) d.getCompleted().exceptionOrNull() else null
     }
@@ -69,19 +69,19 @@ class SculptFetcher(
     private val maxDimension: Int = 64,
 ) {
     private val gate = Semaphore(2)
-    private val cache = ConcurrentHashMap<UUID, Deferred<Result<app.linkpoint.core.image.J2kImage>>>()
+    private val cache = SynchronizedMap<Uuid, Deferred<Result<app.linkpoint.core.image.J2kImage>>>()
 
-    fun peek(id: UUID): app.linkpoint.core.image.J2kImage? {
+    fun peek(id: Uuid): app.linkpoint.core.image.J2kImage? {
         val d = cache[id] ?: return null
         return if (d.isCompleted) d.getCompleted().getOrNull() else null
     }
 
-    fun failure(id: UUID): Throwable? {
+    fun failure(id: Uuid): Throwable? {
         val d = cache[id] ?: return null
         return if (d.isCompleted) d.getCompleted().exceptionOrNull() else null
     }
 
-    fun request(id: UUID): Boolean {
+    fun request(id: Uuid): Boolean {
         if (cache.containsKey(id)) return true
         val cap = capability() ?: return false
         val job = scope.async(kotlinx.coroutines.Dispatchers.Default) {

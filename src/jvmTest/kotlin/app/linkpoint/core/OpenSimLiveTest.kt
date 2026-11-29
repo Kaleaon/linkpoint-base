@@ -78,12 +78,12 @@ class OpenSimLiveTest {
         for (id in wanted) println("LIVE  texture $id -> ${textures.peek(id.toBase())?.let { "${it.width}x${it.height}, ${it.levels.size} mips" } ?: "NOT LOADED"}")
         val meshes = MeshFetcher(http, scope, { caps["GetMesh2"] ?: caps["GetMesh"] })
         val sculpts = SculptFetcher(http, scope, { caps["GetTexture"] })
-        for (o in objs) { val sc = o.sculpt ?: continue; if (sc.kind == SculptKind.MESH) meshes.request(sc.assetId) else sculpts.request(sc.assetId) }
+        for (o in objs) { val sc = o.sculpt ?: continue; if (sc.kind == SculptKind.MESH) meshes.request(sc.assetId.toBase()) else sculpts.request(sc.assetId.toBase()) }
         delay(8000)
         for (o in objs) {
             val sc = o.sculpt ?: continue
-            if (sc.kind == SculptKind.MESH) println("LIVE  mesh ${sc.assetId} -> ${meshes.peek(sc.assetId)?.let { m -> "${m.faces.size} faces, ${m.faces.sumOf { f -> f.indices.size / 3 }} tris" } ?: "NOT LOADED"}")
-            else println("LIVE  sculpt ${sc.assetId} -> ${sculpts.peek(sc.assetId)?.let { img -> "${Sculpt.build(img, sc.type).vertexCount} verts" } ?: "NOT LOADED"}")
+            if (sc.kind == SculptKind.MESH) println("LIVE  mesh ${sc.assetId} -> ${meshes.peek(sc.assetId.toBase())?.let { m -> "${m.faces.size} faces, ${m.faces.sumOf { f -> f.indices.size / 3 }} tris" } ?: "NOT LOADED"}")
+            else println("LIVE  sculpt ${sc.assetId} -> ${sculpts.peek(sc.assetId.toBase())?.let { img -> "${Sculpt.build(img, sc.type).vertexCount} verts" } ?: "NOT LOADED"}")
         }
         s.logout(); scope.cancel()
         assertTrue("geometry failures: $failures", failures.isEmpty())
@@ -127,23 +127,23 @@ class OpenSimLiveTest {
         println("LIVE distinct texture refs=${texIds.size}, held by archive=${texIds.count { it.held() }}")
         val texList = texIds.filter { it != FaceAppearance.BLANK_ID && it != FaceAppearance.NULL_ID && it.held() }.take(lim("TEXTURES", 200))
         val meshes = MeshFetcher(http, scope, { caps["GetMesh2"] ?: caps["GetMesh"] }); val sculpts = SculptFetcher(http, scope, { caps["GetTexture"] }); val textures = TextureFetcher(http, scope, { caps["GetTexture"] })
-        meshIds.forEach { meshes.request(it) }; sculptIds.forEach { sculpts.request(it) }; texList.forEach { textures.request(it.toBase()) }
-        fun done() = meshIds.all { meshes.peek(it) != null || meshes.failure(it) != null } && sculptIds.all { sculpts.peek(it) != null || sculpts.failure(it) != null } && texList.all { textures.peek(it.toBase()) != null || textures.failure(it.toBase()) != null }
+        meshIds.forEach { meshes.request(it.toBase()) }; sculptIds.forEach { sculpts.request(it.toBase()) }; texList.forEach { textures.request(it.toBase()) }
+        fun done() = meshIds.all { meshes.peek(it.toBase()) != null || meshes.failure(it.toBase()) != null } && sculptIds.all { sculpts.peek(it.toBase()) != null || sculpts.failure(it.toBase()) != null } && texList.all { textures.peek(it.toBase()) != null || textures.failure(it.toBase()) != null }
         val a0 = System.currentTimeMillis()
         while (!done() && System.currentTimeMillis() - a0 < 300_000) delay(500)
         println("LIVE assets waited ${(System.currentTimeMillis() - a0) / 1000}s, finished=${done()}")
-        val mOk = meshIds.count { meshes.peek(it) != null }; val mFail = meshIds.mapNotNull { meshes.failure(it)?.toString() }
-        println("LIVE meshes: requested ${meshIds.size}, decoded $mOk, failed ${mFail.size}, pending ${meshIds.size - mOk - mFail.size}; triangles=${meshIds.sumOf { meshes.peek(it)?.faces?.sumOf { f -> f.indices.size / 3 } ?: 0 }}; failures: ${mFail.groupingBy { it.take(90) }.eachCount().entries.take(5)}")
-        val decoded = meshIds.mapNotNull { meshes.peek(it) }
+        val mOk = meshIds.count { meshes.peek(it.toBase()) != null }; val mFail = meshIds.mapNotNull { meshes.failure(it.toBase())?.toString() }
+        println("LIVE meshes: requested ${meshIds.size}, decoded $mOk, failed ${mFail.size}, pending ${meshIds.size - mOk - mFail.size}; triangles=${meshIds.sumOf { meshes.peek(it.toBase())?.faces?.sumOf { f -> f.indices.size / 3 } ?: 0 }}; failures: ${mFail.groupingBy { it.take(90) }.eachCount().entries.take(5)}")
+        val decoded = meshIds.mapNotNull { meshes.peek(it.toBase()) }
         val rigged = decoded.filter { it.hasSkin }
         println("LIVE rigged meshes: ${rigged.size} of ${decoded.size} decoded declare a rig; rig decoded for ${rigged.count { it.skin != null }}; " +
             "weights usable on ${rigged.count { m -> m.faces.isNotEmpty() && m.faces.all { it.isRigged } }}; " +
             "non-standard joints seen: ${rigged.flatMap { it.skin?.unknownJoints.orEmpty() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(8)}")
-        println("LIVE failing mesh ids: ${meshIds.filter { meshes.failure(it) != null }}")
+        println("LIVE failing mesh ids: ${meshIds.filter { meshes.failure(it.toBase()) != null }}")
         println("LIVE failing texture ids: ${texList.filter { textures.failure(it.toBase()) != null }}")
         val tOk = texList.count { textures.peek(it.toBase()) != null }; val tFail = texList.mapNotNull { textures.failure(it.toBase())?.toString() }
         println("LIVE textures: requested ${texList.size}, decoded $tOk, failed ${tFail.size}; sizes=${texList.mapNotNull { textures.peek(it.toBase()) }.groupingBy { "${it.width}x${it.height}" }.eachCount().entries.sortedByDescending { it.value }.take(6)}; failures: ${tFail.groupingBy { it.take(90) }.eachCount().entries.take(5)}")
-        val sOk = sculptIds.count { sculpts.peek(it) != null }; val sFail = sculptIds.mapNotNull { sculpts.failure(it)?.toString() }
+        val sOk = sculptIds.count { sculpts.peek(it.toBase()) != null }; val sFail = sculptIds.mapNotNull { sculpts.failure(it.toBase())?.toString() }
         println("LIVE sculpt maps: requested ${sculptIds.size}, decoded $sOk, failed ${sFail.size}; failures: ${sFail.groupingBy { it.take(90) }.eachCount().entries.take(5)}")
         s.logout(); scope.cancel()
         assertTrue("geometry failures: ${geoFail.take(5)}", geoFail.isEmpty())

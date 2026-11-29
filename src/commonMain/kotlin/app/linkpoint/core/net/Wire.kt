@@ -2,8 +2,7 @@ package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.io.ByteArrayBuilder
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import app.linkpoint.core.io.ByteCursor
 
 /** Packet header flag bits of the Second Life UDP protocol. */
 object PacketFlags {
@@ -236,7 +235,7 @@ class WireWriter {
     fun u32(v: Long) = apply { for (s in 0..24 step 8) out.writeByte(((v ushr s) and 0xFF).toInt()) }
     fun s32(v: Int) = u32(v.toLong() and 0xFFFFFFFFL)
     fun u64(v: Long) = apply { for (s in 0..56 step 8) out.writeByte(((v ushr s) and 0xFF).toInt()) }
-    fun f32(v: Float) = s32(java.lang.Float.floatToIntBits(v))
+    fun f32(v: Float) = s32(v.toBits())
     fun uuid(v: Uuid) = apply {
         // UUIDs travel as 16 raw bytes, most significant first.
         for (s in 56 downTo 0 step 8) out.writeByte(((v.mostSignificantBits ushr s) and 0xFF).toInt())
@@ -256,29 +255,30 @@ class WireWriter {
 
 /** Little-endian field reader for message bodies. Throws [IllegalArgumentException] on truncated data. */
 class WireReader(bytes: ByteArray) {
-    private val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-    val remaining: Int get() = buf.remaining()
+    // Seam #6: the common cursor replaces the LE ByteBuffer (docs/BYTEBUFFER-SEAM-DESIGN.md).
+    private val cur = ByteCursor(bytes, truncatedMessage = "Truncated message")
+    val remaining: Int get() = cur.remaining
 
     private inline fun <T> guard(n: Int, f: () -> T): T {
-        require(buf.remaining() >= n) { "Truncated message" }
+        require(cur.remaining >= n) { "Truncated message" }
         return f()
     }
-    fun u8() = guard(1) { buf.get().toInt() and 0xFF }
+    fun u8() = guard(1) { cur.u8() }
     fun bool() = u8() != 0
-    fun u16() = guard(2) { buf.short.toInt() and 0xFFFF }
-    fun s16() = guard(2) { buf.short.toInt() }
-    fun u32() = guard(4) { buf.int.toLong() and 0xFFFFFFFFL }
-    fun s32() = guard(4) { buf.int }
-    fun u64() = guard(8) { buf.long }
-    fun f32() = guard(4) { buf.float }
+    fun u16() = guard(2) { cur.u16LE() }
+    fun s16() = guard(2) { cur.s16LE() }
+    fun u32() = guard(4) { cur.u32LE() }
+    fun s32() = guard(4) { cur.s32LE() }
+    fun u64() = guard(8) { cur.u64LE() }
+    fun f32() = guard(4) { cur.f32LE() }
     fun uuid(): Uuid = guard(16) {
         var msb = 0L; var lsb = 0L
-        repeat(8) { msb = (msb shl 8) or (buf.get().toLong() and 0xFF) }
-        repeat(8) { lsb = (lsb shl 8) or (buf.get().toLong() and 0xFF) }
+        repeat(8) { msb = (msb shl 8) or cur.u8().toLong() }
+        repeat(8) { lsb = (lsb shl 8) or cur.u8().toLong() }
         Uuid(msb, lsb)
     }
     fun vec3(): FloatArray = floatArrayOf(f32(), f32(), f32())
-    fun bytes(n: Int): ByteArray = guard(n) { ByteArray(n).also { buf.get(it) } }
+    fun bytes(n: Int): ByteArray = guard(n) { cur.bytes(n) }
     fun str1(): String = text(bytes(u8()))
     fun str2(): String = text(bytes(u16()))
     fun bin1(): ByteArray = bytes(u8())
