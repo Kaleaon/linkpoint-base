@@ -574,7 +574,14 @@ order.*
   cross-checks); non-socket suite 385 tests, all passing.
 - Populate `androidMain` and switch Linkpoint-Android to consume the
   base (its own `core/` retires only when the base's Android target
-  passes the same test suite).
+  passes the same test suite). **androidMain population CLAIMED
+  (main session at Joe's direction, 2026-11-28) — IN PROGRESS:** the
+  four expects audited per target; the population half of this item
+  lands in this chunk, including the RESOURCE-LOADER-DESIGN §7.3
+  answer (do the bundled presets reach the AAR?). The switchover
+  half (Linkpoint-Android consuming the base, its `core/` retiring
+  on the same-suite gate) remains a later chunk, worked with the
+  Android side; no Linkpoint-Android edits in this chunk.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
