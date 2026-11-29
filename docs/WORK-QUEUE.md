@@ -1049,6 +1049,17 @@ order.*
   resolve through `nameStore` (U-17); USD equivalents and
   category labels are shell presentation (the protocol carries a
   transaction-type code and a description, not a category).
+- **U-22 AIS3 inventory wiring (design §14) — IN PROGRESS
+  2026-11-29 (main session).** Wire the core's AIS3 inventory
+  mutations into the session, add the missing rename / update /
+  link operations and the UDP `MoveInventoryItem` /
+  `MoveInventoryFolder` messages, and replace the log-only UDP
+  fallback stub with real packets — under the Lumiya-proven
+  fallback policy (design §8; lumiya-repair/AIS3-DESIGN.md §6):
+  cap absent → UDP; AIS3 failure on an idempotent field-set op →
+  UDP re-issue; AIS3 failure on a non-idempotent op → no blind
+  fallback, refresh + surface. Moves stay UDP (official-viewer
+  parity).
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
