@@ -11,6 +11,7 @@ import app.linkpoint.core.inventory.AisAlreadyGoneException
 import app.linkpoint.core.inventory.AisClient
 import app.linkpoint.core.inventory.AisHttpException
 import app.linkpoint.core.inventory.HttpAisTransport
+import app.linkpoint.core.inventory.InventoryOrphans
 import app.linkpoint.core.inventory.InventoryRepository
 import app.linkpoint.core.inventory.UdpInventoryDataSource
 import app.linkpoint.core.model.*
@@ -104,6 +105,22 @@ class ViewerSession(
     val rawMessages: SharedFlow<Received> = _raw
     private val _inventory = MutableStateFlow(InventoryState())
     val inventory: StateFlow<InventoryState> = _inventory
+    private val _orphanedItems = MutableStateFlow<List<InventoryItem>>(emptyList())
+    /**
+     * The inventory items orphan recovery (U-23) has found and
+     * recovered this session — their records as they arrived,
+     * with the broken parent they carried. Recovery is the
+     * viewer's: automatic, at login and whenever fetched
+     * content lands parentless, and the recovered items
+     * themselves live under Lost and Found in [inventory].
+     * A shell can use this to show a "recovered into Lost and
+     * Found" note; it is a per-login record, cleared by the
+     * next [connect].
+     */
+    val orphanedItems: StateFlow<List<InventoryItem>> = _orphanedItems
+    private val _orphanedFolders = MutableStateFlow<List<InventoryFolder>>(emptyList())
+    /** The folders orphan recovery has found and re-filed this session; see [orphanedItems]. */
+    val orphanedFolders: StateFlow<List<InventoryFolder>> = _orphanedFolders
     private val _groups = MutableStateFlow<List<GroupInfo>>(emptyList())
     val groups: StateFlow<List<GroupInfo>> = _groups
     private val _parcel = MutableStateFlow<ParcelInfo?>(null)
@@ -259,7 +276,8 @@ class ViewerSession(
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); conversationStore.clear(); transactionHistory.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
-        capsSettled = CompletableDeferred(); offlineMessagesRequested = false
+        capsSettled = CompletableDeferred(); offlineMessagesRequested = false; orphanRecoveryDone = false
+        _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
             login = result
@@ -281,6 +299,7 @@ class ViewerSession(
             circuit?.send(Messages.moneyBalanceRequest(agentId, sessionId))
             circuit?.send(Messages.muteListRequest(agentId, sessionId))
             jobs += scope.launch { retrieveOfflineMessages() }
+            jobs += scope.launch { recoverOrphansAtLogin() }
         } catch (e: Throwable) {
             teardown()
             throw e
@@ -1682,61 +1701,288 @@ class ViewerSession(
         val request = Llsd.toXml(mapOf("folders" to listOf(mapOf("folder_id" to folderId, "owner_id" to agentId, "fetch_folders" to true, "fetch_items" to true, "sort_order" to 1))))
         val r = http.post(cap, request.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 60_000)
         if (!r.ok) throw HttpException("Inventory service answered HTTP ${r.status}", r.status)
-        val folders = Llsd.parseXml(r.body).asLlsdMap()?.get("folders").asLlsdList().orEmpty()
-        var folderUpdates = emptyList<InventoryFolder>()
-        val newItems = HashMap<Uuid, List<InventoryItem>>()
-        for (f in folders) {
-            val fm = f.asLlsdMap() ?: continue
-            val fid = (fm["folder_id"] as? Uuid) ?: continue
-            folderUpdates = folderUpdates + fm["categories"].asLlsdList().orEmpty().mapNotNull { c ->
+        applyFetchReply(parseFetchGroups(Llsd.parseXml(r.body)), lostOnly = false)
+    }
+
+    /** One folder group of a descendents-shaped reply, parsed: the group folder, its categories and its items. */
+    private class FetchedFolderGroup(val folderId: Uuid, val categories: List<InventoryFolder>, val items: List<InventoryItem>)
+
+    /** Parse the `folders` array of a FetchInventoryDescendents2-shaped reply body. */
+    private fun parseFetchGroups(root: Any?): List<FetchedFolderGroup> {
+        val folders = root.asLlsdMap()?.get("folders").asLlsdList().orEmpty()
+        return folders.mapNotNull { f ->
+            val fm = f.asLlsdMap() ?: return@mapNotNull null
+            val fid = (fm["folder_id"] as? Uuid) ?: return@mapNotNull null
+            val categories = fm["categories"].asLlsdList().orEmpty().mapNotNull { c ->
                 val cm = c.asLlsdMap() ?: return@mapNotNull null
                 InventoryFolder(cm["category_id"] as? Uuid ?: return@mapNotNull null, (cm["parent_id"] as? Uuid) ?: fid, cm["name"]?.toString() ?: "", (cm["type_default"] as? Number)?.toInt() ?: -1, (cm["version"] as? Number)?.toInt() ?: 0)
             }
-            newItems[fid] = fm["items"].asLlsdList().orEmpty().mapNotNull { i ->
+            val items = fm["items"].asLlsdList().orEmpty().mapNotNull { i ->
                 val im = i.asLlsdMap() ?: return@mapNotNull null
-                // The full item record (U-22): the descendents reply
-                // carries permissions / sale_info / flags / created_at
-                // alongside the identity fields, and the model now
-                // holds them all — the UDP UpdateInventoryItem
-                // fallback writes the whole record, so a fetch that
-                // dropped them would corrupt an item on rename.
-                // Shapes are read defensively (flags also arrives as
-                // a 4-byte big-endian binary in AIS3-shaped replies;
-                // sale_type as its FOR_SALE_NAMES string there).
-                val perms = im["permissions"].asLlsdMap()
-                val sale = im["sale_info"].asLlsdMap()
-                InventoryItem(
-                    (im["item_id"] as? Uuid) ?: return@mapNotNull null, (im["parent_id"] as? Uuid) ?: fid, im["name"]?.toString() ?: "",
-                    (im["type"] as? Number)?.toInt() ?: -1, (im["inv_type"] as? Number)?.toInt() ?: -1, im["desc"]?.toString() ?: "",
-                    (im["asset_id"] as? Uuid)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
-                    creatorId = (perms?.get("creator_id") as? Uuid) ?: Uuid.ZERO,
-                    ownerId = (perms?.get("owner_id") as? Uuid) ?: Uuid.ZERO,
-                    groupId = (perms?.get("group_id") as? Uuid) ?: Uuid.ZERO,
-                    baseMask = (perms?.get("base_mask") as? Number)?.toInt() ?: 0,
-                    ownerMask = (perms?.get("owner_mask") as? Number)?.toInt() ?: 0,
-                    groupMask = (perms?.get("group_mask") as? Number)?.toInt() ?: 0,
-                    everyoneMask = (perms?.get("everyone_mask") as? Number)?.toInt() ?: 0,
-                    nextOwnerMask = (perms?.get("next_owner_mask") as? Number)?.toInt() ?: 0,
-                    groupOwned = (perms?.get("is_owner_group") as? Boolean) ?: false,
-                    flags = when (val f = im["flags"]) {
-                        is Number -> f.toInt()
-                        is ByteArray -> f.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
-                        else -> 0
-                    },
-                    saleType = when (val s = sale?.get("sale_type")) {
-                        is Number -> s.toInt()
-                        is String -> SALE_TYPE_NAMES.indexOf(s).takeIf { it >= 0 } ?: 0
-                        else -> 0
-                    },
-                    salePrice = (sale?.get("sale_price") as? Number)?.toInt() ?: 0,
-                    creationDate = (im["created_at"] as? Number)?.toInt() ?: 0,
-                )
+                parseFetchedItem(im, fid)
             }.sortedBy { it.name.lowercase() }
+            FetchedFolderGroup(fid, categories, items)
         }
+    }
+
+    /**
+     * Parse one fetched item map (the descendents / AIS3 item
+     * shape), with [fallbackParent] when the map carries no
+     * parent. The full item record (U-22): the reply carries
+     * permissions / sale_info / flags / created_at alongside the
+     * identity fields, and the model holds them all — the UDP
+     * UpdateInventoryItem fallback writes the whole record, so a
+     * fetch that dropped them would corrupt an item on rename.
+     * Shapes are read defensively (flags also arrives as a
+     * 4-byte big-endian binary in AIS3-shaped replies; sale_type
+     * as its FOR_SALE_NAMES string there).
+     */
+    private fun parseFetchedItem(im: Map<String, Any?>, fallbackParent: Uuid): InventoryItem? {
+        val perms = im["permissions"].asLlsdMap()
+        val sale = im["sale_info"].asLlsdMap()
+        return InventoryItem(
+            (im["item_id"] as? Uuid) ?: return null, (im["parent_id"] as? Uuid) ?: fallbackParent, im["name"]?.toString() ?: "",
+            (im["type"] as? Number)?.toInt() ?: -1, (im["inv_type"] as? Number)?.toInt() ?: -1, im["desc"]?.toString() ?: "",
+            (im["asset_id"] as? Uuid)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
+            creatorId = (perms?.get("creator_id") as? Uuid) ?: Uuid.ZERO,
+            ownerId = (perms?.get("owner_id") as? Uuid) ?: Uuid.ZERO,
+            groupId = (perms?.get("group_id") as? Uuid) ?: Uuid.ZERO,
+            baseMask = (perms?.get("base_mask") as? Number)?.toInt() ?: 0,
+            ownerMask = (perms?.get("owner_mask") as? Number)?.toInt() ?: 0,
+            groupMask = (perms?.get("group_mask") as? Number)?.toInt() ?: 0,
+            everyoneMask = (perms?.get("everyone_mask") as? Number)?.toInt() ?: 0,
+            nextOwnerMask = (perms?.get("next_owner_mask") as? Number)?.toInt() ?: 0,
+            groupOwned = (perms?.get("is_owner_group") as? Boolean) ?: false,
+            flags = when (val f = im["flags"]) {
+                is Number -> f.toInt()
+                is ByteArray -> f.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
+                else -> 0
+            },
+            saleType = when (val s = sale?.get("sale_type")) {
+                is Number -> s.toInt()
+                is String -> SALE_TYPE_NAMES.indexOf(s).takeIf { it >= 0 } ?: 0
+                else -> 0
+            },
+            salePrice = (sale?.get("sale_price") as? Number)?.toInt() ?: 0,
+            creationDate = (im["created_at"] as? Number)?.toInt() ?: 0,
+        )
+    }
+
+    /**
+     * File a parsed descendents-shaped reply into the local
+     * model, running orphan recovery (U-23) over what it
+     * carried. Normal filing replaces each fetched folder's
+     * contents wholesale, so deleted items disappear. Two
+     * diversions run first, the viewer's rules (see
+     * [InventoryOrphans]):
+     *
+     * - A group whose folder id is the null id is the lost
+     *   group: everything in it is parentless by construction.
+     * - Any other item whose parent is null or names no known
+     *   folder is a lost item.
+     *
+     * Lost items are filed into Lost and Found (the root when
+     * the skeleton carries no Lost and Found folder; left
+     * recorded-but-unmoved when neither exists), the grid is
+     * told with MoveInventoryItem, and the arrivals are
+     * recorded in [orphanedItems]. Categories the reply carried
+     * join the folder map, and any of them the skeleton rules
+     * call orphaned are re-filed by [applyFolderRecovery].
+     *
+     * With [lostOnly] (the login lost-items fetch) the reply is
+     * mined for lost entries only: normally-parented content is
+     * not merged and no folder is marked loaded — that fetch
+     * asks the service a different question than "what is in
+     * this folder", and re-filing its answer wholesale could
+     * revert fresher local state.
+     */
+    private fun applyFetchReply(groups: List<FetchedFolderGroup>, lostOnly: Boolean) {
+        val before = _inventory.value
+        val carriedCategories = groups.flatMap { it.categories }
+        // The folder set the reply's parents are judged against:
+        // the model so far, the categories this reply carries,
+        // and the root (which counts as known even before its
+        // own folder record lands).
+        val known = before.folders.keys + carriedCategories.map { it.id } +
+            groups.map { it.folderId }.filter { it != Uuid.ZERO } + listOfNotNull(before.rootId)
+        val lostItems = mutableListOf<InventoryItem>()
+        val filedItems = HashMap<Uuid, List<InventoryItem>>()
+        for (g in groups) {
+            if (g.folderId == Uuid.ZERO) {
+                lostItems += g.items
+                continue
+            }
+            for (item in g.items) {
+                if (item.parentId == Uuid.ZERO || (item.parentId != g.folderId && item.parentId !in known)) {
+                    lostItems += item
+                } else if (!lostOnly) {
+                    filedItems[g.folderId] = filedItems[g.folderId].orEmpty() + item
+                }
+            }
+        }
+        val lostAndFoundId = (before.folders.values + carriedCategories)
+            .firstOrNull { it.typeDefault == InventoryOrphans.FT_LOST_AND_FOUND }?.id
+        val filingTarget = lostAndFoundId ?: before.rootId
         _inventory.update { st ->
-            // Replace the folder's contents wholesale rather than merging, so deleted items disappear.
-            st.copy(folders = st.folders + folderUpdates.associateBy { it.id }, items = st.items + newItems, loaded = st.loaded + newItems.keys)
+            var items = st.items
+            if (!lostOnly) items = items + filedItems
+            if (lostItems.isNotEmpty() && filingTarget != null) {
+                val lostIds = lostItems.map { it.id }.toSet()
+                items = items.mapValues { (key, list) ->
+                    if (key == filingTarget) list else list.filterNot { it.id in lostIds }
+                }
+                val recovered = lostItems.map { it.copy(parentId = filingTarget) }
+                items = items + (filingTarget to (items[filingTarget].orEmpty() + recovered)
+                    .distinctBy { it.id }.sortedBy { it.name.lowercase() })
+            }
+            st.copy(
+                folders = st.folders + carriedCategories.associateBy { it.id },
+                items = items,
+                loaded = if (lostOnly) st.loaded else st.loaded + filedItems.keys,
+            )
         }
+        if (lostItems.isNotEmpty()) {
+            _orphanedItems.update { (it + lostItems).distinctBy { d -> d.id } }
+            if (filingTarget != null) {
+                // The wire half of the move only: the state filing
+                // above already placed the records under the
+                // target, and the session's moveInventoryItem
+                // would file them a second time (its local update
+                // assumes the item still sits under its old parent).
+                val repo = inventoryRepository()
+                for (item in lostItems) repo.moveItem(item.id, filingTarget)
+            }
+        }
+        if (carriedCategories.isNotEmpty()) {
+            val now = _inventory.value
+            val orphans = InventoryOrphans.findOrphanedFolders(now.folders, now.rootId)
+                .filter { candidate -> carriedCategories.any { it.id == candidate.id } }
+            applyFolderRecovery(orphans)
+        }
+    }
+
+    /**
+     * Re-file orphaned [orphans] (records as detected, with
+     * their broken parents) by the viewer's filing rule —
+     * [InventoryOrphans.filingFor] — recording them in
+     * [orphanedFolders] and telling the grid with
+     * MoveInventoryFolder. An orphan with nowhere honest to go
+     * (no Lost and Found and no root in the model) stays
+     * recorded and unmoved.
+     */
+    private fun applyFolderRecovery(orphans: List<InventoryFolder>) {
+        if (orphans.isEmpty()) return
+        val st = _inventory.value
+        val lostAndFoundId = st.folders.values
+            .firstOrNull { it.typeDefault == InventoryOrphans.FT_LOST_AND_FOUND }?.id
+        _orphanedFolders.update { (it + orphans).distinctBy { d -> d.id } }
+        for (folder in orphans) {
+            when (val filing = InventoryOrphans.filingFor(folder, lostAndFoundId, st.rootId)) {
+                is InventoryOrphans.Filing.MoveTo -> moveInventoryFolder(folder.id, filing.parentId)
+                InventoryOrphans.Filing.NullParent ->
+                    _inventory.update { s -> s.copy(folders = s.folders + (folder.id to folder.copy(parentId = null))) }
+                null -> Unit
+            }
+        }
+    }
+
+    private var orphanRecoveryDone = false
+
+    /**
+     * The login-time orphan pass (U-23), run once per
+     * connection after the capabilities settle — the viewer's
+     * order: `loadSkeleton`'s lost-category filing over the
+     * login skeleton, then `findLostItems()` (llstartup's
+     * DEV-17797 step) for the items only the service knows are
+     * parentless. Best-effort by design: a failure here must
+     * never cost the session its login, and [fetchLostItems]
+     * stays available for a shell to retry.
+     */
+    private suspend fun recoverOrphansAtLogin() {
+        if (orphanRecoveryDone) return
+        orphanRecoveryDone = true
+        // Bounded wait, as in retrieveOfflineMessages: a region
+        // whose capability fetch never settles still gets its
+        // skeleton pass rather than none.
+        withTimeoutOrNull(20_000) { capsSettled.await() }
+        if (_state.value != ConnectionState.CONNECTED) return
+        try {
+            val st = _inventory.value
+            applyFolderRecovery(InventoryOrphans.findOrphanedFolders(st.folders, st.rootId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The skeleton pass is best-effort; see the KDoc.
+        }
+        try {
+            fetchLostItems()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The lost-items fetch is best-effort; see the KDoc.
+        }
+    }
+
+    /**
+     * Fetch the items the inventory service itself holds as
+     * parentless and recover them into Lost and Found — the
+     * viewer's `findLostItems()`: a GET on the AIS3 cap's
+     * `/orphans` resource where the region offers
+     * InventoryAPIv3, otherwise a FetchInventoryDescendents2
+     * request for the null folder (items only, no folders —
+     * the viewer's DEV-17797 request shape). Runs automatically
+     * once per login (see [recoverOrphansAtLogin]); a shell may
+     * call it again at any time. Recovered items are recorded
+     * in [orphanedItems]. Returns how many items this call
+     * recovered; 0 when the region offers no inventory fetch
+     * path at all.
+     */
+    suspend fun fetchLostItems(): Int {
+        requireConnected()
+        val caps = _capabilities.value
+        val aisCap = caps["InventoryAPIv3"]
+        if (aisCap != null) {
+            val r = http.get("$aisCap/orphans", mapOf("Accept" to "application/llsd+xml"), 60_000)
+            if (!r.ok) throw HttpException("Orphan service answered HTTP ${r.status}", r.status)
+            val embedded = Llsd.parseXml(r.body).asLlsdMap()?.get("_embedded").asLlsdMap() ?: return 0
+            val categories = embeddedEntries(embedded["categories"]).mapNotNull { cm ->
+                val id = (cm["category_id"] as? Uuid) ?: (cm["id"] as? Uuid) ?: return@mapNotNull null
+                InventoryFolder(id, (cm["parent_id"] as? Uuid) ?: Uuid.ZERO, cm["name"]?.toString() ?: "", (cm["type_default"] as? Number)?.toInt() ?: -1, (cm["version"] as? Number)?.toInt() ?: 0)
+            }
+            val items = embeddedEntries(embedded["items"]).mapNotNull { im ->
+                val item = parseFetchedItem(im, Uuid.ZERO) ?: return@mapNotNull null
+                // An AIS link's target rides in linked_id rather
+                // than asset_id; the record's asset id is its target.
+                val linked = (im["linked_id"] as? Uuid)
+                if (item.assetId == null && linked != null) item.copy(assetId = linked) else item
+            }
+            // The orphans answer is the service's parentless set:
+            // judge each item against the known tree (the
+            // viewer's AIS parse files the null-parent ones as
+            // lost and routes the rest through the normal add
+            // path, which lostOnly deliberately does not merge),
+            // and hand the lost ones over as the null group.
+            val knownNow = _inventory.value.folders.keys + categories.map { it.id } +
+                listOfNotNull(_inventory.value.rootId)
+            val lost = items.filter { it.parentId == Uuid.ZERO || it.parentId !in knownNow }
+            val beforeCount = _orphanedItems.value.size
+            applyFetchReply(listOf(FetchedFolderGroup(Uuid.ZERO, categories, lost)), lostOnly = true)
+            return _orphanedItems.value.size - beforeCount
+        }
+        val cap = caps["FetchInventoryDescendents2"] ?: return 0
+        val request = Llsd.toXml(mapOf("folders" to listOf(mapOf("folder_id" to Uuid.ZERO, "owner_id" to agentId, "fetch_folders" to false, "fetch_items" to true, "sort_order" to 1))))
+        val r = http.post(cap, request.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 60_000)
+        if (!r.ok) throw HttpException("Inventory service answered HTTP ${r.status}", r.status)
+        val beforeCount = _orphanedItems.value.size
+        applyFetchReply(parseFetchGroups(Llsd.parseXml(r.body)), lostOnly = true)
+        return _orphanedItems.value.size - beforeCount
+    }
+
+    /** The entry maps of an AIS `_embedded` collection: a map keyed by id, or a list. */
+    private fun embeddedEntries(value: Any?): List<Map<String, Any?>> = when (value) {
+        is Map<*, *> -> value.values.mapNotNull { it.asLlsdMap() }
+        is List<*> -> value.mapNotNull { it.asLlsdMap() }
+        else -> emptyList()
     }
 
     // ---- inventory mutations (U-22) ------------------------------------------------------------

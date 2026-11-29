@@ -1139,16 +1139,92 @@ order.*
     are platform-refused, so mutations take the UDP path
     automatically unless the shell injects an Http that can
     send PATCH/COPY.
-- **U-23 Inventory orphan recovery (design §14) — IN PROGRESS
-  (main session, 2026-11-29).** The viewer's orphan handling,
-  which this core does not have at all: detection over the
-  login skeleton and fetched content, the login-time lost-items
-  fetch (AIS `/orphans`, else the null-folder descendents
-  fetch), and recovery into Lost and Found with the grid told
-  via the U-22 Move messages. Reference behaviour established
-  from the official viewer + Firestorm (identical) and
-  LibreMetaverse (passive store, AIS fetch only — the viewer
-  wins) before any design; the landing note records it.
+- **U-23 Inventory orphan recovery (design §14) — LANDED
+  2026-11-29 (main session).** The viewer's orphan handling,
+  absent from this core until now. Reference behaviour,
+  established from sources before design (official viewer
+  @ develop, fetched 2026-11-29; Firestorm identical in every
+  particular checked; LibreMetaverse disagrees — see below):
+  a category is "lost" when its parent is not a known category
+  or is null on a non-root folder (`loadSkeleton`); an item is
+  lost when its parent is null or unknown (`updateItem`, the
+  AIS parse's lost set, the descendents handler's null-folder
+  group); recovery files items into Lost and Found (folder
+  type 16) and categories by preferred type (none → Lost and
+  Found, root type → null parent, protected → the root), and
+  the grid is told in every case (MoveInventoryItem /
+  MoveInventoryFolder, Stamp=false — `updateParentOnServer`).
+  Detection runs at skeleton load, continuously at item-add
+  time, and once per login as a dedicated fetch —
+  `LLStartUp`'s `findLostItems()` step (DEV-17797): AIS
+  `GET {InventoryAPIv3}/orphans`, else a descendents request
+  for the null folder (items only). LibreMetaverse does no
+  local recovery (its store parks unknown-parent nodes under
+  placeholder parents and waits; it does have the AIS
+  `/orphans` GET) — the viewer wins the disagreement.
+  - Built: `core/inventory/InventoryOrphans.kt` — the pure
+    detection + filing rules over the core's model, with two
+    guards recorded as this core's extension (self-parented
+    folders and parent-cycle members are orphans too: this
+    model is walked by parent id, where both are exactly as
+    unreachable as a missing parent; a folder whose chain
+    merely enters a cycle, or whose parent is itself an
+    orphan, is NOT flagged — the subtree follows its parent).
+    `ViewerSession` wiring: `orphanedItems` /
+    `orphanedFolders` flows (the per-login recovery record,
+    pre-move records, for a shell's recovered-items surface);
+    a once-per-login job after caps settle (skeleton pass,
+    then the lost-items fetch; best-effort, mirroring the
+    offline-IM job); orphan diversion inside the descendents
+    reply processing (the null group is the lost group; any
+    item parented null/unknown is lost; categories a reply
+    carries are judged by the skeleton rules) — with the
+    fetch's reply parsing factored into shared helpers the
+    AIS path also uses; public `fetchLostItems()` (AIS
+    `/orphans` first, else the null-folder descendents
+    request in the viewer's exact shape; lost-only filing, so
+    its answer never reverts fresher local state). One
+    implementation note: the item wire move goes through the
+    repository directly, because the state filing happens in
+    the reply processing and the session move's local update
+    assumes the item still sits under its old parent.
+  - Tests: suite 650 (was 637) — InventoryOrphansTest (11,
+    commonTest: missing/null/self parents, deep chain break
+    flagging only the break point, cycle members vs a
+    hanger-on, the filing rule by type, fallbacks, item
+    rules), OrphanRecoverySessionTest (2, scripted socket:
+    login recovery re-files both skeleton orphans and sends
+    both folder moves; the descendents lost fetch recovers
+    the null-group item with its move and does not
+    double-record on a repeat fetch; the AIS `/orphans`
+    answer recovers likewise). The full run's only failure
+    was the known load-dependent TextureTest flake (passes
+    on re-run; untouched code). Full linux_x64 native
+    compile clean (101 sources).
+  - Live (local OpenSim, seeded rows, removed afterwards;
+    account left at its original 20 folders / 12 items):
+    production login — the skeleton carried a seeded
+    bogus-parent folder, production detection flagged
+    exactly it, and the filing rule chose the grid's real
+    Lost and Found; the recovery moves for it and for a
+    seeded null-parent item were then sent with the
+    production builders (native helper, the tester's
+    circuit) and verified in inventory.db (both rows
+    re-parented to Lost and Found). Proven negative: the
+    grid offers no InventoryAPIv3 (the `/orphans` half rests
+    on LLSD-shape tests), and OpenSim's
+    FetchInvDescHandler serves the null-folder request an
+    EMPTY group by design — its source filters folder Zero
+    deliberately, naming this exact viewer request — so
+    descendents-path discovery rests on the scripted-socket
+    tests here; both discovery halves are pending a
+    Linden-grid session. A full-session live run remains
+    impossible in this VM (the handshake's UDP reply is
+    never delivered), as with U-15…U-22.
+  - Shell follow-ups: surface `orphanedItems` /
+    `orphanedFolders` as a recovered-into-Lost-and-Found
+    note; the recovered entries themselves already render
+    from `inventory` under Lost and Found.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
