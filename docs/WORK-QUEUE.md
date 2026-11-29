@@ -43,7 +43,7 @@ order.*
    Apple actual, no Ktor.
 4. **XML seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `org.w3c.dom` parsing (XML-RPC login, LLSD XML) to a
    common parser or expect/actual. Design landed as docs/XML-SEAM-DESIGN.md (session 210): hand-rolled common `XmlLite` parser, no library, no expect/actual DOMs; Base64 moves with this seam.
-5. **MessageDigest seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — expect/actual digests for login hashing. Design landed as docs/MESSAGE-DIGEST-SEAM-DESIGN.md (session 215): hand-rolled common MD5 + SHA-256, no expect/actual, no third-party lib; MD5 is wire-mandated, SHA-256 is a storage key.
+5. **MessageDigest seam** — IN PROGRESS (implementation: main session at Joe's direction, 2026-11-28; design + initial claim: goal:linkpoint-viewer-for-apple-platforms-continual-development, session 215) — expect/actual digests for login hashing. Design landed as docs/MESSAGE-DIGEST-SEAM-DESIGN.md (session 215): hand-rolled common MD5 + SHA-256, no expect/actual, no third-party lib; MD5 is wire-mandated, SHA-256 is a storage key.
 6. **ByteBuffer codec seam** — the message codec's `ByteBuffer` use to
    a common byte buffer abstraction.
 7. **java.time → kotlinx-datetime.**
