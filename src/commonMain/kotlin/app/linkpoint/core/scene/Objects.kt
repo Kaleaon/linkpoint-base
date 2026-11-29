@@ -64,6 +64,10 @@ data class SimObject(
     val rotation: Quat = Quat.IDENTITY,
     val params: PrimParams = PrimParams(),
     val textures: TextureEntry? = null,
+    /** Per-face base material ids from ExtraParams type 0x80, sparse: face index → material asset id; a face with no entry has no material. */
+    val materialIds: Map<Int, Uuid> = emptyMap(),
+    /** Per-face media texture ids (media overrides the base-colour texture when playing). */
+    val mediaTextureIds: List<Uuid> = emptyList(),
     val sculpt: SculptInfo? = null,
     val hasFlexible: Boolean = false,
     val text: String? = null,

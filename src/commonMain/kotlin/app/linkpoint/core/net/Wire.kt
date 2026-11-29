@@ -41,6 +41,8 @@ object Msg {
     val AvatarAnimation = high(20)
     val ParcelProperties = high(23)
     val SoundTrigger = high(29)
+    /** Per-face material overrides (GenericStreamingMessage, High 31): Method U16 + Data Variable 2; method 0x4175 carries the overrides. */
+    val GenericStreamingMessage = high(31)
     val ObjectAdd = medium(1)
     val MultipleObjectUpdate = medium(2)
     val RequestMultipleObjects = medium(3)
@@ -71,7 +73,11 @@ object Msg {
     val TeleportFailed = low(74)
     val ChatFromViewer = low(80)
     val AgentThrottle = low(81)
+    /** Delete objects by local id (ObjectDelete, Low 89): AgentData (Force BOOL) + one ObjectData block per id. */
+    val ObjectDelete = low(89)
     val ObjectShape = low(98)
+    /** Set an object's extra parameters (ObjectExtraParams, Low 99): one ObjectData block per object. */
+    val ObjectExtraParams = low(99)
     val ObjectSelect = low(110)
     val ObjectDeselect = low(111)
     val ObjectLink = low(115)
@@ -314,7 +320,10 @@ class WireWriter {
         for (s in 56 downTo 0 step 8) out.writeByte(((v.leastSignificantBits ushr s) and 0xFF).toInt())
     }
     fun vec3(x: Float, y: Float, z: Float) = apply { f32(x); f32(y); f32(z) }
-    /** A packed quaternion: x, y, z only; w is implied. */
+    /** A packed quaternion: x, y, z only; w is implied. A template LLQuaternion field is 12 bytes on the wire —
+     * the message system packs it (viewer lltemplatemessagebuilder.cpp addQuat: packToVector3, sizeof(LLVector3);
+     * libomv PacketSourceGenerator: LLQuaternion => 12, Quaternion(bytes, i, true), i += 12). F268.1 claimed
+     * four floats and was WITHDRAWN (F269.1): the 3-float form was correct all along. */
     fun quat(x: Float, y: Float, z: Float) = vec3(x, y, z)
     fun bytes(b: ByteArray) = apply { out.writeBytes(b) }
     /** Variable field with a 1-byte length. Text is NUL-terminated, as the simulator expects. */

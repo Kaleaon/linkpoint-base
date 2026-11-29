@@ -59,6 +59,55 @@ class MeshFetcher(
 }
 
 /**
+ * Downloads prim.mat material assets (design §6, step 2) from the
+ * region's ViewerAsset capability (`/?material_id=<uuid>`, asset type
+ * 57) and parses them into [GltfMaterial]s. Results (including
+ * failures) are remembered so a material is requested once.
+ */
+class MaterialFetcher(
+    private val http: Http,
+    private val scope: CoroutineScope,
+    private val capability: () -> String?,
+    maxConcurrent: Int = 4,
+) {
+    private val gate = Semaphore(maxConcurrent)
+    private val cache = SynchronizedMap<Uuid, Deferred<Result<GltfMaterial>>>()
+
+    /** The parsed material if it has arrived, null while pending, failed or unavailable. */
+    fun peek(id: Uuid): GltfMaterial? {
+        val d = cache[id] ?: return null
+        if (!d.isCompleted) return null
+        return d.getCompleted().getOrNull()
+    }
+
+    /** Start (or join) the download. Call every frame for visible materials; it is cheap once started. */
+    fun request(id: Uuid): Deferred<Result<GltfMaterial>>? {
+        cache[id]?.let { return it }
+        val cap = capability() ?: return null
+        val job = scope.async {
+            gate.withPermit {
+                runCatching {
+                    val sep = if (cap.contains('?')) '&' else '?'
+                    val r = http.get("$cap${sep}material_id=$id", emptyMap(), 60_000)
+                    if (!r.ok) throw HttpException("Material $id: HTTP ${r.status}", r.status)
+                    GltfMaterial.parseAsset(r.body)
+                }
+            }
+        }
+        val prior = cache.putIfAbsent(id, job)
+        if (prior != null) { job.cancel(); return prior }
+        return job
+    }
+
+    fun failure(id: Uuid): Throwable? {
+        val d = cache[id] ?: return null
+        return if (d.isCompleted) d.getCompleted().exceptionOrNull() else null
+    }
+
+    fun clear() { cache.clear() }
+}
+
+/**
  * Downloads sculpt maps (JPEG 2000 textures) and decodes them at the small size sculpt geometry
  * needs. The decoded image is kept so the same map can be turned into geometry for any sculpt type.
  */

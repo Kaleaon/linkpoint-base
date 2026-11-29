@@ -253,6 +253,13 @@ sealed class Incoming {
     data class UseCachedMuteList(val agentId: Uuid) : Incoming()
     /** A GenericMessage (Low 261): a method name and opaque parameter blobs. OpenSim answers an empty mute list this way ("emptymutelist"). */
     data class GenericMessage(val transactionId: Uuid, val method: String, val parameters: List<ByteArray>) : Incoming()
+    /**
+     * A GenericStreamingMessage (High 31): [method] is the U16 method
+     * id and [data] the Variable-2 payload. Method 0x4175 carries
+     * per-face glTF material overrides (LLSD Notation or binary);
+     * anything else arrives here too and the session counts it.
+     */
+    data class GenericStreaming(val method: Int, val data: ByteArray) : Incoming()
     /** One packet of an Xfer download (SendXferPacket, High 18); [packet] is the raw U32 — its top bit marks the last packet. */
     data class XferPacket(val id: ULong, val packet: Long, val data: ByteArray) : Incoming()
     /** The grid aborted an Xfer download (AbortXfer, Low 157); [result] is its error code. */
@@ -566,6 +573,69 @@ object Messages {
      */
     fun grantUserRights(agentId: Uuid, sessionId: Uuid, friendId: Uuid, rights: Int) =
         Outgoing(Msg.GrantUserRights, agentData(agentId, sessionId).u8(1).uuid(friendId).s32(rights).toByteArray(), true)
+
+    /**
+     * Rez a prim (ObjectAdd, Medium 1): the viewer's "build floaters"
+     * box — PCode 9 (prim), wood, a straight path and square profile
+     * at full size, at the end of the given ray. Defaults match the
+     * viewer's LLToolPlacer defaults; [state] is the ObjectData State
+     * byte (the grass species for a PCode-95 rez).
+     */
+    fun objectAdd(
+        agentId: Uuid, sessionId: Uuid, groupId: Uuid = Uuid.ZERO,
+        pcode: Int = 9, material: Int = 3, addFlags: Long = 0,
+        pathCurve: Int = 16, profileCurve: Int = 0,
+        pathBegin: Int = 0, pathEnd: Int = 100, pathScaleX: Int = 100, pathScaleY: Int = 100,
+        pathShearX: Int = 0, pathShearY: Int = 0, pathTwist: Int = 0, pathTwistBegin: Int = 0,
+        pathRadiusOffset: Int = 0, pathTaperX: Int = 0, pathTaperY: Int = 0, pathRevolutions: Int = 67,
+        pathSkew: Int = 0, profileBegin: Int = 0, profileEnd: Int = 100, profileHollow: Int = 0,
+        bypassRaycast: Int = 1, rayStartX: Float = 0f, rayStartY: Float = 0f, rayStartZ: Float = 0f,
+        rayEndX: Float, rayEndY: Float, rayEndZ: Float, rayTargetId: Uuid = Uuid.ZERO,
+        rayEndIsIntersection: Int = 0, scaleX: Float = 0.5f, scaleY: Float = 0.5f, scaleZ: Float = 0.5f,
+        rotationX: Float = 0f, rotationY: Float = 0f, rotationZ: Float = 0f, state: Int = 0,
+    ) = Outgoing(
+        Msg.ObjectAdd,
+        agentData(agentId, sessionId).uuid(groupId)
+            .u8(pcode).u8(material).u32(addFlags)
+            .u8(pathCurve).u8(profileCurve)
+            .u16(pathBegin).u16(pathEnd).u8(pathScaleX).u8(pathScaleY)
+            .u8(pathShearX).u8(pathShearY).u8(pathTwist).u8(pathTwistBegin)
+            .u8(pathRadiusOffset).u8(pathTaperX).u8(pathTaperY).u8(pathRevolutions).u8(pathSkew)
+            .u16(profileBegin).u16(profileEnd).u16(profileHollow)
+            .u8(bypassRaycast).vec3(rayStartX, rayStartY, rayStartZ).vec3(rayEndX, rayEndY, rayEndZ)
+            .uuid(rayTargetId).u8(rayEndIsIntersection)
+            // Rotation is a template LLQuaternion: 12 bytes, packed x/y/z, w implied (F269.2 — F267.1's 4-float
+            // form was the identical mistake as F268.1, withdrawn the same way).
+            .vec3(scaleX, scaleY, scaleZ).vec3(rotationX, rotationY, rotationZ).u8(state)
+            .toByteArray(),
+        true,
+    )
+
+    /**
+     * Set an object's extra parameters (ObjectExtraParams, Low 99):
+     * one ObjectData block — the local id, the [paramType] (0x80 is
+     * PARAMS_RENDER_MATERIAL, whose [paramData] is the
+     * LLRenderMaterialParams payload), whether the parameter is in use,
+     * and the payload itself.
+     */
+    fun objectExtraParams(
+        agentId: Uuid, sessionId: Uuid, objectLocalId: Long, paramType: Int, paramInUse: Boolean, paramData: ByteArray,
+    ) = Outgoing(
+        Msg.ObjectExtraParams,
+        agentData(agentId, sessionId).u8(1).u32(objectLocalId).u16(paramType).bool(paramInUse).u32(paramData.size.toLong()).bin1(paramData).toByteArray(),
+        true,
+    )
+
+    /**
+     * Delete objects by local id (ObjectDelete, Low 89): AgentData with
+     * the [force] flag (a god trying to force the delete), then one
+     * ObjectData block per id.
+     */
+    fun objectDelete(agentId: Uuid, sessionId: Uuid, localIds: List<Long>, force: Boolean = false): Outgoing {
+        val w = agentData(agentId, sessionId).bool(force).u8(localIds.size)
+        localIds.forEach { w.u32(it) }
+        return Outgoing(Msg.ObjectDelete, w.toByteArray(), true)
+    }
 
     fun uuidNameRequest(ids: List<Uuid>): Outgoing {
         require(ids.size in 1..255) { "1..255 ids per request" }
@@ -1446,6 +1516,7 @@ object Messages {
                 val method = r.str1(); r.uuid() // MethodData: the method name, then the invoice (not carried)
                 Incoming.GenericMessage(transaction, method, List(r.u8()) { r.bin1() })
             }
+            Msg.GenericStreamingMessage -> Incoming.GenericStreaming(r.u16(), r.bin2())
             Msg.SendXferPacket -> {
                 val id = r.u64().toULong(); val packet = r.u32()
                 Incoming.XferPacket(id, packet, r.bin2())

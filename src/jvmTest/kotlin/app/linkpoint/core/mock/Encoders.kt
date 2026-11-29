@@ -291,14 +291,26 @@ class ObjectSpec(
     val text: String = "",
     val particles: ByteArray? = null,
     val sound: app.linkpoint.core.scene.ObjectSound? = null,
+    /** Sparse per-face base material ids (ExtraParams 0x80): face index → material asset id. */
+    val materialIds: Map<Int, Uuid> = emptyMap(),
 )
 
 object ObjectPackets {
     private fun packRot(q: Quat): Triple<Float, Float, Float> { val s = if (q.w < 0) -1f else 1f; return Triple(q.x * s, q.y * s, q.z * s) }
 
     private fun extra(o: ObjectSpec): ByteArray {
-        val s = o.sculpt ?: return byteArrayOf(0)
-        return WireWriter().u8(1).u16(0x30).u32(17).uuid((s.first)).u8(s.second).toByteArray()
+        val entries = ArrayList<ByteArray>()
+        o.sculpt?.let { s ->
+            entries += WireWriter().u16(0x30).u32(17).uuid((s.first)).u8(s.second).toByteArray()
+        }
+        if (o.materialIds.isNotEmpty()) {
+            entries += WireWriter().u16(0x80).u32((1 + o.materialIds.size * 17).toLong())
+                .bytes(renderMaterialPayload(o.materialIds)).toByteArray()
+        }
+        if (entries.isEmpty()) return byteArrayOf(0)
+        val w = WireWriter().u8(entries.size)
+        entries.forEach { w.bytes(it) }
+        return w.toByteArray()
     }
 
     private fun quant(p: PrimParams) = intArrayOf(

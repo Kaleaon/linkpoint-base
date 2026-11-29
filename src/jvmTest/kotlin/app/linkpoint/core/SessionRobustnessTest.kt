@@ -205,7 +205,7 @@ class SessionRobustnessTest {
             val sc = scope()
             val s = ViewerSession(noHttp, sc)
             s.connect(login(sim.socket.localPort, sim.agent))
-            fun flags(b: ByteArray) = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).getInt(109).toLong() and 0xFFFFFFFFL
+            fun flags(b: ByteArray) = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).getInt(109).toLong() and 0xFFFFFFFFL // ControlFlags at 109 (F269.1: the 117 "correction" was wrong — LLQuaternion is 12 bytes)
             s.setMovement(forward = 1, strafe = 0)
             eventually { sim.agentUpdates.lastOrNull()?.takeIf { flags(it) and AgentControl.AT_POS != 0L } }
             s.setMovement(forward = 0, strafe = -1, up = 1, fly = true)

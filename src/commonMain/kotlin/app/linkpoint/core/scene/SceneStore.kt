@@ -11,6 +11,8 @@ import app.linkpoint.core.concurrent.SynchronizedMap
  */
 class SceneStore {
     private val objects = SynchronizedMap<Long, SimObject>()
+    /** Per-face material overrides (GenericStreamingMessage 0x4175), keyed by object local id then face. */
+    private val pendingOverrides = SynchronizedMap<Long, Map<Int, MaterialOverride>>()
     @Volatile var version: Long = 0; private set
 
     val size: Int get() = objects.size
@@ -22,10 +24,27 @@ class SceneStore {
     fun withParticles(): List<SimObject> = objects.valuesSnapshot().filter { it.particles != null }
     /** Grass clumps of the region, without copying the whole scene (called by [GrassScene] when a shell rebuilds its grass). */
     fun withGrass(): List<SimObject> = objects.valuesSnapshot().filter { it.isGrass }
+    /** Objects that currently carry per-face material overrides, without copying the whole scene. */
+    fun withMaterials(): List<SimObject> = objects.valuesSnapshot().filter { pendingOverrides.containsKey(it.localId) }
+    /** The per-face material overrides of one object (GenericStreamingMessage 0x4175), if any arrived. */
+    fun overridesFor(localId: Long): Map<Int, MaterialOverride>? = pendingOverrides[localId]
+
+    /**
+     * Apply a 0x4175 override message (design §6, step 3a): the listed
+     * faces' overrides replace the object's overrides wholesale —
+     * unlisted faces' overrides are nulled, as the viewer does. An
+     * override is cached even when the object itself is unknown; it
+     * resolves once the object arrives.
+     */
+    fun applyOverride(localId: Long, faces: List<Pair<Int, MaterialOverride>>) {
+        pendingOverrides[localId] = faces.toMap()
+        version++
+    }
+
     /** The object with this full id (e.g. our own avatar), without copying the whole scene. */
     fun findByFullId(id: Uuid): SimObject? = objects.valuesSnapshot().firstOrNull { it.fullId == id }
 
-    fun clear() { objects.clear(); version++ }
+    fun clear() { objects.clear(); pendingOverrides.clear(); version++ }
 
     /** Apply a raw simulator message. Returns local ids the viewer should request in full. */
     fun process(rx: Received): List<Long> {
@@ -37,7 +56,7 @@ class SceneStore {
                 is ObjectChange.Motion -> objects.computeIfPresent(c.localId) { _, o ->
                     o.copy(position = c.position, rotation = c.rotation, textures = c.textures ?: o.textures)
                 } ?: need.add(c.localId) // motion for an object we never heard of: ask for it
-                is ObjectChange.Killed -> objects.remove(c.localId)
+                is ObjectChange.Killed -> { objects.remove(c.localId); pendingOverrides.remove(c.localId) }
                 is ObjectChange.NeedsFull -> need.addAll(c.localIds.filter { !objects.containsKey(it) })
             }
         }

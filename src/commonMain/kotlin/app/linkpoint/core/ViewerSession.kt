@@ -289,6 +289,24 @@ class ViewerSession(
     val animationAssets: app.linkpoint.core.scene.AnimationFetcher =
         app.linkpoint.core.scene.AnimationFetcher(http, scope, { _capabilities.value["ViewerAsset"] })
 
+    /** prim.mat material asset downloads (U-29, design §6 step 2): parsed glTF materials fetched by Uuid through the ViewerAsset cap. */
+    val materialFetcher: app.linkpoint.core.scene.MaterialFetcher =
+        app.linkpoint.core.scene.MaterialFetcher(http, scope, { _capabilities.value["ViewerAsset"] })
+
+    /** Outbound ModifyMaterialParams writes (U-29, design §6 step 7): queued updates flushed as one LLSD array per POST. */
+    val materialWriter: app.linkpoint.core.scene.MaterialWriter =
+        app.linkpoint.core.scene.MaterialWriter(http, { _capabilities.value["ModifyMaterialParams"] }, { scope.launch { flushMaterialUpdates() } })
+
+    /** Pending outbound material updates (U-29); shells show the count while a flush is owed. */
+    val materialUpdatesPending: kotlinx.coroutines.flow.StateFlow<Int> get() = _materialUpdatesPending
+    private val _materialUpdatesPending = kotlinx.coroutines.flow.MutableStateFlow(0)
+    /** True once 255 material updates are pending (U-29): the flush trigger, mirroring the viewer's 255-task coro launch. */
+    val materialFlushNeeded: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _materialFlushNeeded
+    private val _materialFlushNeeded = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /** GenericStreamingMessage methods seen that are not 0x4175 (U-29): the viewer logs-and-ignores them; the count is the diagnostic. */
+    var unknownStreamingMethodsSeen: Int = 0; private set
+
     /**
      * Animation playback (AV-5): per-subject playing sets fed by the
      * AvatarAnimation messages; renderers sample
@@ -335,7 +353,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); materialFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); transactionHistory.clear(); profileStore.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
@@ -839,6 +857,7 @@ class ViewerSession(
             is Incoming.ChatFromSimulator -> if (m.message.isNotBlank() && !chatMuted(m)) addChat(
                 ChatEntry(nextId(), if (m.sourceType == 2) ChatKind.OBJECT_IM else ChatKind.LOCAL, m.sourceId, m.fromName, m.message, m.chatType, null, false, clock()),
             )
+            is Incoming.GenericStreaming -> onGenericStreaming(m)
             is Incoming.InstantMessage -> onInstantMessage(m)
             is Incoming.ScriptDialog -> onScriptDialog(m)
             is Incoming.ScriptQuestion -> onScriptQuestion(m)
@@ -1242,6 +1261,21 @@ class ViewerSession(
         _offers.update { it + PendingOffer.LoadUrl(
             Uuid.random(), m.ownerId, m.objectName, m.message, m.url, m.objectId, m.ownerIsGroup,
         ) }
+    }
+
+    /**
+     * A GenericStreamingMessage (U-29, design §6 step 3a): method 0x4175
+     * carries per-face glTF material overrides, parsed and applied to
+     * the scene store (cached even when the object is unknown, as the
+     * viewer caches them). Any other method is counted and dropped —
+     * the viewer's default arm logs once and ignores it. A malformed
+     * 0x4175 payload is dropped the same way, never crashing the
+     * message loop.
+     */
+    private fun onGenericStreaming(m: Incoming.GenericStreaming) {
+        if (m.method != 0x4175) { unknownStreamingMethodsSeen++; return }
+        val payload = runCatching { app.linkpoint.core.scene.parseOverridePayload(m.data) }.getOrNull() ?: return
+        scene.applyOverride(payload.localId.toLong(), payload.faces)
     }
 
     /**
@@ -1692,6 +1726,74 @@ class ViewerSession(
         requireConnected()
         val dialog = if (typing) ImDialog.START_TYPING else ImDialog.STOP_TYPING
         circuit!!.send(groupChatIm(sessionKey, "typing", dialog, ByteArray(0)))
+    }
+
+    // ---- materials (U-29, design §6 steps 2–7) -----------------------------------------------
+
+    /**
+     * One face's resolved PBR state (design §6 step 3a): the override
+     * wins field by field, the face's base material asset (ExtraParams
+     * 0x80, fetched through the ViewerAsset cap) fills the rest, the
+     * sDefault fills what's left. A face with no material id and no
+     * override resolves to the sDefault; the fetch is started on
+     * demand by [requestFaceMaterial] — this call never blocks.
+     */
+    fun resolveFaceMaterial(localId: Long, face: Int): app.linkpoint.core.scene.ResolvedPbr {
+        val obj = scene.get(localId)
+        val override = scene.overridesFor(localId)?.get(face)
+        val baseId = obj?.materialIds?.get(face)?.takeIf { it != Uuid.ZERO }
+        val base = baseId?.let { materialFetcher.peek(it) }
+        return app.linkpoint.core.scene.ResolvedPbr.resolve(base, override)
+    }
+
+    /** Start fetching the material asset a face's base id names, if one is known and not yet fetched. */
+    fun requestFaceMaterial(localId: Long, face: Int) {
+        val id = scene.get(localId)?.materialIds?.get(face)?.takeIf { it != Uuid.ZERO } ?: return
+        materialFetcher.request(id)
+    }
+
+    /**
+     * Queue setting one face's material override to [material] (design
+     * §6 step 7). Returns false when the update is invalid (null object
+     * id, side below −1). [side] −1 addresses all faces. The update is
+     * sent on the next [flushMaterialUpdates]; reaching 255 pending
+     * updates flushes immediately, as the viewer launches its coro.
+     */
+    fun queueFaceMaterialModify(objectId: Uuid, side: Int, material: app.linkpoint.core.scene.GltfMaterial): Boolean {
+        val ok = materialWriter.queueModify(objectId, side, material.toGltfJson())
+        if (ok) publishMaterialPending()
+        return ok
+    }
+
+    /** Queue clearing one face's material override (the viewer's clear form: an empty glTF string). */
+    fun queueFaceMaterialClear(objectId: Uuid, side: Int): Boolean {
+        val ok = materialWriter.queueModify(objectId, side, "")
+        if (ok) publishMaterialPending()
+        return ok
+    }
+
+    /** Queue applying a whole material asset to one face (a null id is the viewer's blank form). */
+    fun queueFaceMaterialApply(objectId: Uuid, side: Int, assetId: Uuid): Boolean {
+        val ok = materialWriter.queueApply(objectId, side, assetId)
+        if (ok) publishMaterialPending()
+        return ok
+    }
+
+    /**
+     * Flush the queued material updates to the ModifyMaterialParams
+     * capability (design §6 step 7): one LLSD array per POST; the queue
+     * clears on send regardless of outcome — no retry, no re-queue.
+     * Returns false when the cap is missing or the region refuses.
+     */
+    suspend fun flushMaterialUpdates(): Boolean {
+        val ok = materialWriter.flush()
+        publishMaterialPending()
+        return ok
+    }
+
+    private fun publishMaterialPending() {
+        _materialUpdatesPending.value = materialWriter.pendingCount
+        _materialFlushNeeded.value = materialWriter.flushNeeded
     }
 
     // ---- groups (U-14) ----------------------------------------------------------------------------
