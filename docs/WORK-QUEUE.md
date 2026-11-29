@@ -645,6 +645,10 @@ order.*
   chunk; (5) record the consumer follow-ups from the ViewerSession
   chunk (common `Uuid` across the session/scene APIs,
   `Circuit.remote` as `Endpoint`) as that chunk's bridging work.
+- **U-14 groups (design §14)** — group data model + codecs, chat-session
+  lifecycle, FromGroup parameter, dialog routing, profile/roles/members.
+  **IN PROGRESS (main session at Joe's direction,
+  session 05306014-f70e-4a5d-baf7-0b542edb23d6, 2026-11-29).**
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
