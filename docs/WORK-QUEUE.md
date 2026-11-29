@@ -126,8 +126,14 @@ order.*
 6. **ByteBuffer codec seam** — the message codec's `ByteBuffer` use to
    a common byte buffer abstraction.
 7. **java.time → kotlinx-datetime.**
-8. **Concurrency primitives** — `ConcurrentHashMap` / atomics to
-   common equivalents.
+8. **Concurrency primitives** — IN PROGRESS (main session at Joe's direction, 2026-11-28) — `ConcurrentHashMap` / atomics to
+   common equivalents. Design landed as docs/CONCURRENCY-SEAM-DESIGN.md
+   (Windows-goal session 8 draft, landed in-repo with this claim):
+   kotlinx-atomicfu explicit classes + locks, and a hand-rolled
+   common `SynchronizedMap`. This chunk implements the surface and
+   moves the files it unblocks (voice cluster, TextureData +
+   J2kDecoder); the remaining per-file rows ride their own move
+   chunks.
 9. **Streams / Inflater / Base64** — remaining JVM utilities to common
    implementations.
 
