@@ -10,19 +10,10 @@ import org.junit.Test
 
 class TeleportSessionLifecycleTest {
 
-    private class DummyHttp : Http {
-        override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-            return HttpResponse(200, ByteArray(0))
-        }
-        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-            return HttpResponse(200, ByteArray(0))
-        }
-    }
-
     @Test
     fun manualTeleportLifecycleTransitionsThroughAllPhases() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val session = ViewerSession(DummyHttp(), scope)
+        val session = ViewerSession(FakeHttp { _, _ -> HttpResponse(200, ByteArray(0)) }, scope)
 
         assertNull(session.teleportSession.value)
 
@@ -66,7 +57,7 @@ class TeleportSessionLifecycleTest {
     @Test
     fun teleportFailureTransitionsToFailedStateWithError() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val session = ViewerSession(DummyHttp(), scope)
+        val session = ViewerSession(FakeHttp { _, _ -> HttpResponse(200, ByteArray(0)) }, scope)
 
         session.startTeleportSession("Full Region")
         session.failTeleportSession("Target region is full")
@@ -87,7 +78,7 @@ class TeleportSessionLifecycleTest {
     @Test
     fun retryTeleportRestartsTeleportSession() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val session = ViewerSession(DummyHttp(), scope)
+        val session = ViewerSession(FakeHttp { _, _ -> HttpResponse(200, ByteArray(0)) }, scope)
 
         session.startTeleportSession("Retry Target")
         session.failTeleportSession("Connection lost")

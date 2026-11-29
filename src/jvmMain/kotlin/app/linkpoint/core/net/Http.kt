@@ -6,17 +6,6 @@ import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-class HttpResponse(val status: Int, val body: ByteArray) {
-    val text: String get() = body.toString(Charsets.UTF_8)
-    val ok: Boolean get() = status in 200..299
-}
-
-/** Minimal HTTP surface the viewer needs; a fake is used in tests. */
-interface Http {
-    suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000): HttpResponse
-    suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000): HttpResponse
-}
-
 /** [Http] over java.net, which is available on every Android version without extra dependencies. */
 class UrlConnectionHttp : Http {
     override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
@@ -52,3 +41,6 @@ class UrlConnectionHttp : Http {
         }
     }
 }
+
+/** The JVM/Android actual: the existing [UrlConnectionHttp], unchanged. */
+actual fun createHttp(): Http = UrlConnectionHttp()

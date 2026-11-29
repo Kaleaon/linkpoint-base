@@ -1,0 +1,69 @@
+package app.linkpoint.core.net
+
+/**
+ * The HTTP seam (WORK-QUEUE item 3, design docs/HTTP-SEAM-DESIGN.md).
+ *
+ * [Http] + [HttpResponse] lived in jvmMain until this landing; the
+ * interface uses only common types, so it moves here verbatim and the
+ * platform clients sit behind [createHttp]. All in-core consumers
+ * already take [Http] by constructor injection — the seam is the
+ * interface, and no consumer rewiring was needed.
+ *
+ * The contract every actual must preserve (audited from the JVM
+ * `UrlConnectionHttp` and its callers):
+ * - Only `http`/`https` URLs; anything else is rejected before sending.
+ * - `timeoutMs` is BOTH the connect and the read timeout (default
+ *   30 s); it is honoured per request, not per client — the event
+ *   queue long-polls with 100 s.
+ * - Redirects are followed (caps/asset URLs redirect to CDNs).
+ * - On status >= 400 the ERROR body is returned, not thrown and not
+ *   emptied; the status is the signal and [HttpResponse.ok] is
+ *   200..299. Callers decide what a status means — the event queue's
+ *   499/502/504 "poll timed out, retry" handling is caller logic, and
+ *   an actual must surface those statuses unchanged.
+ * - POST sends the body with the given Content-Type, defaulting to
+ *   `application/octet-stream`; GET sends no body. Headers are set
+ *   verbatim; no client-added headers beyond the platform default.
+ * - The client is stateless across calls: no cookies, no auth
+ *   persistence, no connection-reuse contract.
+ * - [HttpResponse.body] is the complete body as bytes; there is no
+ *   streaming surface — per-fetcher size caps are the CALLER's job.
+ */
+
+class HttpResponse(val status: Int, val body: ByteArray) {
+    val text: String get() = body.toString(Charsets.UTF_8)
+    val ok: Boolean get() = status in 200..299
+}
+
+/** Minimal HTTP surface the viewer needs; a fake is used in tests. */
+interface Http {
+    suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000): HttpResponse
+    suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000): HttpResponse
+}
+
+/**
+ * Creates this platform's [Http] implementation. One actual per
+ * platform family, never a platform import in shared code. The JVM
+ * actual is the existing `UrlConnectionHttp`; the Apple (NSURLSession),
+ * Linux (libcurl) and Windows (WinHTTP) actuals are the design's
+ * steps 5–7.
+ *
+ * This is the multiplatform spelling of the one construction site the
+ * shells already have: Linkpoint-Android builds `UrlConnectionHttp()`
+ * in app code (ViewerHost) and passes it into the session.
+ */
+expect fun createHttp(): Http
+
+/**
+ * A failed HTTP exchange, carrying the status where one was received
+ * (design open point 2, decided with this landing: a plain common
+ * exception, not an expect/actual type).
+ *
+ * The seam's client never throws this for a status — statuses are
+ * [HttpResponse] values. Consumers that treat a non-OK status as a
+ * failure throw it (the asset fetchers as their files move; `Caps`
+ * since this landing), so common code can catch one type instead of
+ * `java.io.IOException`. Message strings are unchanged from the
+ * `IOException` throws they replace — tests assert on them.
+ */
+class HttpException(message: String, val status: Int? = null) : Exception(message)

@@ -40,8 +40,27 @@ order.*
    (or Ktor); caps calls are the consumers. Design landed as
    docs/HTTP-SEAM-DESIGN.md (session 213): `Http` + `HttpResponse` move
    to commonMain verbatim, expect/actual `createHttp()`, NSURLSession
-   Apple actual, no Ktor. Implementation of the design's steps 1–2
-   claimed by the main session at Joe's direction, 2026-11-28.
+   Apple actual, no Ktor. The design's steps 1–2 LANDED (main session
+   at Joe's direction, 2026-11-28): `Http` + `HttpResponse` moved to
+   commonMain verbatim; `expect fun createHttp()` with the JVM actual
+   returning the unchanged `UrlConnectionHttp`; one shared `FakeHttp`
+   in commonTest (the per-file duplicates in AnimationPlayerTest and
+   TeleportSessionLifecycleTest deleted; its request log is an
+   ArrayList, not CopyOnWriteArrayList — common code cannot name
+   java.util.concurrent); fake-based contract tests (`HttpContractTest`,
+   9 tests: ok range, UTF-8 text, error-body-as-value, per-request
+   timeout incl. the 100 s event-queue poll, header/body passthrough);
+   and step 2's `HttpException` (commonMain, carries the status) with
+   `Caps`' two status throws migrated — message strings unchanged, and
+   the only call sites catch generic `Exception`, so JVM behaviour is
+   identical. Open point 1 confirmed: Linkpoint-Android constructs
+   `UrlConnectionHttp()` in app code (ViewerHost), so `createHttp()` is
+   that call site's multiplatform spelling. Non-socket suite 407
+   green. Remaining: the design's step 3 (Caps + EventQueue →
+   commonMain) is gated on seam #4 (XML — `Llsd` is still jvmMain);
+   step 4 consumer moves follow their own gates; steps 5–7 are the
+   native actuals (NSURLSession / libcurl / WinHTTP); step 8
+   (ViewerSession) is last, needing seam-queue items 7+8.
 4. **XML seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `org.w3c.dom` parsing (XML-RPC login, LLSD XML) to a
    common parser or expect/actual. Design landed as docs/XML-SEAM-DESIGN.md (session 210): hand-rolled common `XmlLite` parser, no library, no expect/actual DOMs; Base64 moves with this seam.
 5. **MessageDigest seam** — DONE (main session at Joe's direction, 2026-11-28; design + initial claim: goal:linkpoint-viewer-for-apple-platforms-continual-development, session 215) — hand-rolled common MD5 + SHA-256 (`app.linkpoint.core.digest.Digests`), no expect/actual, no third-party lib; MD5 is wire-mandated, SHA-256 is a storage key. `AccountKey` moved to commonMain on `Digests.sha256Hex`, its test to commonTest with the pinned storage vector (`35e7e6f1…`) now asserted. `LoginClient.md5Hex` delegates to `Digests` and the design §6 wire vectors are pinned in `LoginTest` — `Login.kt` itself stays in jvmMain until seams #3/#4 let it move, but no `java.security.MessageDigest` remains anywhere in main code (grep-verified, so the design's step-3 end-state is reached). Published vectors all pass: RFC 1321 suite + million-'a', FIPS 180-4 examples, the §6 boundary/wire vectors, and the password fix's cross-checks (full password `097a1d48…`, truncated form `a7e79b56…`). Non-socket suite 397 tests green.

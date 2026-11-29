@@ -9,16 +9,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
-class FakeHttp(private val reply: (String, String) -> HttpResponse) : Http {
-    val requests = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse { requests += url to ""; return reply(url, "") }
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-        val text = body.toString(Charsets.UTF_8)
-        requests += url to text
-        return reply(url, text)
-    }
-}
-
 class LoginTest {
     private val req = LoginRequest(Grid.AGNI, "Test Resident", "secret", deviceId = "dev-1")
 

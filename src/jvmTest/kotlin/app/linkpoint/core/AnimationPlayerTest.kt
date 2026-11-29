@@ -164,16 +164,6 @@ class AnimationPlayerTest {
     // AnimationFetcher over the ViewerAsset cap
     // ------------------------------------------------------------------
 
-    private class FakeHttp(val handler: (String) -> HttpResponse) : Http {
-        val urls = ArrayList<String>()
-        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-            urls.add(url)
-            return handler(url)
-        }
-        override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
-            HttpResponse(405, ByteArray(0))
-    }
-
     /** A minimal valid .anim: one joint, no keys, no constraints. */
     private fun minimalAnimBytes(): ByteArray {
         val out = ByteArrayOutputStream()
@@ -192,21 +182,21 @@ class AnimationPlayerTest {
     }
 
     @Test fun fetcherDownloadsAndDecodesViaViewerAsset() = runTest {
-        val http = FakeHttp { HttpResponse(200, minimalAnimBytes()) }
+        val http = FakeHttp { _, _ -> HttpResponse(200, minimalAnimBytes()) }
         val fetcher = AnimationFetcher(http, this, { "https://region.example/caps/viewer-asset" })
         val result = fetcher.request(animId)!!.await()
         assertTrue(result.isSuccess)
         assertEquals("mPelvis", result.getOrNull()!!.joints[0].name)
-        assertEquals(1, http.urls.size)
-        assertTrue(http.urls[0].contains("animatn_id=$animId"))
+        assertEquals(1, http.requests.size)
+        assertTrue(http.requests[0].first.contains("animatn_id=$animId"))
         // Cached: a second request joins the same download.
         fetcher.request(animId)!!.await()
-        assertEquals(1, http.urls.size)
+        assertEquals(1, http.requests.size)
         assertNotNull(fetcher.peek(animId))
     }
 
     @Test fun fetcherReportsHttpFailure() = runTest {
-        val http = FakeHttp { HttpResponse(404, ByteArray(0)) }
+        val http = FakeHttp { _, _ -> HttpResponse(404, ByteArray(0)) }
         val fetcher = AnimationFetcher(http, this, { "https://region.example/caps/viewer-asset" })
         val result = fetcher.request(animId)!!.await()
         assertTrue(result.isFailure)

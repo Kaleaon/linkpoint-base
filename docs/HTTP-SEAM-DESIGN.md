@@ -259,3 +259,70 @@ Behaviour the actuals must preserve (audited from `UrlConnectionHttp`
   couplings (for HTTP: XML seam #4 gates `Caps`/`EventQueue`/`Login`).
   Record the gate in the design doc so a later session does not try to
   move consumers early.
+
+## Landing — the design's steps 1–2 (2026-11-28, main session)
+
+Landed at Joe's direction by the main session, on top of the seam-#5
+landing (remote `1003b20f`). The claim was pushed first, per the queue
+pattern (the item was claimed by the Apple goal for the design; the
+implementation claim is the main session's).
+
+- **Step 1 (enabling chunk), as designed.** `Http` + `HttpResponse`
+  moved to `src/commonMain/.../net/Http.kt` verbatim (same package,
+  same signatures, `text` still `body.toString(Charsets.UTF_8)`).
+  `expect fun createHttp(): Http` sits beside them; the JVM actual in
+  jvmMain returns the existing `UrlConnectionHttp`, whose body is
+  byte-for-byte the pre-seam implementation — no scheme check, timeout,
+  redirect, or error-stream behaviour changed. `FakeHttp` moved to
+  commonTest as the one shared fake: same package
+  (`app.linkpoint.core`), same constructor `(url, bodyText) ->
+  HttpResponse`, same `requests` log — except the log is an ArrayList,
+  not a CopyOnWriteArrayList (commonTest cannot name
+  java.util.concurrent; tests drive the fake from one coroutine and
+  read the log after the calls). The two per-file duplicates are
+  deleted (AnimationPlayerTest's private fake — its two call sites and
+  `urls` reads adapted to the shared shape; TeleportSessionLifecycleTest's
+  DummyHttp — three construction sites). Contract tests:
+  `HttpContractTest` in commonTest (9 tests, fake-based per the plan:
+  ok range, UTF-8 text, error body returned as a value, default 30 s
+  timeout, the 100 s per-request event-queue timeout, verbatim
+  headers, POST body/content-type, GET sends no body, the shared
+  fake's recording, `HttpException` shape) plus a jvmTest asserting
+  `createHttp()` returns `UrlConnectionHttp`. The redirect case stays
+  untested here — it needs a local server, and live-socket tests do
+  not run in the sandbox.
+- **Step 2 (common exception), as designed.** `HttpException(message,
+  status: Int? = null)` in commonMain — open point 2 decided for the
+  plain common class, not an expect/actual type. `Caps`' two status
+  throws (`Caps.fetch`, `EventQueue.run`) migrated from
+  `java.io.IOException` with message strings byte-identical
+  ("Seed capability answered HTTP …", "Event queue answered HTTP …").
+  Catch-site audit behind that call: `Caps.fetch` has exactly one
+  caller (ViewerSession), which catches generic `Exception`;
+  `EventQueue.run` catches `Exception` internally — no
+  IOException-specific catch exists on either path, so JVM behaviour
+  is unchanged. The other HTTP-related `IOException` throws (Login,
+  ViewerSession's inventory fetch) stay for their files' own moves,
+  per the plan.
+- **Open point 1 resolved by audit:** Linkpoint-Android constructs
+  `UrlConnectionHttp()` in app code (`ViewerHost.kt`) and passes it
+  into the session — `createHttp()` is the multiplatform spelling of
+  that one call site, as the design predicted.
+- **Stopped at the design's own gate, exactly:** step 3 (Caps +
+  EventQueue → commonMain) needs `Llsd.parseXml` common, which is
+  seam #4 (XML); `Login.kt` likewise stays in jvmMain until #4.
+  Nothing beyond step 2 was improvised.
+- **Verification:** full non-socket suite once, with the standing
+  exclusions (SessionTest, SessionRobustnessTest,
+  UdpSocketContractTest, RegionSwitchTest, SoundProtocolTest,
+  RadarTest, MockGridTest, MockGridSoundTest, SocialTest): OK
+  (407 tests) — the 397 baseline + 10 new. The known
+  TeleportSessionLifecycleTest timing flake did not fire.
+- **Consumer audit:** every `Http` consumer (ViewerSession, Caps,
+  EventQueue, LoginClient, AssetFetcher, AnimationFetcher,
+  SoundFetcher, TextureData, CentralBake, BakeController,
+  VoiceSignaling, VoiceController) still injects the interface and
+  compiles unchanged; nothing in main code constructs
+  `UrlConnectionHttp` (tests and the Android shell do). Native-target
+  compilation of the new common code is JVM-verified only —
+  UNVERIFIED-ON-APPLE until a real Kotlin/Native toolchain runs it.
