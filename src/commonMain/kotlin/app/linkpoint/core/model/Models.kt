@@ -70,7 +70,81 @@ data class InventoryState(
     fun children(folder: Uuid): List<InventoryFolder> = folders.values.filter { it.parentId == folder }.sortedBy { it.name.lowercase() }
 }
 
-data class GroupInfo(val id: Uuid, val name: String, val acceptNotices: Boolean)
+data class GroupInfo(
+    val id: Uuid, val name: String, val acceptNotices: Boolean,
+    /** Our group powers in this group (GroupPowers bitmask); 0 when the feed did not carry them. */
+    val powers: Long = 0,
+    /** The group's insignia texture id, when the feed carried one. */
+    val insigniaId: Uuid? = null,
+    /** Our land contribution to this group, in square metres; 0 when the feed did not carry it. */
+    val contribution: Int = 0,
+    /** Whether the group shows in our profile; null when the feed did not carry it. */
+    val listInProfile: Boolean? = null,
+)
+
+/** A group's profile as the dataserver reports it (GroupProfileReply, Low 352). */
+data class GroupProfile(
+    val id: Uuid, val name: String, val charter: String, val showInList: Boolean,
+    /** Our own active title in this group. */
+    val memberTitle: String,
+    /** Our group powers in this group (bitmask). */
+    val powers: Long,
+    val insigniaId: Uuid?, val founderId: Uuid, val membershipFee: Int, val openEnrollment: Boolean,
+    val money: Int, val memberCount: Int, val roleCount: Int,
+    val allowPublish: Boolean, val maturePublish: Boolean, val ownerRoleId: Uuid,
+)
+
+/** One role of a group (GroupRoleDataReply, Low 372). */
+data class GroupRole(
+    val id: Uuid, val name: String, val title: String, val description: String,
+    /** The role's powers bitmask. */
+    val powers: Long, val memberCount: Int,
+)
+
+/** One member of a group (GroupMembersReply, Low 367, or the GroupMemberData capability). */
+data class GroupMember(
+    val id: Uuid, val contribution: Int,
+    /** The member's online status string as the grid reports it ("Online" / "Offline" on the UDP path). */
+    val onlineStatus: String,
+    /** The member's group powers in this group (bitmask). */
+    val powers: Long, val title: String, val isOwner: Boolean,
+)
+
+/** One of our titles in a group (GroupTitlesReply, Low 376); [selected] marks the one currently shown. */
+data class GroupTitleChoice(val title: String, val roleId: Uuid, val selected: Boolean)
+
+/** One row of a group's notice list (GroupNoticesListReply, Low 59): the summary; the body is fetched per notice. */
+data class GroupNoticeSummary(
+    val id: Uuid, val timestampSec: Long, val fromName: String, val subject: String,
+    val hasAttachment: Boolean, val assetType: Int,
+)
+
+/** The attachment a group notice carries, as the notice IM's binary bucket describes it. */
+data class GroupNoticeAttachment(val assetType: Int, val name: String)
+
+/**
+ * A full group notice, from a pushed notice IM (dialog 32) or the answer to a
+ * GroupNoticeRequest (dialog 37). The list path and the IM path feed one store,
+ * deduplicated by [id].
+ */
+data class GroupNotice(
+    val id: Uuid, val groupId: Uuid, val fromName: String, val subject: String, val body: String,
+    val timestampSec: Long, val attachment: GroupNoticeAttachment? = null,
+)
+
+/** A chat session we know about, keyed by session id; for group sessions the session id IS the group id. */
+data class GroupChatSession(
+    val sessionId: Uuid, val name: String? = null, val tempSessionId: Uuid? = null,
+    /** True once the simulator has confirmed the session start. */
+    val joined: Boolean = false,
+)
+
+/** An invitation to a chat session (ChatterBoxInvitation): a group session when [sessionId] is one of our groups. */
+data class GroupChatInvite(
+    val sessionId: Uuid, val fromId: Uuid, val fromName: String, val text: String,
+    /** True for the voice-session form of the invitation (no instantmessage block). */
+    val voice: Boolean = false,
+)
 
 data class ParcelInfo(
     val localId: Int, val name: String, val description: String, val areaSqm: Int, val ownerId: Uuid?,

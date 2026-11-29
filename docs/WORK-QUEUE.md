@@ -647,8 +647,27 @@ order.*
   `Circuit.remote` as `Endpoint`) as that chunk's bridging work.
 - **U-14 groups (design §14)** — group data model + codecs, chat-session
   lifecycle, FromGroup parameter, dialog routing, profile/roles/members.
-  **IN PROGRESS (main session at Joe's direction,
-  session 05306014-f70e-4a5d-baf7-0b542edb23d6, 2026-11-29).**
+  **LANDED 2026-11-29** (claim session 05306014-f70e-4a5d-baf7-0b542edb23d6;
+  audited + landed by the finisher session). Core surface:
+  `core/groups/GroupStore` (notices, profiles, roles, members, titles,
+  chat sessions, invites) fed by new UDP codecs in `Messages`/`Wire`
+  (58/59/60, 339–352, 366–372, 375–377, 388/389 — field orders verified
+  against message_template.msg + LibreMetaverse) and the caps events
+  (AgentGroupDataUpdate feed now replaces on empty; ChatterBox session
+  start/event/invitation/force-close). `Messages.instantMessage` gained
+  a real `fromGroup` parameter (default false; 1:1 call sites
+  byte-identical, regression-tested). `GroupMemberData` added to
+  `Caps.WANTED` and consumed (`GroupCapsProtocol`), with the UDP
+  members request as fallback. Suite: OK (502 tests, +33 group tests).
+  Live vs the local OpenSim: production login + caps fetch pass (11
+  caps incl. GroupMemberData) and a GroupMemberData POST was answered
+  by the grid and parsed by the production parser. Still pending a
+  capable host: session-gated paths (group chat traffic, notice IMs,
+  the UDP membership feed) — this VM drops simulator→viewer UDP, and
+  the test grid's Groups Module V2 cannot be enabled here (0.9.3 has
+  no SQLite IGroupsData; no MySQL/PGSQL server on the VM). Shells
+  consume `ViewerSession.groupStore` + the new session methods on
+  their next builds; no shell changes in this chunk.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.

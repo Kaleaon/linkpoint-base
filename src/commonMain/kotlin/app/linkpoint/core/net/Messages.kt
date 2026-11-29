@@ -1,7 +1,59 @@
 package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.GroupMember
+import app.linkpoint.core.model.GroupNoticeSummary
+import app.linkpoint.core.model.GroupProfile
+import app.linkpoint.core.model.GroupRole
+import app.linkpoint.core.model.GroupTitleChoice
 import kotlin.math.PI
+
+/**
+ * Instant-message dialog codes (message_template.msg's ImprovedInstantMessage
+ * Dialog field; values mirror the official viewer's IM_DIALOG enum as carried
+ * by LibreMetaverse's InstantMessageDialog). Only the codes the core routes or
+ * sends are named here.
+ */
+object ImDialog {
+    const val MESSAGE_FROM_AGENT = 0
+    const val MESSAGE_BOX = 1
+    const val GROUP_INVITATION = 3
+    const val INVENTORY_OFFERED = 4
+    const val INVENTORY_ACCEPTED = 5
+    const val INVENTORY_DECLINED = 6
+    /** A group vote / proposal notification. (Not a group notice: notices are 32/37.) */
+    const val GROUP_VOTE = 7
+    const val TASK_INVENTORY_OFFERED = 9
+    const val SESSION_ADD = 13
+    const val SESSION_OFFLINE_ADD = 14
+    /** Start (or join) a group chat session; the session id is the group id. */
+    const val SESSION_GROUP_START = 15
+    /** Start a conference (cardless) chat session. */
+    const val SESSION_CARDLESS_START = 16
+    /** A message inside a group or conference chat session. */
+    const val SESSION_SEND = 17
+    /** Leave a chat session. */
+    const val SESSION_DROP = 18
+    const val MESSAGE_FROM_OBJECT = 19
+    const val REQUEST_TELEPORT = 22
+    const val ACCEPT_TELEPORT = 23
+    const val DENY_TELEPORT = 24
+    const val REQUEST_LURE = 26
+    /** A group notice, pushed by the grid. The notice id is the IM session id. */
+    const val GROUP_NOTICE = 32
+    const val GROUP_NOTICE_INVENTORY_ACCEPTED = 33
+    const val GROUP_NOTICE_INVENTORY_DECLINED = 34
+    const val GROUP_INVITATION_ACCEPT = 35
+    const val GROUP_INVITATION_DECLINE = 36
+    /** A group notice answering a GroupNoticeRequest; same shape as 32. */
+    const val GROUP_NOTICE_REQUESTED = 37
+    const val FRIENDSHIP_OFFERED = 38
+    const val FRIENDSHIP_ACCEPTED = 39
+    const val FRIENDSHIP_DECLINED = 40
+    const val START_TYPING = 41
+    const val STOP_TYPING = 42
+}
 
 /** A message ready to be sent on a circuit. */
 class Outgoing(val id: Int, val body: ByteArray, val reliable: Boolean)
@@ -69,6 +121,37 @@ sealed class Incoming {
     data class AgentWearablesUpdate(
         val agentId: Uuid, val serialNum: Long, val wearables: List<WearableEntry>,
     ) : Incoming()
+    /** The notice summaries of one group (GroupNoticesListReply, Low 59). */
+    data class GroupNoticesList(val groupId: Uuid, val entries: List<GroupNoticeSummary>) : Incoming()
+    /** A group's profile (GroupProfileReply, Low 352). */
+    data class GroupProfileReply(val profile: GroupProfile) : Incoming()
+    /** The dataserver's answer to a group creation (CreateGroupReply, Low 340). */
+    data class GroupCreated(val groupId: Uuid, val success: Boolean, val message: String) : Incoming()
+    /** The dataserver's answer to a join (JoinGroupReply, Low 344). */
+    data class GroupJoined(val groupId: Uuid, val success: Boolean) : Incoming()
+    /** The dataserver's answer to an ejection (EjectGroupMemberReply, Low 346). */
+    data class GroupMemberEjected(val groupId: Uuid, val success: Boolean) : Incoming()
+    /** The dataserver's answer to leaving a group (LeaveGroupReply, Low 348). */
+    data class GroupLeft(val groupId: Uuid, val success: Boolean) : Incoming()
+    /** Confirmation that a group invitation was recorded (InviteGroupResponse, Low 350). */
+    data class GroupInviteResponse(
+        val agentId: Uuid, val inviteeId: Uuid, val groupId: Uuid, val roleId: Uuid,
+        val membershipFee: Int, val groupLimit: Int,
+    ) : Incoming()
+    /** A group's member list (GroupMembersReply, Low 367). */
+    data class GroupMembersData(
+        val groupId: Uuid, val requestId: Uuid, val memberCount: Int, val members: List<GroupMember>,
+    ) : Incoming()
+    /** A group's role list (GroupRoleDataReply, Low 372). */
+    data class GroupRolesData(
+        val groupId: Uuid, val requestId: Uuid, val roleCount: Int, val roles: List<GroupRole>,
+    ) : Incoming()
+    /** Our titles in one group (GroupTitlesReply, Low 376); the selected one is the title we show. */
+    data class GroupTitlesData(val groupId: Uuid, val requestId: Uuid, val titles: List<GroupTitleChoice>) : Incoming()
+    /** Per-agent group titles (GroupDataUpdate, Low 388): how name tags learn an agent's title in a group. */
+    data class GroupTitlesUpdate(val entries: List<GroupTitleEntry>) : Incoming()
+    /** Our own group memberships over UDP (AgentGroupDataUpdate, Low 389, UDPDeprecated but still sent). */
+    data class AgentGroupsData(val agentId: Uuid, val groups: List<GroupInfo>) : Incoming()
     data class AgentMovementComplete(val position: FloatArray, val lookAt: FloatArray, val regionHandle: Long) : Incoming()
     data class OnlineStatus(val ids: List<Uuid>, val online: Boolean) : Incoming()
     data class UuidNames(val names: List<Triple<Uuid, String, String>>) : Incoming()
@@ -107,6 +190,15 @@ data class WearableEntry(val itemId: Uuid, val assetId: Uuid, val wearableType: 
 
 /** One AnimationList entry of AvatarAnimation: the animation and its sequence id. */
 data class AnimationRef(val animId: Uuid, val sequenceId: Int)
+
+/** One AgentGroupData entry of GroupDataUpdate: an agent's powers and shown title in one group. */
+data class GroupTitleEntry(val agentId: Uuid, val groupId: Uuid, val powers: Long, val title: String)
+
+/** One RoleChange entry of GroupRoleChanges: add a member to a role, or remove them from it. */
+data class GroupRoleChange(val roleId: Uuid, val memberId: Uuid, val add: Boolean) {
+    /** The wire Change code (LibreMetaverse's GroupRoleChangeType): 0 = add to role, 1 = remove from role. */
+    val changeCode: Long get() = if (add) 0L else 1L
+}
 
 object Messages {
     private val NULL_UUID = Uuid.ZERO
@@ -154,12 +246,25 @@ object Messages {
     fun chatFromViewer(agentId: Uuid, sessionId: Uuid, text: String, chatType: Int, channel: Int) =
         Outgoing(Msg.ChatFromViewer, agentData(agentId, sessionId).str2(text).u8(chatType).s32(channel).toByteArray(), true)
 
-    fun instantMessage(agentId: Uuid, sessionId: Uuid, fromName: String, toId: Uuid, text: String, dialog: Int = 0, sessionIdForIm: Uuid = imSessionId(agentId, toId)) =
+    /**
+     * An ImprovedInstantMessage (Low 254). [fromGroup] is the message's
+     * FromGroup flag — a real parameter, not a hardcoded false: the group
+     * paths set it deliberately (LibreMetaverse sends group chat with it
+     * false and the simulator marks the copies it redistributes; a pushed
+     * group notice arrives with it true). [binaryBucket] carries the
+     * dialog-specific payload (a single zero byte for group chat sends, a
+     * notice's attachment LLSD for group notices, empty otherwise).
+     */
+    fun instantMessage(
+        agentId: Uuid, sessionId: Uuid, fromName: String, toId: Uuid, text: String, dialog: Int = 0,
+        sessionIdForIm: Uuid = imSessionId(agentId, toId),
+        fromGroup: Boolean = false, binaryBucket: ByteArray = ByteArray(0),
+    ) =
         Outgoing(
             Msg.ImprovedInstantMessage,
             agentData(agentId, sessionId)
-                .bool(false).uuid(toId).u32(0).uuid(NULL_UUID).vec3(0f, 0f, 0f)
-                .u8(0).u8(dialog).uuid(sessionIdForIm).u32(0).str1(fromName).str2(text).bin2(ByteArray(0))
+                .bool(fromGroup).uuid(toId).u32(0).uuid(NULL_UUID).vec3(0f, 0f, 0f)
+                .u8(0).u8(dialog).uuid(sessionIdForIm).u32(0).str1(fromName).str2(text).bin2(binaryBucket)
                 .u32(0) // EstateBlock
                 .toByteArray(),
             true,
@@ -305,6 +410,104 @@ object Messages {
             listOf(agentId.toString().encodeToByteArray()),
         )
 
+    // ---- groups (U-14) ---------------------------------------------------------------------------
+    // Field orders are message_template.msg's, cross-checked against
+    // LibreMetaverse's GroupManager senders and OpenSim's client stack.
+
+    /** Ask for a group's notice summaries (GroupNoticesListRequest, Low 58). */
+    fun groupNoticesListRequest(agentId: Uuid, sessionId: Uuid, groupId: Uuid) =
+        Outgoing(Msg.GroupNoticesListRequest, agentData(agentId, sessionId).uuid(groupId).toByteArray(), true)
+
+    /** Ask for one notice's full text (GroupNoticeRequest, Low 60); the answer is an IM with dialog 37. */
+    fun groupNoticeRequest(agentId: Uuid, sessionId: Uuid, noticeId: Uuid) =
+        Outgoing(Msg.GroupNoticeRequest, agentData(agentId, sessionId).uuid(noticeId).toByteArray(), true)
+
+    /** Ask for a group's profile (GroupProfileRequest, Low 351). */
+    fun groupProfileRequest(agentId: Uuid, sessionId: Uuid, groupId: Uuid) =
+        Outgoing(Msg.GroupProfileRequest, agentData(agentId, sessionId).uuid(groupId).toByteArray(), true)
+
+    /** Ask for a group's members over UDP (GroupMembersRequest, Low 366); the capability path is preferred when offered. */
+    fun groupMembersRequest(agentId: Uuid, sessionId: Uuid, groupId: Uuid, requestId: Uuid) =
+        Outgoing(Msg.GroupMembersRequest, agentData(agentId, sessionId).uuid(groupId).uuid(requestId).toByteArray(), true)
+
+    /** Ask for a group's roles (GroupRoleDataRequest, Low 371). */
+    fun groupRoleDataRequest(agentId: Uuid, sessionId: Uuid, groupId: Uuid, requestId: Uuid) =
+        Outgoing(Msg.GroupRoleDataRequest, agentData(agentId, sessionId).uuid(groupId).uuid(requestId).toByteArray(), true)
+
+    /** Ask which of a group's titles are ours and which is selected (GroupTitlesRequest, Low 375). */
+    fun groupTitlesRequest(agentId: Uuid, sessionId: Uuid, groupId: Uuid, requestId: Uuid) =
+        Outgoing(Msg.GroupTitlesRequest, agentData(agentId, sessionId).uuid(groupId).uuid(requestId).toByteArray(), true)
+
+    /** Create a group (CreateGroupRequest, Low 339, zerocoded). */
+    fun createGroupRequest(
+        agentId: Uuid, sessionId: Uuid, name: String, charter: String, showInList: Boolean,
+        insigniaId: Uuid, membershipFee: Int, openEnrollment: Boolean, allowPublish: Boolean, maturePublish: Boolean,
+    ) = Outgoing(
+        Msg.CreateGroupRequest,
+        agentData(agentId, sessionId).str1(name).str2(charter).bool(showInList).uuid(insigniaId)
+            .s32(membershipFee).bool(openEnrollment).bool(allowPublish).bool(maturePublish).toByteArray(),
+        true,
+    )
+
+    /** Replace a group's editable profile fields (UpdateGroupInfo, Low 341, zerocoded). */
+    fun updateGroupInfo(
+        agentId: Uuid, sessionId: Uuid, groupId: Uuid, charter: String, showInList: Boolean,
+        insigniaId: Uuid, membershipFee: Int, openEnrollment: Boolean, allowPublish: Boolean, maturePublish: Boolean,
+    ) = Outgoing(
+        Msg.UpdateGroupInfo,
+        agentData(agentId, sessionId).uuid(groupId).str2(charter).bool(showInList).uuid(insigniaId)
+            .s32(membershipFee).bool(openEnrollment).bool(allowPublish).bool(maturePublish).toByteArray(),
+        true,
+    )
+
+    /** Add members to / remove members from roles (GroupRoleChanges, Low 342). */
+    fun groupRoleChanges(agentId: Uuid, sessionId: Uuid, groupId: Uuid, changes: List<GroupRoleChange>): Outgoing {
+        require(changes.size in 1..255) { "1..255 role changes per message" }
+        val w = agentData(agentId, sessionId).uuid(groupId).u8(changes.size)
+        changes.forEach { w.uuid(it.roleId).uuid(it.memberId).u32(it.changeCode) }
+        return Outgoing(Msg.GroupRoleChanges, w.toByteArray(), true)
+    }
+
+    /** Join a group (JoinGroupRequest, Low 343, zerocoded). */
+    fun joinGroupRequest(agentId: Uuid, sessionId: Uuid, groupId: Uuid) =
+        Outgoing(Msg.JoinGroupRequest, agentData(agentId, sessionId).uuid(groupId).toByteArray(), true)
+
+    /** Eject members from a group (EjectGroupMemberRequest, Low 345). */
+    fun ejectGroupMemberRequest(agentId: Uuid, sessionId: Uuid, groupId: Uuid, ejecteeIds: List<Uuid>): Outgoing {
+        require(ejecteeIds.size in 1..255) { "1..255 ejectees per message" }
+        val w = agentData(agentId, sessionId).uuid(groupId).u8(ejecteeIds.size)
+        ejecteeIds.forEach { w.uuid(it) }
+        return Outgoing(Msg.EjectGroupMemberRequest, w.toByteArray(), true)
+    }
+
+    /** Leave a group (LeaveGroupRequest, Low 347). */
+    fun leaveGroupRequest(agentId: Uuid, sessionId: Uuid, groupId: Uuid) =
+        Outgoing(Msg.LeaveGroupRequest, agentData(agentId, sessionId).uuid(groupId).toByteArray(), true)
+
+    /** Invite residents into a group, each with a starting role (InviteGroupRequest, Low 349). */
+    fun inviteGroupRequest(agentId: Uuid, sessionId: Uuid, groupId: Uuid, invites: List<Pair<Uuid, Uuid>>): Outgoing {
+        require(invites.size in 1..255) { "1..255 invitees per message" }
+        val w = agentData(agentId, sessionId).uuid(groupId).u8(invites.size)
+        invites.forEach { (invitee, role) -> w.uuid(invitee).uuid(role) }
+        return Outgoing(Msg.InviteGroupRequest, w.toByteArray(), true)
+    }
+
+    /** Make a group our active group (ActivateGroup, Low 368, zerocoded): the group id rides inside AgentData. */
+    fun activateGroup(agentId: Uuid, sessionId: Uuid, groupId: Uuid) =
+        Outgoing(Msg.ActivateGroup, agentData(agentId, sessionId).uuid(groupId).toByteArray(), true)
+
+    /** Choose which of our roles' titles we show in a group (GroupTitleUpdate, Low 377). */
+    fun groupTitleUpdate(agentId: Uuid, sessionId: Uuid, groupId: Uuid, titleRoleId: Uuid) =
+        Outgoing(Msg.GroupTitleUpdate, agentData(agentId, sessionId).uuid(groupId).uuid(titleRoleId).toByteArray(), true)
+
+    /** Set whether a group's notices reach us, and whether the group lists in our profile (SetGroupAcceptNotices, Low 370). */
+    fun setGroupAcceptNotices(agentId: Uuid, sessionId: Uuid, groupId: Uuid, acceptNotices: Boolean, listInProfile: Boolean) =
+        Outgoing(
+            Msg.SetGroupAcceptNotices,
+            agentData(agentId, sessionId).uuid(groupId).bool(acceptNotices).bool(listInProfile).toByteArray(),
+            true,
+        )
+
     fun completePingCheck(pingId: Int) = Outgoing(Msg.CompletePingCheck, WireWriter().u8(pingId).toByteArray(), false)
 
     fun packetAck(sequences: List<Int>): Outgoing {
@@ -434,6 +637,83 @@ object Messages {
                 val serial = r.u32()
                 val wearables = List(r.u8()) { WearableEntry(r.uuid(), r.uuid(), r.u8()) }
                 Incoming.AgentWearablesUpdate(agent, serial, wearables)
+            }
+            Msg.GroupNoticesListReply -> {
+                r.uuid() // AgentData: our agent id
+                val group = r.uuid()
+                val entries = List(r.u8()) {
+                    GroupNoticeSummary(r.uuid(), r.u32(), r.str2(), r.str2(), r.bool(), r.u8())
+                }
+                Incoming.GroupNoticesList(group, entries)
+            }
+            Msg.CreateGroupReply -> {
+                r.uuid() // AgentData
+                Incoming.GroupCreated(r.uuid(), r.bool(), r.str1())
+            }
+            Msg.JoinGroupReply -> {
+                r.uuid() // AgentData
+                Incoming.GroupJoined(r.uuid(), r.bool())
+            }
+            Msg.EjectGroupMemberReply -> {
+                r.uuid() // AgentData
+                val group = r.uuid(); Incoming.GroupMemberEjected(group, r.bool())
+            }
+            Msg.LeaveGroupReply -> {
+                r.uuid() // AgentData
+                Incoming.GroupLeft(r.uuid(), r.bool())
+            }
+            Msg.InviteGroupResponse -> {
+                val agent = r.uuid(); val invitee = r.uuid(); val group = r.uuid(); val role = r.uuid()
+                val fee = r.s32(); val limit = r.s32()
+                Incoming.GroupInviteResponse(agent, invitee, group, role, fee, limit)
+            }
+            Msg.GroupProfileReply -> {
+                r.uuid() // AgentData
+                val id = r.uuid(); val name = r.str1(); val charter = r.str2(); val show = r.bool()
+                val title = r.str1(); val powers = r.u64()
+                val insignia = r.uuid().takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L }
+                val founder = r.uuid(); val fee = r.s32(); val open = r.bool(); val money = r.s32()
+                val members = r.s32(); val roles = r.s32(); val publish = r.bool(); val mature = r.bool()
+                val ownerRole = r.uuid()
+                Incoming.GroupProfileReply(
+                    GroupProfile(id, name, charter, show, title, powers, insignia, founder, fee, open, money, members, roles, publish, mature, ownerRole),
+                )
+            }
+            Msg.GroupMembersReply -> {
+                r.uuid() // AgentData
+                val group = r.uuid(); val request = r.uuid(); val count = r.s32()
+                val members = List(r.u8()) {
+                    GroupMember(r.uuid(), r.s32(), r.str1(), r.u64(), r.str1(), r.bool())
+                }
+                Incoming.GroupMembersData(group, request, count, members)
+            }
+            Msg.GroupRoleDataReply -> {
+                r.uuid() // AgentData
+                val group = r.uuid(); val request = r.uuid(); val count = r.s32()
+                val roles = List(r.u8()) {
+                    GroupRole(r.uuid(), r.str1(), r.str1(), r.str1(), r.u64(), r.u32().toInt())
+                }
+                Incoming.GroupRolesData(group, request, count, roles)
+            }
+            Msg.GroupTitlesReply -> {
+                r.uuid() // AgentData: our agent id
+                val group = r.uuid(); val request = r.uuid()
+                val titles = List(r.u8()) { GroupTitleChoice(r.str1(), r.uuid(), r.bool()) }
+                Incoming.GroupTitlesData(group, request, titles)
+            }
+            Msg.GroupDataUpdate -> {
+                val entries = List(r.u8()) { GroupTitleEntry(r.uuid(), r.uuid(), r.u64(), r.str1()) }
+                Incoming.GroupTitlesUpdate(entries)
+            }
+            Msg.AgentGroupDataUpdate -> {
+                val agent = r.uuid() // AgentData
+                val groups = List(r.u8()) {
+                    val id = r.uuid(); val powers = r.u64(); val accept = r.bool()
+                    val insignia = r.uuid().takeIf { u -> u.mostSignificantBits != 0L || u.leastSignificantBits != 0L }
+                    val contribution = r.s32(); val name = r.str1()
+                    GroupInfo(id, name, accept, powers, insignia, contribution)
+                }
+                Incoming.AgentGroupsData(agent, groups)
             }
             Msg.LayerData -> { val t = r.u8(); Incoming.TerrainLayer(t, r.bin2()) }
             Msg.LogoutReply -> Incoming.LogoutReply

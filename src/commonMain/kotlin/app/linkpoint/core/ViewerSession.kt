@@ -106,6 +106,14 @@ class ViewerSession(
     val appearances = app.linkpoint.core.scene.AvatarAppearanceStore { selfId }
 
     /**
+     * Group state beyond the membership list (U-14): notices, profiles,
+     * roles, members, titles and chat sessions, fed by the group messages
+     * and caps events; see [app.linkpoint.core.groups.GroupStore]. The
+     * membership list itself is [groups].
+     */
+    val groupStore = app.linkpoint.core.groups.GroupStore()
+
+    /**
      * Central (server-side) baking of our own avatar (AV-4): the app calls
      * `centralBake.requestBake(cofVersion)` when the outfit changes and
      * sets `centralBake.appearanceServiceUrl` from its login layer; see
@@ -178,7 +186,7 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
-        _groups.value = emptyList(); _parcel.value = null; _offers.value = emptyList()
+        _groups.value = emptyList(); groupStore.clear(); _parcel.value = null; _offers.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
             login = result
@@ -535,11 +543,36 @@ class ViewerSession(
             // Event bodies are LLSD values: since seam #4 their uuid entries are the
             // common Uuid, used directly.
             "AgentGroupDataUpdate" -> {
-                val list = e.body["GroupData"].asLlsdList().orEmpty().mapNotNull { g ->
-                    val m = g.asLlsdMap() ?: return@mapNotNull null
-                    GroupInfo((m["GroupID"] as? Uuid) ?: return@mapNotNull null, m["GroupName"]?.toString() ?: "", m["AcceptNotices"] == true)
+                // The dataserver sends the whole membership set every time:
+                // replace unconditionally, so leaving the last group empties
+                // the list (the old non-empty guard stranded it).
+                _groups.value = app.linkpoint.core.groups.groupInfosFromEvent(e.body)
+            }
+            "ChatterBoxSessionStartReply" -> {
+                groupStore.applySessionStartReply(e.body)
+            }
+            "ChatterBoxSessionEventReply" -> {
+                // A failed session event means the simulator dropped the
+                // session; LibreMetaverse re-joins. Only for sessions we
+                // still track as group chats.
+                val failed = groupStore.applySessionEventReply(e.body)
+                if (failed != null && failed in groupStore.chats.value && _groups.value.any { it.id == failed }) {
+                    circuit?.send(groupChatIm(failed, "", ImDialog.SESSION_GROUP_START, ByteArray(0)))
+                    groupStore.markChatJoined(failed, false)
                 }
-                if (list.isNotEmpty()) _groups.value = list.sortedBy { it.name.lowercase() }
+            }
+            "ChatterBoxInvitation" -> {
+                groupStore.applyInvitation(e.body)?.let { invite ->
+                    system("${invite.fromName} invited you to a chat session")
+                }
+            }
+            "ForceCloseChatterBoxSession" -> {
+                val sessionId = e.body["session_id"] as? Uuid
+                if (sessionId != null) {
+                    groupStore.forgetSession(sessionId)
+                    val reason = e.body["reason"]?.toString().orEmpty()
+                    system(if (reason.isBlank()) "The chat session was closed" else "The chat session was closed: $reason")
+                }
             }
             "ParcelProperties" -> {
                 val d = e.body["ParcelData"].asLlsdList()?.firstOrNull().asLlsdMap() ?: return
@@ -722,6 +755,39 @@ class ViewerSession(
                     m.animations.map { app.linkpoint.core.scene.AnimationPlayer.Request(it.animId, it.sequenceId) },
                 )
             }
+            is Incoming.GroupNoticesList -> groupStore.applyNoticesList(m.groupId, m.entries)
+            is Incoming.GroupProfileReply -> groupStore.applyProfile(m.profile)
+            is Incoming.GroupCreated -> system(
+                if (m.success) (m.message.ifBlank { "Group created" })
+                else "Group creation failed: ${m.message.ifBlank { "the grid refused" }}",
+            )
+            is Incoming.GroupJoined -> if (m.success) {
+                system("You joined the group")
+            } else {
+                system("The group join was refused")
+            }
+            is Incoming.GroupMemberEjected -> system(if (m.success) "Group member ejected" else "The ejection was refused")
+            is Incoming.GroupLeft -> if (m.success) {
+                _groups.update { list -> list.filterNot { it.id == m.groupId } }
+                groupStore.forgetSession(m.groupId)
+                system("You left the group")
+            } else {
+                system("Leaving the group was refused")
+            }
+            is Incoming.GroupInviteResponse -> system("Group invitation sent")
+            is Incoming.GroupMembersData -> groupStore.applyMembers(m.groupId, m.members)
+            is Incoming.GroupRolesData -> groupStore.applyRoles(m.groupId, m.roles)
+            is Incoming.GroupTitlesData -> groupStore.applyTitleChoices(m.groupId, m.titles)
+            is Incoming.GroupTitlesUpdate -> groupStore.applyTitlesUpdate(m.entries, selfId)
+            is Incoming.AgentGroupsData -> if (m.agentId == selfId) {
+                // The UDP form of the membership feed (Low 389): a full
+                // replacement like the caps event, but it carries no
+                // ListInProfile — keep the value the caps feed gave us.
+                val previous = _groups.value.associateBy { it.id }
+                _groups.value = m.groups.map { g ->
+                    if (g.listInProfile == null) g.copy(listInProfile = previous[g.id]?.listInProfile) else g
+                }.sortedBy { it.name.lowercase() }
+            }
             is Incoming.Unhandled -> Unit
         }
     }
@@ -730,10 +796,42 @@ class ViewerSession(
         val from = m.fromAgentId
         val text = m.message
         when (m.dialog) {
-            0 -> if (!m.fromGroup) addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+            // A plain message flagged FromGroup is group traffic (the
+            // simulator redistributes group chat this way too); an unflagged
+            // one is a one-to-one IM.
+            0 -> if (m.fromGroup) {
+                groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
+                addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+            } else {
+                addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+            }
             19 -> addChat(ChatEntry(nextId(), ChatKind.OBJECT_IM, m.fromAgentId, m.fromName, text, 1, null, false, clock()))
             4, 9 -> system("${m.fromName} offered you an item: $text")
+            // GroupVote (7) is a proposal/vote notification from a group —
+            // not a group notice (those are dialogs 32/37, below).
+            7 -> system("Group vote from ${m.fromName}: $text")
+            // A group session start (15): the session id is the group id.
+            // A cardless/conference start (16) registers its session the
+            // same way; neither carries chat text of its own.
+            15 -> groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
+            16 -> groupStore.noteSession(m.sessionId)
+            // Session traffic (17): group and conference chat text, keyed
+            // by the session id (for a group, the group id).
+            17 -> {
+                groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
+                addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+            }
+            // A session drop (18) about ourselves ends our side of it.
+            18 -> if (from == selfId) groupStore.forgetSession(m.sessionId)
             22 -> { system("${m.fromName} offered you a teleport: $text"); _offers.update { it + PendingOffer.Lure(m.sessionId, m.fromName, text) } }
+            // Group notices: 32 is a fresh push (announce it), 37 answers
+            // our GroupNoticeRequest. Both feed the one notice store.
+            32 -> app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { notice ->
+                groupStore.applyNotice(notice)
+                val groupName = _groups.value.firstOrNull { it.id == notice.groupId }?.name ?: m.fromName
+                system("Group notice from $groupName: ${notice.subject}")
+            }
+            37 -> app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { groupStore.applyNotice(it) }
             39 -> {
                 system("${m.fromName} accepted your friendship offer")
                 _friends.update { list -> if (list.any { it.id == from }) list else list + Friend(from, m.fromName, null, 0, 0) }
@@ -741,7 +839,7 @@ class ViewerSession(
             }
             40 -> system("${m.fromName} declined your friendship offer")
             38, 41 -> { system("${m.fromName} sent a friendship offer: $text"); _offers.update { it + PendingOffer.Friend(m.sessionId, m.fromName, text) } }
-            else -> Unit // typing indicators, group sessions and other dialogs are not shown
+            else -> Unit // typing indicators and the notice-attachment receipts (33/34) are not shown
         }
     }
 
@@ -802,6 +900,227 @@ class ViewerSession(
         val sid = Messages.imSessionId(agentId, toId)
         circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, t))
         addChat(ChatEntry(nextId(), ChatKind.IM, toId, login!!.fullName, t, 1, sid, true, clock()))
+    }
+
+    // ---- groups (U-14) ----------------------------------------------------------------------------
+
+    /**
+     * A group/conference session IM: addressed to the session, with the
+     * session id as its own IM session id (never the one-to-one XOR id).
+     * Group sessions use the group id for both. FromGroup stays false on
+     * sends, as in LibreMetaverse — the simulator marks the copies it
+     * redistributes.
+     */
+    private fun groupChatIm(sessionId: Uuid, text: String, dialog: Int, binaryBucket: ByteArray) =
+        Messages.instantMessage(
+            agentId, sessionId, login!!.fullName, sessionId, text,
+            dialog = dialog, sessionIdForIm = sessionId, binaryBucket = binaryBucket,
+        )
+
+    /** Open (join) a group's chat session. The simulator confirms with a ChatterBoxSessionStartReply caps event. */
+    fun openGroupChat(groupId: Uuid) {
+        requireConnected()
+        groupStore.noteSession(groupId, _groups.value.firstOrNull { it.id == groupId }?.name)
+        circuit!!.send(groupChatIm(groupId, "", ImDialog.SESSION_GROUP_START, ByteArray(0)))
+    }
+
+    /** Send text into a group's chat session (it must be open; see [openGroupChat]). */
+    fun sendGroupChat(groupId: Uuid, text: String) {
+        requireConnected()
+        val t = text.trim()
+        if (t.isEmpty()) return
+        circuit!!.send(groupChatIm(groupId, t, ImDialog.SESSION_SEND, byteArrayOf(0)))
+        addChat(ChatEntry(nextId(), ChatKind.IM, agentId, login!!.fullName, t, 1, groupId, true, clock()))
+    }
+
+    /** Leave a group's chat session. */
+    fun leaveGroupChat(groupId: Uuid) {
+        requireConnected()
+        circuit!!.send(groupChatIm(groupId, "", ImDialog.SESSION_DROP, ByteArray(0)))
+        groupStore.forgetSession(groupId)
+    }
+
+    /**
+     * Accept a chat-session invitation through the ChatSessionRequest
+     * capability, and dismiss it locally either way it was answered.
+     * Declining has no wire form in the mirrored message set — dismissing
+     * is local only.
+     */
+    fun acceptGroupChatInvite(invite: app.linkpoint.core.model.GroupChatInvite) {
+        requireConnected()
+        val cap = _capabilities.value["ChatSessionRequest"]
+        groupStore.removeInvite(invite.sessionId)
+        if (cap == null) {
+            _notices.tryEmit(ViewerNotice.Error("This region does not offer chat session requests"))
+            return
+        }
+        groupStore.noteSession(invite.sessionId)
+        scope.launch {
+            try {
+                val body = Llsd.toXml(app.linkpoint.core.groups.GroupCapsProtocol.acceptInvitationBody(invite.sessionId))
+                val r = http.post(cap, body.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
+                if (!r.ok) _notices.tryEmit(ViewerNotice.Error("The chat invitation answer was refused (HTTP ${r.status})"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notices.tryEmit(ViewerNotice.Error("Could not answer the chat invitation: ${e.message}"))
+            }
+        }
+    }
+
+    /** Dismiss a chat-session invitation without joining (no wire message exists for declining). */
+    fun dismissGroupChatInvite(invite: app.linkpoint.core.model.GroupChatInvite) {
+        groupStore.removeInvite(invite.sessionId)
+    }
+
+    /** Ask for a group's notice summaries; the answer fills `groupStore.noticeLists`. */
+    fun requestGroupNotices(groupId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.groupNoticesListRequest(agentId, sessionId, groupId))
+    }
+
+    /** Ask for one notice's full text; the answer (dialog 37) fills `groupStore.notices`. */
+    fun requestGroupNotice(noticeId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.groupNoticeRequest(agentId, sessionId, noticeId))
+    }
+
+    /**
+     * Post a notice to a group: an IM to the group with dialog 32, the text
+     * packed as `subject + "|" + body`, and — with an attachment — the
+     * bucket carrying the LibreMetaverse attachment LLSD ({item_id,
+     * owner_id}); without one the bucket is empty.
+     */
+    fun sendGroupNotice(groupId: Uuid, subject: String, body: String, attachmentItemId: Uuid? = null) {
+        requireConnected()
+        val bucket = if (attachmentItemId != null) {
+            Llsd.toXml(mapOf("item_id" to attachmentItemId, "owner_id" to agentId)).encodeToByteArray()
+        } else {
+            ByteArray(0)
+        }
+        circuit!!.send(
+            Messages.instantMessage(
+                agentId, sessionId, login!!.fullName, groupId, "${subject.trim()}|${body.trim()}",
+                dialog = ImDialog.GROUP_NOTICE, sessionIdForIm = Uuid.ZERO, binaryBucket = bucket,
+            ),
+        )
+    }
+
+    /** Ask for a group's profile; the answer fills `groupStore.profiles`. */
+    fun requestGroupProfile(groupId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.groupProfileRequest(agentId, sessionId, groupId))
+    }
+
+    /** Ask for a group's roles; the answer fills `groupStore.roles`. */
+    fun requestGroupRoles(groupId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.groupRoleDataRequest(agentId, sessionId, groupId, Uuid.random()))
+    }
+
+    /** Ask which of a group's titles are ours and which is selected; the answer fills `groupStore.titleChoices`. */
+    fun requestGroupTitles(groupId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.groupTitlesRequest(agentId, sessionId, groupId, Uuid.random()))
+    }
+
+    /**
+     * Fetch a group's members: through the GroupMemberData capability when
+     * the region offers it (the large-group path), else the UDP request.
+     * Either answer fills `groupStore.members`.
+     */
+    suspend fun requestGroupMembers(groupId: Uuid) {
+        requireConnected()
+        val cap = _capabilities.value["GroupMemberData"]
+        if (cap == null) {
+            circuit!!.send(Messages.groupMembersRequest(agentId, sessionId, groupId, Uuid.random()))
+            return
+        }
+        val body = Llsd.toXml(app.linkpoint.core.groups.GroupCapsProtocol.memberDataRequestBody(groupId))
+        val r = http.post(cap, body.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 60_000)
+        if (!r.ok) throw HttpException("Group member service answered HTTP ${r.status}", r.status)
+        val parsed = app.linkpoint.core.groups.GroupCapsProtocol.parseMemberDataResponse(Llsd.parseXml(r.body))
+            ?: throw HttpException("Group member service answered an unreadable response")
+        groupStore.applyMembers(parsed.first, parsed.second)
+    }
+
+    /** Create a group. The dataserver answers with success and a message (CreateGroupReply). */
+    fun createGroup(
+        name: String, charter: String = "", showInList: Boolean = true, insigniaId: Uuid = Uuid.ZERO,
+        membershipFee: Int = 0, openEnrollment: Boolean = false, allowPublish: Boolean = false, maturePublish: Boolean = false,
+    ) {
+        requireConnected()
+        circuit!!.send(
+            Messages.createGroupRequest(
+                agentId, sessionId, name.trim(), charter, showInList, insigniaId,
+                membershipFee, openEnrollment, allowPublish, maturePublish,
+            ),
+        )
+    }
+
+    /** Join a group (open-enrollment, or one we were invited to). */
+    fun joinGroup(groupId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.joinGroupRequest(agentId, sessionId, groupId))
+    }
+
+    /** Leave a group. On success the group leaves the local membership list at once. */
+    fun leaveGroup(groupId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.leaveGroupRequest(agentId, sessionId, groupId))
+    }
+
+    /** Invite a resident into a group, optionally with a starting role (the zero id = the default Everyone role). */
+    fun inviteToGroup(groupId: Uuid, inviteeId: Uuid, roleId: Uuid = Uuid.ZERO) {
+        requireConnected()
+        circuit!!.send(Messages.inviteGroupRequest(agentId, sessionId, groupId, listOf(inviteeId to roleId)))
+    }
+
+    /** Eject a member from a group. */
+    fun ejectGroupMember(groupId: Uuid, memberId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.ejectGroupMemberRequest(agentId, sessionId, groupId, listOf(memberId)))
+    }
+
+    /** Replace a group's editable profile fields (UpdateGroupInfo). */
+    fun updateGroupInfo(
+        groupId: Uuid, charter: String, showInList: Boolean, insigniaId: Uuid = Uuid.ZERO,
+        membershipFee: Int = 0, openEnrollment: Boolean = false, allowPublish: Boolean = false, maturePublish: Boolean = false,
+    ) {
+        requireConnected()
+        circuit!!.send(
+            Messages.updateGroupInfo(
+                agentId, sessionId, groupId, charter, showInList, insigniaId,
+                membershipFee, openEnrollment, allowPublish, maturePublish,
+            ),
+        )
+    }
+
+    /** Add a member to a role, or remove them from it (GroupRoleChanges). */
+    fun setGroupRoleMembership(groupId: Uuid, roleId: Uuid, memberId: Uuid, add: Boolean) {
+        requireConnected()
+        circuit!!.send(Messages.groupRoleChanges(agentId, sessionId, groupId, listOf(GroupRoleChange(roleId, memberId, add))))
+    }
+
+    /** Make a group our active group (ActivateGroup). */
+    fun activateGroup(groupId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.activateGroup(agentId, sessionId, groupId))
+    }
+
+    /** Choose which role's title we show in a group (GroupTitleUpdate). */
+    fun setGroupTitleRole(groupId: Uuid, roleId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.groupTitleUpdate(agentId, sessionId, groupId, roleId))
+    }
+
+    /** Set whether a group's notices reach us and whether it lists in our profile (SetGroupAcceptNotices). */
+    fun setGroupAcceptNotices(groupId: Uuid, acceptNotices: Boolean, listInProfile: Boolean) {
+        requireConnected()
+        // Keep the local copy in step, as the viewer does; the next
+        // AgentGroupDataUpdate confirms it.
+        _groups.update { list -> list.map { if (it.id == groupId) it.copy(acceptNotices = acceptNotices, listInProfile = listInProfile) else it } }
+        circuit!!.send(Messages.setGroupAcceptNotices(agentId, sessionId, groupId, acceptNotices, listInProfile))
     }
 
     /** Fetch the contents of one inventory folder through the region's inventory capability. */
@@ -916,6 +1235,7 @@ class ViewerSession(
 
     private suspend fun teardown() {
         appearances.clear()
+        groupStore.clear()
         animationPlayer.clear()
         animationAssets.clear()
         centralBake.onDisconnected()
