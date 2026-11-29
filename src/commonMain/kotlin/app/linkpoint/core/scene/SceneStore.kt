@@ -20,6 +20,8 @@ class SceneStore {
     fun withSound(): List<SimObject> = objects.valuesSnapshot().filter { it.sound != null }
     /** Objects that currently carry a particle system, without copying the whole scene (called per frame by [ParticleScene]). */
     fun withParticles(): List<SimObject> = objects.valuesSnapshot().filter { it.particles != null }
+    /** Grass clumps of the region, without copying the whole scene (called by [GrassScene] when a shell rebuilds its grass). */
+    fun withGrass(): List<SimObject> = objects.valuesSnapshot().filter { it.isGrass }
     /** The object with this full id (e.g. our own avatar), without copying the whole scene. */
     fun findByFullId(id: Uuid): SimObject? = objects.valuesSnapshot().firstOrNull { it.fullId == id }
 

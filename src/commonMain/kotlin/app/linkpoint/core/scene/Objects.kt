@@ -56,6 +56,8 @@ data class SimObject(
     val fullId: Uuid? = null,
     val parentId: Long = 0,
     val pcode: Int = PCode.PRIM,
+    /** The update's State byte: an attachment point for attachments, the species for grass and trees. */
+    val state: Int = 0,
     val scale: Vec3 = Vec3(0.5f, 0.5f, 0.5f),
     /** Relative to the parent when [parentId] is non-zero, otherwise region-relative. */
     val position: Vec3 = Vec3.ZERO,
@@ -70,6 +72,8 @@ data class SimObject(
     val sound: ObjectSound? = null,
 ) {
     val isAvatar get() = pcode == PCode.AVATAR
+    /** Linden grass: a clump whose species is [state] and whose blades [GrassScene] generates. */
+    val isGrass get() = pcode == PCode.GRASS
 }
 
 /** A change reported by a decoded update message. */

@@ -1225,19 +1225,103 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
-- **U-28 Grass rendering (design §14) — IN PROGRESS
-  (main session, 2026-11-29).** The core side of §14's grass
-  entry: grass arrives as ordinary object updates (PCode 95)
-  whose ObjectData State byte carries the species — the byte
-  both decoder paths currently walk over and discard. The
-  chunk captures it on the object model, adds the viewer's
-  species table (grass.xml: texture + blade sizes, unknown
-  species substituting the first), the blade-field generation
-  at LLVOGrass::getGeometry parity (the shared gaussian blade
-  tables, terrain-height base corners, the LOD count with its
-  power-of-two stepping), and a scene surface (`GrassScene`)
-  the shells consume — the Filament draw itself stays
-  shell-side, named below when landed.
+- **U-28 Grass rendering (design §14) — LANDED 2026-11-29
+  (main session), CORE SIDE.** The scene surface the shells
+  render from is whole; the Filament draw itself stays
+  shell-side (named below). Survey first: the chunk brief's
+  hypothesis (grass species ride the LayerData terrain
+  stream) is DISPROVEN — TerrainDecoder's Land-only handling
+  (LAYER_LAND 0x4C) is complete for heights, and grass is an
+  ordinary scene object with PCode 95 whose ObjectData
+  **State byte is the species id** (message_template.msg
+  ObjectUpdate ObjectData order ID U32, State U8, FullID…;
+  LibreMetaverse ObjectManager.AddGrass sets
+  State = (byte)grassType; OpenSim LLClientView writes
+  part.Shape.State in both update forms; the viewer's
+  LLVOGrass::updateSpecies reads getAttachmentState() =
+  that byte). Lumiya heritage has NO grass implementation
+  (a shader alpha-cutoff note only). Base state before:
+  both decoder paths walked over the State byte and
+  discarded it, SimObject had no state field, SceneStore
+  held grass as ordinary objects (hence §14's "counted"),
+  the PC bridge counted and skipped grass explicitly, and
+  Android did nothing beyond the PCode constant.
+  Built: `SimObject.state: Int = 0` + `isGrass` (the state
+  byte also serves trees/attachments later); ObjectDecoder
+  captures State in full() and parseCompressed() (the only
+  two SimObject construction sites); `SceneStore.withGrass()`;
+  new `scene/Grass.kt` — `GrassSpeciesTable` with the
+  viewer's six grass.xml species field-for-field (0 Grass 0
+  tex 6c4727b8-… 1.35×1.35; 1 Grass 1 79504bf5-… 1.0×0.66;
+  2 Grass 2 6c4727b8-… 1.8×1.8; 3 Grass 3 99bd60a2-…
+  1.0×1.0; 4 Grass 4 7a2b3a4a-… 2.25×2.25; 5 undergrowth_1
+  8f458549-… 2.0×2.0), unknown ids resolving to the first
+  entry exactly as updateSpecies does; `GrassBladeTables`
+  — the shared 32-blade tables rolled with the viewer's
+  exact formulas and draw order (Box-Muller over ll_frand,
+  GRASS_DISTRIBUTION_SD 0.15, rot = frand(π),
+  dz = frand(0.0625), w_mod = 0.5 + frand) but from a FIXED
+  seed (kotlin.random.Random, XorWow — the viewer re-rolls
+  per process start, so exact table values are not a
+  cross-viewer property; the recorded divergence keeps
+  this core's geometry reproducible and testable, goldens
+  pinned in GrassTest); `GrassGeometry` — per-blade
+  corners at getGeometry parity INCLUDING the viewer's
+  quirk that corner C subtracts xf from BOTH x and y
+  (present in getGeometry and lineSegmentIntersect;
+  mirrored deliberately, pinned by test), blade height
+  0.5·sizeY·w_mod, base 0.25·sizeX·w_mod, terrain height
+  sampled per bottom corner, normal = (A−B)×(B−C) with z
+  forced to 0.75 and the back normal negating x/y only,
+  texcoords A(0,0) B(0,0.98) C(1,0) D(1,0.98) (the
+  8-vert/12-index two-sided expansion is shell business);
+  LOD at updateLOD parity — target =
+  clamp(trunc(scaleX·scaleY/distance·5), 1, 32), the live
+  count starts at 32 and moves only by powers of two with
+  the viewer's hysteresis (grow only at ≥2×, overshooting;
+  shrink only at ≤½ — target 5 settles at 4; both pinned).
+  Wind: LLVOGrass carries mGrassBend/mGrassVel/mWind
+  fields but getGeometry at this pin applies NO wind
+  displacement — recorded, not invented. New
+  `scene/GrassScene.kt` — per-clump LOD counts,
+  build(scene, heightAt, camera) plus a heightmap
+  convenience overload (unarrived patch → the clump's own
+  z), pruning of departed clumps, clear();
+  `ViewerSession.grassScene` beside particleScene,
+  cleared in both the same places. Fixtures: ObjectSpec
+  gained state and both packet builders write it.
+  Tests: suite 746 → 761 from the on-disk junit log, ZERO
+  failures (15 new GrassTest: species table vs grass.xml,
+  substitution, table ranges + goldens, LOD targets incl.
+  distance-0 and zero-area edges, hysteresis stepping,
+  geometry incl. the quirk and the normal shape, full +
+  compressed State decode, scene build/LOD/pruning).
+  Native konanc linux_x64 clean, 107 sources. Live:
+  production login + the known 12 caps with U-28 code;
+  the full chain proven in-process on production code (an
+  ObjectUpdate in LLClientView's exact shape for a grass
+  prim → decoder → store → GrassScene patch: species 3,
+  its texture, 32 blades, blade 0's top at
+  z = base + 0.5·wMod exactly); a grass prim (PCode 95,
+  State 3, 5×5, Phantom) seeded into the grid DB —
+  OpenSim loaded it ("Loaded 1 objects from the
+  datastore") and PCode/State/scale survived a full
+  shutdown save cycle byte-identical in primshapes; seed
+  removed, region back to 0 prims, final login healthy
+  (seed notes for future chunks: DynAttrs and sopanims
+  must be NULL and ExtraParams needs its count byte
+  X'00' — ''/empty-blob forms fail DAMap / extra-params
+  parsing). The simulator→viewer reply leg rests on the
+  scripted-socket/codec tests, as with U-15…U-27 — this
+  VM's policy never delivers those replies.
+  - Shell follow-ups: the Filament grass draw — crossed
+    alpha-tested quads per blade from GrassPatch corners
+    (8 verts / 12 indices per blade, two-sided pair with
+    normalBack), batched by species texture from
+    GrassSpeciesTable, textures via the existing
+    TextureFetcher; Android's view and the PC bridge
+    (which today counts and skips grass) consume
+    `grassScene` on their next builds.
 - **U-27 Particle systems rendered (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE.** The scene surface the shells render from
   is whole; the Filament draw itself stays shell-side (named below).

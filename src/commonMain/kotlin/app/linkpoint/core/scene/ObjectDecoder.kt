@@ -47,7 +47,7 @@ object ObjectDecoder {
         val n = r.u8()
         val out = ArrayList<ObjectChange>(n)
         repeat(n) {
-            val localId = r.u32(); r.u8()
+            val localId = r.u32(); val state = r.u8()
             val fullId = r.uuid(); r.u32()
             val pcode = r.u8(); r.u8(); r.u8()
             val scale = vec(r.vec3())
@@ -74,7 +74,7 @@ object ObjectDecoder {
             val ex = parseExtra(extra)
             out += ObjectChange.Full(
                 SimObject(
-                    localId = localId, fullId = fullId, parentId = parent, pcode = pcode, scale = scale,
+                    localId = localId, fullId = fullId, parentId = parent, pcode = pcode, state = state, scale = scale,
                     position = pos ?: Vec3.ZERO, rotation = rot ?: Quat.IDENTITY,
                     params = PrimParams(
                         pathCurve, profileCurve,
@@ -134,7 +134,7 @@ object ObjectDecoder {
             val fullId = c.uuid()
             val localId = c.u32()
             val pcode = c.u8()
-            c.u8(); c.skip(4); c.u8(); c.u8() // state, crc, material, click action
+            val state = c.u8(); c.skip(4); c.u8(); c.u8() // crc, material, click action
             val scale = Vec3(c.f32(), c.f32(), c.f32())
             val pos = Vec3(c.f32(), c.f32(), c.f32())
             val rot = Quat.fromPacked(c.f32(), c.f32(), c.f32())
@@ -187,7 +187,7 @@ object ObjectDecoder {
                 }
             }
             return SimObject(
-                localId = localId, fullId = fullId, parentId = parent, pcode = pcode, scale = scale, position = pos, rotation = rot,
+                localId = localId, fullId = fullId, parentId = parent, pcode = pcode, state = state, scale = scale, position = pos, rotation = rot,
                 params = PrimParams(
                     pathCurve, profileCurve, pathBegin * CUT, (50000 - pathEnd) * CUT,
                     (200 - sx) * 0.01f, (200 - sy) * 0.01f, shx * 0.01f, shy * 0.01f, tw * 0.01f, twb * 0.01f, ro * 0.01f,
