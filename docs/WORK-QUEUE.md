@@ -778,12 +778,39 @@ order.*
   capable host. Shells consume `ViewerSession.friends` +
   `removeFriend`/`setFriendRights` on their next builds; no shell
   changes in this chunk.
-- **U-17 find-by-name (design §14)** — name↔UUID lookup so friend
-  requests and profile lookups can go by name, not just UUID: the
-  UDP UUIDNameRequest/UUIDNameReply pair plus whatever caps
-  name-resolution the sources support, a session name cache, and a
-  resolver surface on ViewerSession. **IN PROGRESS 2026-11-29 (main
-  session 1c128b3d-6311-44eb-b386-21143e792f06).**
+- **U-17 find-by-name (design §14) — LANDED 2026-11-29.** Name↔UUID
+  lookup so friend requests and profile lookups go by name, not just
+  UUID. Mechanism precedence (official viewer's LLAvatarNameCache +
+  LibreMetaverse, recorded in NameStore's KDoc): UUID→name is session
+  cache → the **GetDisplayNames** capability where the region offers
+  it (bulk GET `?ids=`, ≤90 ids per request; default display names
+  stored as none) → the UDP UUIDNameRequest/UUIDNameReply pair as the
+  universal fallback. Name→UUID has exactly one mechanism — no cap
+  offers a reverse lookup — **DirFindQuery** (Low 31, People flag,
+  QueryStart paging) answered by **DirPeopleReply** (Low 36); a page
+  is ~100 hits (OpenSim sends up to 101) and only an exact
+  case-insensitive full-name match resolves an identity (partials are
+  picker material, never an identity). New `core/names` NameStore
+  (StateFlow cache, merge-on-put so UDP-shaped entries never erase
+  cap display data) + DisplayNamesProtocol transforms; ViewerSession
+  exposes `nameStore`, `nameOf`, `resolveNames`, `searchPeople`,
+  `findUuidByName` and `sendFriendRequestByName`; the session's old
+  private name map is gone (friends, radar and IM dialog-39 seeding
+  all read the store). Wire shapes verified field-by-field against
+  message_template.msg; behaviour cross-checked against LibreMetaverse
+  (DirectoryManager/AvatarManager), the official viewer's name cache
+  and OpenSim (BunchOfCaps + BasicSearchModule). 17 new tests
+  (NameCodecTest/NameStoreTest/NameSessionTest), suite 562. Live vs
+  the local OpenSim: production login + Caps.fetch now returns 12
+  caps including GetDisplayNames, and a production-shaped GET on the
+  cap resolved both grid accounts (the unknown id was omitted, no
+  bad_ids entry); the DirFindQuery/UUIDNameRequest outbound went out
+  through the native-helper pattern, and the simulator's UDP replies
+  remain dropped by this VM's network policy — the inbound legs are
+  covered by the scripted-socket session tests and stay pending a
+  capable host. Shells consume `ViewerSession.nameStore` + the
+  resolver surface on their next builds; no shell changes in this
+  chunk.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
