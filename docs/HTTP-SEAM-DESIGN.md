@@ -726,3 +726,100 @@ where konan's aarch64 toolchain extracts); UDP step 5 (first
 Apple compile) is the same toolchain gate. Scratch (responder,
 probes, klibs, logs, the fixed suite runner) at
 `~/workspace/linkpoint-httpnative/`.
+
+## Follow-up — D1/D2/D3/F233.1 + full-target native compiles (2026-11-29, main session)
+
+Session 234's follow-ups landed (its note:
+`session234-http-seam-steps5-7-landing-followups.md` in the
+Apple goal's test-vectors):
+
+- **D1 (JVM scheme check)**: `UrlConnectionHttp.request` now
+  runs the natives' prefix require first (`http://` /
+  `https://`, case-insensitive, verbatim message) and the old
+  post-parse `u.protocol` require is deleted — a degenerate
+  `http:/x` is rejected with `IllegalArgumentException` before
+  sending, as on every native actual. Probe case 8 (V-H1)
+  added to the differential probe (`Probe.kt` in the steps
+  5–7 scratch) for the capable-host re-run; no
+  `HttpContractTest` change (the rule is actual-level, as the
+  note decided).
+- **D2 (redirect downgrade)**: documented, no code change —
+  the contract KDoc in commonMain `Http.kt` now carries the
+  bullet: redirects are followed within one scheme; an
+  HTTPS→HTTP downgrade is platform-defined (JVM + WinHTTP
+  refuse, returning the 3xx as a value; NSURLSession +
+  libcurl follow); no in-core caller issues a cross-scheme
+  redirect. Rule R234.1 stands.
+- **D3 (WinHTTP bare-host path)**: `crackUrl`'s path+query
+  concatenation now ends `.ifEmpty { "/" }` — a bare host
+  sends `/`, matching the JVM/libcurl/NSURLSession wire
+  shape; a query-only target keeps `?x=1` verbatim. Probe
+  case 9 (V-H2) added alongside case 8. (The self-contained
+  WinHTTP probe Joe has already validated this shape on
+  Linux via its libcurl twin; WinHTTP execution itself
+  stays Joe-pending.)
+- **F233.1**: `toNSData()` KDoc corrected — "Copies a
+  ByteArray into an NSData" (it never was a no-copy wrap).
+- **O233.4 NOT acted on**: session 234's downgrade of the
+  cross-actual byte-identity claim is resolved against it —
+  the probe session's re-run passes the JVM differential
+  7/7 byte-identical with `-Djava.net.preferIPv4Stack=true`
+  (without the flag, case 1 dies with `Connection reset` —
+  the same mechanism as Android session 188; see the
+  probe's `jvm-conflict-note.txt`). The cases 1–6
+  byte-identical claim stands as landed.
+
+**Full-target native compiles.** The WinHTTP probe session
+questioned whether the native actuals had ever been in a
+*complete* target compile (its check found no UdpSocket
+strings in the steps 5–7 chunk's `base-linuxx64.klib`).
+This chunk re-ran the gate from scratch, one konanc 2.4.21
+invocation per target over **every** native source set in
+the build file's hierarchy, `-produce library`, with the
+same dependency klibs + serialization plugin:
+
+- **linux_x64**: commonMain (88) + nativeMain (1) +
+  posixMain (1) + linuxMain (2) = 92 files — **0 errors**
+  (16 warnings, the known coroutines opt-ins).
+  `base-linuxx64-full.klib` (1,300,590 B); its linkdata/IR
+  verifiably contains `PosixUdpSocket` + `CurlHttp`.
+- **mingw_x64**: commonMain (88) + nativeMain (1) +
+  mingwMain (3) = 92 files — **0 errors** (15 warnings).
+  `base-mingwx64-full.klib` (1,306,454 B), containing
+  `WinSockUdpSocket` + `WinHttpClient`.
+
+No code fixes were forced: the probe session's
+explicit-import `alloc { value = ... }` concern does not
+bite in situ — the one explicit-import native file
+(`HttpWinHttp.kt`) imports `kotlinx.cinterop.value`
+explicitly, and both socket actuals use star imports; the
+WinSock file already spells the in_addr union as
+`sin_addr.S_un.S_addr`. The only source change this chunk
+makes beyond D1–D3/F233.1 is the `UdpSocketPosix` KDoc,
+updated to the execution record below.
+
+**POSIX UDP actual — executed.** A linux_x64 program
+linked against the full base klib ran the production
+`createUdpSocket()` against a raw-POSIX loopback echo
+server (fixed port 49777): connect (ephemeral local port,
+resolved peer literal cached), send (payload intact at the
+peer), receive-with-data (length, payload, sender host/port
+all correct through `sockaddrToHost`), and the 500 ms
+receive timeout returning null at ~503–507 ms — **16/16
+checks pass**. One sandbox note: a plain `sendto` reply to
+the ephemeral port is EPERM'd by this VM's network policy
+(errno=1); the echo leg therefore uses a connected server
+socket's `send()`, which the policy passes — the same
+policy family that blocks simulator→viewer UDP here, not
+an actual defect. The WinSock actual is compile-verified
+in the full mingw target; its execution stays
+Joe-verified/pending. Apple targets remain
+UNVERIFIED-ON-APPLE (posixMain is shared with them and now
+compiles + executes on linux_x64, but that is not an Apple
+compile — step 5 is still owed on a macOS machine).
+
+**Verification**: JVM non-socket suite **OK (502 tests)**,
+rc=0, no flakes — baseline held with D1 in the compiled
+tree. Scratch (compile scripts, source lists, logs, klibs,
+the UDP probe + its run log) at
+`~/workspace/linkpoint-native-compile/`.

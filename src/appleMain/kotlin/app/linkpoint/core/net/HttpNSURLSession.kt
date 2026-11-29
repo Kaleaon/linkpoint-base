@@ -147,7 +147,7 @@ private fun NSData.toByteArray(): ByteArray {
     }
 }
 
-/** Wraps a ByteArray in an NSData without copying (empty is an empty NSData). */
+/** Copies a ByteArray into an NSData (empty is an empty NSData). */
 private fun ByteArray.toNSData(): NSData {
     if (isEmpty()) return NSData()
     return usePinned { pinned ->

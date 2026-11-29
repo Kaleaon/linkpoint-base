@@ -16,6 +16,10 @@ package app.linkpoint.core.net
  *   30 s); it is honoured per request, not per client — the event
  *   queue long-polls with 100 s.
  * - Redirects are followed (caps/asset URLs redirect to CDNs).
+ * - Redirects are followed within one scheme. An HTTPS→HTTP downgrade
+ *   is platform-defined: the JVM and WinHTTP actuals refuse it (the
+ *   3xx is returned as a value); the NSURLSession and libcurl actuals
+ *   follow it. No in-core caller issues a cross-scheme redirect.
  * - On status >= 400 the ERROR body is returned, not thrown and not
  *   emptied; the status is the signal and [HttpResponse.ok] is
  *   200..299. Callers decide what a status means — the event queue's

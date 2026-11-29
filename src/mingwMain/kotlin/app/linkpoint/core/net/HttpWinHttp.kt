@@ -273,8 +273,9 @@ private fun crackUrl(url: String): CrackedUrl = memScoped {
         fail("WinHttpCrackUrl")
     }
     val host = comps.lpszHostName.readWide(comps.dwHostNameLength.toInt())
-    val path = comps.lpszUrlPath.readWide(comps.dwUrlPathLength.toInt()) +
-        comps.lpszExtraInfo.readWide(comps.dwExtraInfoLength.toInt())
+    val path = (comps.lpszUrlPath.readWide(comps.dwUrlPathLength.toInt()) +
+        comps.lpszExtraInfo.readWide(comps.dwExtraInfoLength.toInt()))
+        .ifEmpty { "/" }
     CrackedUrl(host, comps.nPort.toInt(), path, comps.nScheme == INTERNET_SCHEME_HTTPS)
 }
 

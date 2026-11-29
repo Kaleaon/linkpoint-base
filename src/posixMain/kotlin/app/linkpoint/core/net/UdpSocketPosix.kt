@@ -58,8 +58,10 @@ import platform.posix.timeval
  * macosX64) share this file via the posixMain set declared in
  * build.gradle.kts, but they are UNVERIFIED-ON-APPLE: no Apple
  * toolchain exists on this Linux VM, so this actual is proven here
- * only for linuxX64 (compile + construct/close run) — the Apple
- * compile is step 5 of the migration plan, on a real macOS machine.
+ * only for linuxX64 — full-target compile plus an executed
+ * loopback echo probe (connect / send / receive-with-data /
+ * 500 ms timeout-to-null, 2026-11-29) — the Apple compile is
+ * step 5 of the migration plan, on a real macOS machine.
  */
 internal class PosixUdpSocket : UdpSocket {
 
