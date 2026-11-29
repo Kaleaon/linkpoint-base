@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import libcurl.CURLE_OK
 import libcurl.CURLINFO_RESPONSE_CODE
 import libcurl.CURLOPT_CONNECTTIMEOUT_MS
+import libcurl.CURLOPT_CUSTOMREQUEST
 import libcurl.CURLOPT_FOLLOWLOCATION
 import libcurl.CURLOPT_HEADERDATA
 import libcurl.CURLOPT_HEADERFUNCTION
@@ -108,14 +109,23 @@ import libcurl.curl_slist_free_all
  */
 class CurlHttp : Http {
     override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, null, null, headers, timeoutMs)
+        exchange(url, "GET", null, null, headers, timeoutMs)
 
     override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, body, contentType, headers, timeoutMs)
+        exchange(url, "POST", body, contentType, headers, timeoutMs)
 
-    /** [body] == null is a GET; non-null is a POST of those bytes. */
+    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
+        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs)
+
+    /**
+     * [body] == null sends no body. The verb is [method]: POST uses
+     * CURLOPT_POST as before; any other non-GET verb rides
+     * CURLOPT_CUSTOMREQUEST, with the body (when present) still
+     * delivered through POSTFIELDS — the standard libcurl shape
+     * for PATCH/PUT-with-body and bodyless DELETE/COPY (U-22).
+     */
     private suspend fun exchange(
-        url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+        url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
         val lower = url.lowercase()
         require(lower.startsWith("http://") || lower.startsWith("https://")) {
@@ -145,8 +155,12 @@ class CurlHttp : Http {
                 if (body != null && name.equals("Content-Type", ignoreCase = true)) continue
                 headerList = curl_slist_append(headerList, "$name: $value")
             }
-            if (body != null) {
+            if (method == "POST") {
                 curl_easy_setopt(handle, CURLOPT_POST, 1L)
+            } else if (method != "GET") {
+                curl_easy_setopt(handle, CURLOPT_CUSTOMREQUEST, method)
+            }
+            if (body != null) {
                 headerList = curl_slist_append(
                     headerList,
                     "Content-Type: ${contentType ?: "application/octet-stream"}",

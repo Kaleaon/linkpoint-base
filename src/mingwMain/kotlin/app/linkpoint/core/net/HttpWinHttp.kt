@@ -106,14 +106,17 @@ import platform.windows.GetLastError
  */
 class WinHttpClient : Http {
     override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, null, null, headers, timeoutMs)
+        exchange(url, "GET", null, null, headers, timeoutMs)
 
     override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, body, contentType, headers, timeoutMs)
+        exchange(url, "POST", body, contentType, headers, timeoutMs)
 
-    /** [body] == null is a GET; non-null is a POST of those bytes. */
+    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
+        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs)
+
+    /** [body] == null sends no body; the verb is [method], passed verbatim to WinHttpOpenRequest (U-22). */
     private suspend fun exchange(
-        url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+        url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
         val lower = url.lowercase()
         require(lower.startsWith("http://") || lower.startsWith("https://")) {
@@ -129,7 +132,7 @@ class WinHttpClient : Http {
                 ?: fail("WinHttpConnect")
             request = WinHttpOpenRequest(
                 connect,
-                if (body != null) "POST" else "GET",
+                method,
                 cracked.path,
                 null,
                 null,

@@ -104,10 +104,20 @@ object Msg {
     val MuteListRequest = low(262)
     val UpdateMuteListEntry = low(263)
     val RemoveMuteListEntry = low(264)
+    val UpdateInventoryItem = low(266)
+    val MoveInventoryItem = low(268)
+    val CopyInventoryItem = low(269)
+    val RemoveInventoryItem = low(270)
+    val CreateInventoryFolder = low(273)
+    val UpdateInventoryFolder = low(274)
+    val MoveInventoryFolder = low(275)
+    val RemoveInventoryFolder = low(276)
+    val RemoveInventoryObjects = low(284)
     val DeRezObject = low(291)
     val AcceptFriendship = low(297)
     val DeclineFriendship = low(298)
     val TerminateFriendship = low(300)
+    val CreateInventoryItem = low(305)
     val RegionHandleRequest = low(309)
     val MoneyTransferRequest = low(311)
     val MoneyBalanceRequest = low(313)
@@ -149,6 +159,7 @@ object Msg {
     val MapBlockReply = low(409)
     val ParcelMediaCommandMessage = low(419)
     val ParcelMediaUpdate = low(420)
+    val LinkInventoryItem = low(426)
 }
 
 /** A decoded packet: header fields, the message number and the (zero-decoded) message body. */

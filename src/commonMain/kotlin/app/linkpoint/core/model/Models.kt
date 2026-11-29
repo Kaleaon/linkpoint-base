@@ -101,6 +101,22 @@ data class InventoryItem(
     val id: Uuid, val parentId: Uuid, val name: String,
     /** Asset type: 0 texture, 1 sound, 3 landmark, 5 clothing, 6 object, 7 notecard, 10 script, 13 body part, 20 animation, 21 gesture, 49 mesh. */
     val assetType: Int, val invType: Int, val description: String, val assetId: Uuid?,
+    // The full record, carried since U-22: the UDP UpdateInventoryItem
+    // message (the fallback for AIS3 updates) writes the whole item —
+    // permissions, sale info, flags, creation date — so the model
+    // holds it all. Fields a fetch did not carry keep the defaults;
+    // the folder-contents parser fills every one the service sends.
+    val creatorId: Uuid = Uuid.ZERO, val ownerId: Uuid = Uuid.ZERO, val groupId: Uuid = Uuid.ZERO,
+    /** Permission masks as U32 bit patterns (base / owner / group / everyone / next-owner). */
+    val baseMask: Int = 0, val ownerMask: Int = 0, val groupMask: Int = 0,
+    val everyoneMask: Int = 0, val nextOwnerMask: Int = 0,
+    /** True when the item is owned by its group (the permissions' is_owner_group). */
+    val groupOwned: Boolean = false,
+    val flags: Int = 0,
+    /** Sale type (0 not for sale, 1 original, 2 copy, 3 contents) and price in L$. */
+    val saleType: Int = 0, val salePrice: Int = 0,
+    /** Creation time as Unix seconds, as the wire carries it. */
+    val creationDate: Int = 0,
 )
 
 /** The resident's inventory as far as it has been fetched: the folder tree from login plus folder contents on demand. */

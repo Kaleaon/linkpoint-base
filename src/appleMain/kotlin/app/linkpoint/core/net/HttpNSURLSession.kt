@@ -92,6 +92,9 @@ class NSURLSessionHttp : Http {
     override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
         exchange(url, "POST", body, contentType, headers, timeoutMs)
 
+    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
+        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs)
+
     private suspend fun exchange(
         url: String, method: String, body: ByteArray?, contentType: String?,
         headers: Map<String, String>, timeoutMs: Int,

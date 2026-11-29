@@ -9,12 +9,30 @@ import kotlinx.coroutines.withContext
 /** [Http] over java.net, which is available on every Android version without extra dependencies. */
 class UrlConnectionHttp : Http {
     override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        request(url, "GET", null, null, headers, timeoutMs)
+        exchange(url, "GET", null, null, headers, timeoutMs)
 
     override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        request(url, "POST", body, contentType, headers, timeoutMs)
+        exchange(url, "POST", body, contentType, headers, timeoutMs)
 
-    private suspend fun request(
+    /**
+     * Arbitrary verbs go through [exchange], with one platform
+     * limit: `HttpURLConnection` accepts only GET/POST/HEAD/
+     * OPTIONS/PUT/DELETE/TRACE and throws [java.net.ProtocolException]
+     * for PATCH/COPY/MOVE. That is surfaced as
+     * [UnsupportedOperationException] (the [Http.request] contract's
+     * "verb not supported" signal) so callers can fall back instead
+     * of crashing; a shell that needs those verbs on JVM/Android
+     * injects its own [Http] (e.g. an OkHttp-backed one) into the
+     * session — the seam is the interface, by design.
+     */
+    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+        try {
+            exchange(url, method, body, contentType, headers, timeoutMs)
+        } catch (e: java.net.ProtocolException) {
+            throw UnsupportedOperationException("HttpURLConnection cannot send the $method verb", e)
+        }
+
+    private suspend fun exchange(
         url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
         val lower = url.lowercase()

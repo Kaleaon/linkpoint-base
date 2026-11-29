@@ -2,6 +2,7 @@ package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.names.PeopleHit
 import app.linkpoint.core.model.GroupMember
@@ -259,6 +260,12 @@ data class GroupRoleChange(val roleId: Uuid, val memberId: Uuid, val add: Boolea
     /** The wire Change code (LibreMetaverse's GroupRoleChangeType): 0 = add to role, 1 = remove from role. */
     val changeCode: Long get() = if (add) 0L else 1L
 }
+
+/** One item entry of a MoveInventoryItem message: the item, its new folder, and an optional rename carried by the same message. */
+data class InvItemMove(val itemId: Uuid, val folderId: Uuid, val newName: String = "")
+
+/** One folder record of an UpdateInventoryFolder message: the folder's full identity (id, parent, preferred type, name). */
+data class InvFolderRecord(val folderId: Uuid, val parentId: Uuid, val type: Int, val name: String)
 
 object Messages {
     private val NULL_UUID = Uuid.ZERO
@@ -679,6 +686,189 @@ object Messages {
     /** Remove an entry from the mute list (RemoveMuteListEntry, Low 264); entries are keyed by id + name. */
     fun removeMuteListEntry(agentId: Uuid, sessionId: Uuid, id: Uuid, name: String) =
         Outgoing(Msg.RemoveMuteListEntry, agentData(agentId, sessionId).uuid(id).str1(name).toByteArray(), true)
+
+    // ---- inventory mutations (U-22) ---------------------------------------------------------------
+    // The UDP half of the inventory-mutation surface: the fallback
+    // path of the AIS3 policy (design §8) and the operations that
+    // are UDP in every reference implementation — moves, item
+    // creation, item copy (the official viewer sends those over UDP
+    // even on AIS3 grids; see lumiya-repair/AIS3-DESIGN.md §4).
+    // Field order is message_template.msg's throughout; the field
+    // values are LibreMetaverse's InventoryManager ones. All are
+    // sent reliable, as the viewer sends them.
+
+    /**
+     * The LLUUID CRC of LibreMetaverse (`UUID.CRC()`): the sum,
+     * mod 2^32, of the UUID's four big-endian U32 words. Returned
+     * as a Long holding the unsigned value.
+     */
+    fun uuidCrc(u: Uuid): Long {
+        fun w(v: Long) = v and 0xFFFFFFFFL
+        return (w(u.mostSignificantBits ushr 32) + w(u.mostSignificantBits) +
+            w(u.leastSignificantBits ushr 32) + w(u.leastSignificantBits)) and 0xFFFFFFFFL
+    }
+
+    /**
+     * The CRC an UpdateInventoryItem block carries, computed
+     * exactly as LibreMetaverse's `InventoryManager.ItemCRC`:
+     * the UUID CRCs of asset / parent / item / creator / owner /
+     * group, the owner / next-owner / everyone / group masks, then
+     * flags, inventory type, asset type, creation date, sale price
+     * and the sale type times 0x07073096 — all mod 2^32.
+     */
+    fun itemCrc(item: InventoryItem): Long {
+        fun u(v: Int) = v.toLong() and 0xFFFFFFFFL
+        val crc = uuidCrc(item.assetId ?: NULL_UUID) + uuidCrc(item.parentId) + uuidCrc(item.id) +
+            uuidCrc(item.creatorId) + uuidCrc(item.ownerId) + uuidCrc(item.groupId) +
+            u(item.ownerMask) + u(item.nextOwnerMask) + u(item.everyoneMask) + u(item.groupMask) +
+            u(item.flags) + u(item.invType) + u(item.assetType) + u(item.creationDate) + u(item.salePrice) +
+            ((item.saleType.toLong() and 0xFF) * 0x07073096L)
+        return crc and 0xFFFFFFFFL
+    }
+
+    /**
+     * UpdateInventoryItem (Low 266, zerocoded in the template):
+     * write each item's full record. The message-level TransactionID
+     * is the caller's (asset-upload flows own it; inventory edits
+     * pass the null UUID, as Lumiya does), and each block's own
+     * TransactionID is null for the same reason — the viewer's
+     * transaction ids are set by upload flows, never by edits.
+     * CallbackID is 0: the core does not correlate async responses.
+     */
+    fun updateInventoryItem(agentId: Uuid, sessionId: Uuid, items: List<InventoryItem>, transactionId: Uuid = NULL_UUID): Outgoing {
+        val w = agentData(agentId, sessionId).uuid(transactionId).u8(items.size)
+        for (item in items) {
+            w.uuid(item.id).uuid(item.parentId).u32(0)
+                .uuid(item.creatorId).uuid(item.ownerId).uuid(item.groupId)
+                .u32(item.baseMask.toLong() and 0xFFFFFFFFL).u32(item.ownerMask.toLong() and 0xFFFFFFFFL)
+                .u32(item.groupMask.toLong() and 0xFFFFFFFFL).u32(item.everyoneMask.toLong() and 0xFFFFFFFFL)
+                .u32(item.nextOwnerMask.toLong() and 0xFFFFFFFFL).bool(item.groupOwned)
+                .uuid(NULL_UUID)
+                .u8(item.assetType).u8(item.invType).u32(item.flags.toLong() and 0xFFFFFFFFL)
+                .u8(item.saleType).s32(item.salePrice)
+                .str1(item.name).str1(item.description)
+                .s32(item.creationDate).u32(itemCrc(item))
+        }
+        return Outgoing(Msg.UpdateInventoryItem, w.toByteArray(), true)
+    }
+
+    /**
+     * MoveInventoryItem (Low 268, zerocoded in the template):
+     * reparent items, each optionally renamed by the same message.
+     * Stamp is false (LibreMetaverse's value — the server does not
+     * re-timestamp moved items).
+     */
+    fun moveInventoryItem(agentId: Uuid, sessionId: Uuid, moves: List<InvItemMove>): Outgoing {
+        val w = agentData(agentId, sessionId).bool(false).u8(moves.size)
+        for (m in moves) w.uuid(m.itemId).uuid(m.folderId).str1(m.newName)
+        return Outgoing(Msg.MoveInventoryItem, w.toByteArray(), true)
+    }
+
+    /**
+     * CopyInventoryItem (Low 269, zerocoded in the template): copy
+     * one item into a destination folder, optionally under a new
+     * name. CallbackID is 0 (no async-response correlation).
+     */
+    fun copyInventoryItem(agentId: Uuid, sessionId: Uuid, oldAgentId: Uuid, oldItemId: Uuid, newFolderId: Uuid, newName: String = "") =
+        Outgoing(
+            Msg.CopyInventoryItem,
+            agentData(agentId, sessionId).u8(1).u32(0).uuid(oldAgentId).uuid(oldItemId).uuid(newFolderId).str1(newName).toByteArray(),
+            true,
+        )
+
+    /** RemoveInventoryItem (Low 270): delete items outright (not a move to Trash — callers move to Trash explicitly). */
+    fun removeInventoryItem(agentId: Uuid, sessionId: Uuid, itemIds: List<Uuid>): Outgoing {
+        val w = agentData(agentId, sessionId).u8(itemIds.size)
+        for (id in itemIds) w.uuid(id)
+        return Outgoing(Msg.RemoveInventoryItem, w.toByteArray(), true)
+    }
+
+    /**
+     * CreateInventoryFolder (Low 273): create a folder under a
+     * client-generated id (the UDP path's contract — AIS3 assigns
+     * ids server-side instead; see the session's create surface).
+     */
+    fun createInventoryFolder(agentId: Uuid, sessionId: Uuid, folderId: Uuid, parentId: Uuid, type: Int, name: String) =
+        Outgoing(
+            Msg.CreateInventoryFolder,
+            agentData(agentId, sessionId).uuid(folderId).uuid(parentId).u8(type).str1(name).toByteArray(),
+            true,
+        )
+
+    /** UpdateInventoryFolder (Low 274): write folders' full records (parent, preferred type, name). */
+    fun updateInventoryFolder(agentId: Uuid, sessionId: Uuid, folders: List<InvFolderRecord>): Outgoing {
+        val w = agentData(agentId, sessionId).u8(folders.size)
+        for (f in folders) w.uuid(f.folderId).uuid(f.parentId).u8(f.type).str1(f.name)
+        return Outgoing(Msg.UpdateInventoryFolder, w.toByteArray(), true)
+    }
+
+    /**
+     * MoveInventoryFolder (Low 275, zerocoded in the template):
+     * reparent folders. Stamp is false, as in LibreMetaverse.
+     */
+    fun moveInventoryFolder(agentId: Uuid, sessionId: Uuid, moves: List<Pair<Uuid, Uuid>>): Outgoing {
+        val w = agentData(agentId, sessionId).bool(false).u8(moves.size)
+        for ((folderId, parentId) in moves) w.uuid(folderId).uuid(parentId)
+        return Outgoing(Msg.MoveInventoryFolder, w.toByteArray(), true)
+    }
+
+    /** RemoveInventoryFolder (Low 276): delete folders (and, grid-side, their contents). */
+    fun removeInventoryFolder(agentId: Uuid, sessionId: Uuid, folderIds: List<Uuid>): Outgoing {
+        val w = agentData(agentId, sessionId).u8(folderIds.size)
+        for (id in folderIds) w.uuid(id)
+        return Outgoing(Msg.RemoveInventoryFolder, w.toByteArray(), true)
+    }
+
+    /**
+     * RemoveInventoryObjects (Low 284): delete a mixed set of
+     * folders and items in one message (FolderData blocks precede
+     * ItemData blocks, per the template).
+     */
+    fun removeInventoryObjects(agentId: Uuid, sessionId: Uuid, folderIds: List<Uuid>, itemIds: List<Uuid>): Outgoing {
+        val w = agentData(agentId, sessionId).u8(folderIds.size)
+        for (id in folderIds) w.uuid(id)
+        w.u8(itemIds.size)
+        for (id in itemIds) w.uuid(id)
+        return Outgoing(Msg.RemoveInventoryObjects, w.toByteArray(), true)
+    }
+
+    /**
+     * CreateInventoryItem (Low 305, zerocoded in the template):
+     * ask the simulator to create an item of an existing asset
+     * transaction ([transactionId] names the uploaded asset, or is
+     * null for the grid's default content, e.g. a new script). The
+     * created item's id is assigned by the simulator and arrives
+     * in UpdateCreateInventoryItem; CallbackID is 0.
+     */
+    fun createInventoryItem(
+        agentId: Uuid, sessionId: Uuid, folderId: Uuid, transactionId: Uuid,
+        nextOwnerMask: Int, type: Int, invType: Int, wearableType: Int,
+        name: String, description: String,
+    ) = Outgoing(
+        Msg.CreateInventoryItem,
+        agentData(agentId, sessionId).u32(0).uuid(folderId).uuid(transactionId)
+            .u32(nextOwnerMask.toLong() and 0xFFFFFFFFL).u8(type).u8(invType).u8(wearableType)
+            .str1(name).str1(description).toByteArray(),
+        true,
+    )
+
+    /**
+     * LinkInventoryItem (Low 426, zerocoded in the template):
+     * create a link in [folderId] pointing at [oldItemId]. [type]
+     * is the asset type — 24 (link to an item) or 25 (link to a
+     * folder) — and [invType] the target's inventory type (8 for a
+     * folder target), per the cross-viewer link shape
+     * (lumiya-repair/AIS3-DESIGN.md §11). CallbackID is 0.
+     */
+    fun linkInventoryItem(
+        agentId: Uuid, sessionId: Uuid, folderId: Uuid, transactionId: Uuid,
+        oldItemId: Uuid, type: Int, invType: Int, name: String, description: String,
+    ) = Outgoing(
+        Msg.LinkInventoryItem,
+        agentData(agentId, sessionId).u32(0).uuid(folderId).uuid(transactionId).uuid(oldItemId)
+            .u8(type).u8(invType).str1(name).str1(description).toByteArray(),
+        true,
+    )
 
     // ---- xfer downloads --------------------------------------------------------------------------
     // The mute list's transport; field order is message_template.msg's,

@@ -1049,17 +1049,96 @@ order.*
   resolve through `nameStore` (U-17); USD equivalents and
   category labels are shell presentation (the protocol carries a
   transaction-type code and a description, not a category).
-- **U-22 AIS3 inventory wiring (design §14) — IN PROGRESS
-  2026-11-29 (main session).** Wire the core's AIS3 inventory
-  mutations into the session, add the missing rename / update /
-  link operations and the UDP `MoveInventoryItem` /
-  `MoveInventoryFolder` messages, and replace the log-only UDP
-  fallback stub with real packets — under the Lumiya-proven
-  fallback policy (design §8; lumiya-repair/AIS3-DESIGN.md §6):
-  cap absent → UDP; AIS3 failure on an idempotent field-set op →
-  UDP re-issue; AIS3 failure on a non-idempotent op → no blind
-  fallback, refresh + surface. Moves stay UDP (official-viewer
-  parity).
+- **U-22 AIS3 inventory wiring (design §14) — LANDED
+  2026-11-29 (main session).** The AIS3 mutation core is wired
+  into ViewerSession under the Lumiya-proven fallback policy
+  (design §8; lumiya-repair/AIS3-DESIGN.md §6), the missing
+  operations are built, and the log-only UDP stub is replaced
+  by real packets:
+  - Session surface: createInventoryFolder, deleteInventoryItem /
+    deleteInventoryFolder, renameInventoryItem /
+    renameInventoryFolder, updateInventoryItem /
+    updateInventoryFolder, moveInventoryItem /
+    moveInventoryFolder, createInventoryLink, copyInventoryItem,
+    createInventoryItem — over a per-region InventoryRepository
+    binding an LLSD-shaped AisClient when the region offers the
+    InventoryAPIv3 cap (new in Caps.WANTED), UDP otherwise.
+  - AIS3 client brought to viewer parity: LLSD-XML bodies
+    (CreateInventory categories/links shapes), `?tid=` on creates
+    and copies, COPY with the Destination header as the plain
+    destination id, PATCH updateItem/updateCategory, DELETE with
+    410 mapped to AisAlreadyGoneException. The lineage MOVE-verb
+    "moveCategory" — no reference implementation has it — was
+    removed, as was the stub's invented UDP category copy (none
+    exists). Http gained a general request(): a default in
+    common, overridden per actual — the JVM actual refuses the
+    verbs HttpURLConnection cannot send (PATCH/COPY/MOVE) as
+    UnsupportedOperationException, which HttpAisTransport maps
+    to capability-unavailable; the libcurl actual sends any verb
+    via CURLOPT_CUSTOMREQUEST; WinHTTP passes the verb through;
+    Apple delegates (UNVERIFIED-ON-APPLE).
+  - UDP builders: UpdateInventoryItem (Low 266, with the
+    LibreMetaverse ItemCRC, golden-pinned), MoveInventoryItem
+    (268), CopyInventoryItem (269), RemoveInventoryItem (270),
+    CreateInventoryFolder (273), UpdateInventoryFolder (274),
+    MoveInventoryFolder (275), RemoveInventoryFolder (276),
+    RemoveInventoryObjects (284), CreateInventoryItem (305),
+    LinkInventoryItem (426) — Stamp=false on both moves, as both
+    reference senders do. UdpInventoryDataSource builds the real
+    packets on the session circuit. InventoryItem now carries
+    the full record (permission masks, group, flags, sale info,
+    creation date) and fetchInventoryFolder fills it — the UDP
+    update writes the whole record, so a partial model would
+    have corrupted items on rename.
+  - Policy as wired: cap absent → UDP; capability-unavailable
+    (405/501, or the platform Http cannot send the verb) → UDP
+    for every op; any other AIS failure → UDP re-issue only for
+    idempotent field sets (rename/update); non-idempotent ops
+    (create/delete/link/copy) surface the error and the session
+    refetches the affected parent; a 410 on delete reconciles
+    (item: local copy dropped + parent refetched; folder: local
+    tree dropped + parent refetched — the viewer's refetch rule,
+    adapted to this core's merge-only fetch and recorded on the
+    session). Local model: an AIS success applies the confirmed
+    change; UDP mutations apply at send (both references do);
+    an AIS failure changes nothing locally beyond the 410 rule.
+    Moves and item create/copy are always UDP (viewer parity;
+    LibreMetaverse's PATCH-move extension not adopted).
+  - Tests: suite 637 (was 609) — InventoryMessagesTest (11,
+    field-by-field read-backs + ItemCRC golden 1469473303),
+    InventorySessionTest (5, scripted socket: UDP rename /
+    delete / move / create, local-model semantics, and the
+    cap-present-but-verb-unsendable fallback), AisClientTest
+    (+6: LLSD shapes, PATCH, 410, Destination),
+    InventoryRepositoryTest (8: the policy matrix). The single
+    full run's only failures were 3 of the new tests (a missed
+    Variable-block count in one read-back, a strict-UUID test
+    fixture, a caps-landing race in the session harness) — all
+    fixed and verified in a targeted re-run (36/36); neither
+    known flake fired. Full linux_x64 native compile clean
+    (100 sources).
+  - Live (local OpenSim): production login + caps — the grid
+    offers no InventoryAPIv3 (proven negative; OpenSim has no
+    AIS3 handler), so the HTTP mutation half cannot be exercised
+    here and rests on the LLSD-shape tests. The UDP half is
+    proven grid-side in the inventory database:
+    CreateInventoryFolder created the exact row,
+    UpdateInventoryFolder renamed it, and MoveInventoryFolder +
+    RemoveInventoryFolder purged both probe folders (OpenSim
+    deletes only folders parented to Trash — XInventoryService's
+    onlyIfTrash — so the delete proof is the full viewer
+    trash-then-purge flow). Harness finding: the simulator binds
+    a circuit to the first UDP endpoint that registers it —
+    packets from a second process on the same circuit are
+    silently dropped, so live helpers must send from one
+    process. Inbound replies (BulkUpdateInventory) remain
+    undeliverable in this VM — pending a capable host, as with
+    U-15…U-21.
+  - Shell follow-ups: inventory UIs bind the new session
+    surface on their next builds; on JVM shells the AIS verbs
+    are platform-refused, so mutations take the UDP path
+    automatically unless the shell injects an Http that can
+    send PATCH/COPY.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.

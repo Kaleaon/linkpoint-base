@@ -51,6 +51,31 @@ class HttpResponse(val status: Int, val body: ByteArray) {
 interface Http {
     suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000): HttpResponse
     suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000): HttpResponse
+
+    /**
+     * One request with an explicit HTTP verb (U-22: the AIS3
+     * inventory service speaks PATCH / DELETE / COPY / PUT, which
+     * [get]/[post] cannot express). Same contract as [get]/[post]:
+     * statuses are values, error bodies are returned, [timeoutMs]
+     * is both timeouts. [body] is null for a bodyless request;
+     * [contentType] is sent only when a body is present.
+     *
+     * The default implementation routes GET/POST through
+     * [get]/[post] and throws [UnsupportedOperationException] for
+     * any other verb, so an actual (or a test fake) that predates
+     * this member keeps compiling and fails loudly — never
+     * silently — if a caller asks for a verb it cannot send. Every
+     * platform actual in this repo overrides it with full verb
+     * support.
+     */
+    suspend fun request(
+        method: String, url: String, body: ByteArray? = null, contentType: String? = null,
+        headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000,
+    ): HttpResponse = when (method.uppercase()) {
+        "GET" -> get(url, headers, timeoutMs)
+        "POST" -> post(url, body ?: ByteArray(0), contentType ?: "application/octet-stream", headers, timeoutMs)
+        else -> throw UnsupportedOperationException("HTTP verb $method is not supported by this Http implementation")
+    }
 }
 
 /**

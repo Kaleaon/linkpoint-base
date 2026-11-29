@@ -7,6 +7,12 @@ import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.login.LoginResult
+import app.linkpoint.core.inventory.AisAlreadyGoneException
+import app.linkpoint.core.inventory.AisClient
+import app.linkpoint.core.inventory.AisHttpException
+import app.linkpoint.core.inventory.HttpAisTransport
+import app.linkpoint.core.inventory.InventoryRepository
+import app.linkpoint.core.inventory.UdpInventoryDataSource
 import app.linkpoint.core.model.*
 import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.money.MoneyTransactionType
@@ -42,6 +48,9 @@ private const val STALE_FAILURE_WINDOW_MS = 45_000L
 
 /** How long to wait for a teleport destination to accept us when the teleport can still be re-requested. */
 private const val TELEPORT_ARRIVAL_TIMEOUT_MS = 12_000L
+
+/** Sale-type names in wire order (llsaleinfo.cpp's FOR_SALE_NAMES); the index is the SaleType code. */
+private val SALE_TYPE_NAMES = listOf("not", "orig", "copy", "cntn")
 
 
 class ViewerSession(
@@ -1685,10 +1694,42 @@ class ViewerSession(
             }
             newItems[fid] = fm["items"].asLlsdList().orEmpty().mapNotNull { i ->
                 val im = i.asLlsdMap() ?: return@mapNotNull null
+                // The full item record (U-22): the descendents reply
+                // carries permissions / sale_info / flags / created_at
+                // alongside the identity fields, and the model now
+                // holds them all — the UDP UpdateInventoryItem
+                // fallback writes the whole record, so a fetch that
+                // dropped them would corrupt an item on rename.
+                // Shapes are read defensively (flags also arrives as
+                // a 4-byte big-endian binary in AIS3-shaped replies;
+                // sale_type as its FOR_SALE_NAMES string there).
+                val perms = im["permissions"].asLlsdMap()
+                val sale = im["sale_info"].asLlsdMap()
                 InventoryItem(
                     (im["item_id"] as? Uuid) ?: return@mapNotNull null, (im["parent_id"] as? Uuid) ?: fid, im["name"]?.toString() ?: "",
                     (im["type"] as? Number)?.toInt() ?: -1, (im["inv_type"] as? Number)?.toInt() ?: -1, im["desc"]?.toString() ?: "",
                     (im["asset_id"] as? Uuid)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
+                    creatorId = (perms?.get("creator_id") as? Uuid) ?: Uuid.ZERO,
+                    ownerId = (perms?.get("owner_id") as? Uuid) ?: Uuid.ZERO,
+                    groupId = (perms?.get("group_id") as? Uuid) ?: Uuid.ZERO,
+                    baseMask = (perms?.get("base_mask") as? Number)?.toInt() ?: 0,
+                    ownerMask = (perms?.get("owner_mask") as? Number)?.toInt() ?: 0,
+                    groupMask = (perms?.get("group_mask") as? Number)?.toInt() ?: 0,
+                    everyoneMask = (perms?.get("everyone_mask") as? Number)?.toInt() ?: 0,
+                    nextOwnerMask = (perms?.get("next_owner_mask") as? Number)?.toInt() ?: 0,
+                    groupOwned = (perms?.get("is_owner_group") as? Boolean) ?: false,
+                    flags = when (val f = im["flags"]) {
+                        is Number -> f.toInt()
+                        is ByteArray -> f.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xFF) }
+                        else -> 0
+                    },
+                    saleType = when (val s = sale?.get("sale_type")) {
+                        is Number -> s.toInt()
+                        is String -> SALE_TYPE_NAMES.indexOf(s).takeIf { it >= 0 } ?: 0
+                        else -> 0
+                    },
+                    salePrice = (sale?.get("sale_price") as? Number)?.toInt() ?: 0,
+                    creationDate = (im["created_at"] as? Number)?.toInt() ?: 0,
                 )
             }.sortedBy { it.name.lowercase() }
         }
@@ -1696,6 +1737,336 @@ class ViewerSession(
             // Replace the folder's contents wholesale rather than merging, so deleted items disappear.
             st.copy(folders = st.folders + folderUpdates.associateBy { it.id }, items = st.items + newItems, loaded = st.loaded + newItems.keys)
         }
+    }
+
+    // ---- inventory mutations (U-22) ------------------------------------------------------------
+    //
+    // The session surface over InventoryRepository: AIS3 first
+    // where the region offers the InventoryAPIv3 capability, UDP
+    // otherwise, under the fallback policy recorded on the
+    // repository (Lumiya's, design §8). Local-state rules, chosen
+    // to match the reference implementations and recorded here
+    // because §14 asks for the choice in writing:
+    //  - An AIS3 success is a service confirmation, so the local
+    //    model is updated from the confirmed change.
+    //  - UDP mutations have no acknowledgement; both reference
+    //    implementations apply them to the local model at send
+    //    time (LibreMetaverse's store updates in MoveItem /
+    //    MoveFolder; the viewer's updateParentOnServer
+    //    re-parents immediately), and deletes, renames and
+    //    updates follow the same rule here.
+    //  - An AIS3 failure changes nothing locally — with one
+    //    exception: a 410 on delete is reconciled the way both
+    //    references do it (the item's local copy goes and its
+    //    parent is refetched; the folder's parent is refetched).
+    //    Any other non-idempotent AIS3 failure additionally
+    //    refetches the affected parent before the error
+    //    propagates, since the service may have applied the
+    //    change before failing to say so.
+
+    /** The session-bound UDP inventory path: packets ride the current circuit under the current ids. */
+    private val udpInventory = UdpInventoryDataSource(
+        send = { circuit?.send(it) },
+        agentId = { agentId },
+        sessionId = { sessionId },
+    )
+
+    /** A repository bound to this region's AIS3 cap, or to UDP only when the region offers none. */
+    private fun inventoryRepository(): InventoryRepository {
+        val capUrl = _capabilities.value["InventoryAPIv3"]
+        return InventoryRepository(
+            if (capUrl != null) AisClient(HttpAisTransport(http), capUrl) else null,
+            udpInventory,
+        )
+    }
+
+    /** The known local record for [itemId], or null when its folder was never fetched. */
+    private fun findItem(itemId: Uuid): InventoryItem? =
+        _inventory.value.items.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == itemId } }
+
+    /** Refetch [folderId]'s contents when it is known locally (the fetch reports its own failures). */
+    private suspend fun refetchIfKnown(folderId: Uuid?) {
+        if (folderId != null && _inventory.value.folders.containsKey(folderId)) fetchInventoryFolder(folderId)
+    }
+
+    private fun removeLocalItem(itemId: Uuid) {
+        _inventory.update { st ->
+            val parent = st.items.entries.firstOrNull { (_, list) -> list.any { it.id == itemId } }?.key ?: return@update st
+            st.copy(items = st.items + (parent to st.items.getValue(parent).filterNot { it.id == itemId }))
+        }
+    }
+
+    private fun replaceLocalItem(item: InventoryItem) {
+        _inventory.update { st ->
+            val parent = st.items.entries.firstOrNull { (_, list) -> list.any { it.id == item.id } }?.key ?: return@update st
+            st.copy(items = st.items + (parent to st.items.getValue(parent).map { if (it.id == item.id) item else it }))
+        }
+    }
+
+    private fun replaceLocalFolder(folder: InventoryFolder) {
+        _inventory.update { st ->
+            if (st.folders.containsKey(folder.id)) st.copy(folders = st.folders + (folder.id to folder)) else st
+        }
+    }
+
+    /** Remove a folder, its known descendant folders and their items from the local model. */
+    private fun removeLocalFolderTree(folderId: Uuid) {
+        _inventory.update { st ->
+            val doomed = mutableSetOf(folderId)
+            var grew = true
+            while (grew) {
+                grew = false
+                for ((id, f) in st.folders) {
+                    if (f.parentId != null && f.parentId in doomed && doomed.add(id)) grew = true
+                }
+            }
+            st.copy(folders = st.folders - doomed, items = st.items - doomed, loaded = st.loaded - doomed)
+        }
+    }
+
+    /**
+     * Create a folder under [parentId]; returns the new folder's
+     * id (server-assigned over AIS3, client-generated over UDP)
+     * and records the folder in the local model.
+     * [typeDefault] is the folder's preferred type (-1 = none).
+     */
+    suspend fun createInventoryFolder(parentId: Uuid, name: String, typeDefault: Int = -1): Uuid {
+        requireConnected()
+        val id = try {
+            inventoryRepository().createFolder(parentId, name, typeDefault)
+        } catch (e: AisHttpException) {
+            refetchIfKnown(parentId)
+            throw e
+        }
+        _inventory.update { st -> st.copy(folders = st.folders + (id to InventoryFolder(id, parentId, name, typeDefault, 1))) }
+        return id
+    }
+
+    /**
+     * Delete an item. On success its local copy is removed. A 410
+     * (already gone) is reconciled, not an error: the local copy
+     * is removed, the parent refetched, and the call returns
+     * normally — both reference implementations treat 410 that
+     * way. Any other AIS3 failure leaves the local model
+     * untouched, refetches the parent, and propagates.
+     */
+    suspend fun deleteInventoryItem(itemId: Uuid) {
+        requireConnected()
+        val parentId = findItem(itemId)?.parentId
+        try {
+            inventoryRepository().deleteItem(itemId)
+        } catch (e: AisAlreadyGoneException) {
+            removeLocalItem(itemId)
+            refetchIfKnown(parentId)
+            return
+        } catch (e: AisHttpException) {
+            refetchIfKnown(parentId)
+            throw e
+        }
+        removeLocalItem(itemId)
+    }
+
+    /**
+     * Delete a folder and everything the local model knows is
+     * inside it. A 410 is reconciled as in [deleteInventoryItem]
+     * — with one implementation-driven difference, recorded
+     * honestly: the viewer reconciles a folder by refetching its
+     * parent and letting the wholesale answer drop the folder,
+     * but this core's fetch merges, so the local copy is removed
+     * directly (the 410 already proves it is gone) and the
+     * parent refetched on top.
+     */
+    suspend fun deleteInventoryFolder(folderId: Uuid) {
+        requireConnected()
+        val parentId = _inventory.value.folders[folderId]?.parentId
+        try {
+            inventoryRepository().deleteFolder(folderId)
+        } catch (e: AisAlreadyGoneException) {
+            removeLocalFolderTree(folderId)
+            refetchIfKnown(parentId)
+            return
+        } catch (e: AisHttpException) {
+            refetchIfKnown(parentId)
+            throw e
+        }
+        removeLocalFolderTree(folderId)
+    }
+
+    /**
+     * Rename an item. When the item is in the local model the
+     * rename goes through the repository (AIS3 PATCH, or the
+     * full-record UDP update on fallback) and the local record
+     * takes the new name on success. An item that was never
+     * fetched can still be renamed where the region offers AIS3
+     * (the PATCH needs no record); without AIS3 there is no
+     * honest packet to send — the UDP update writes the full
+     * record — so the call throws instead of inventing one.
+     */
+    suspend fun renameInventoryItem(itemId: Uuid, newName: String) {
+        requireConnected()
+        val known = findItem(itemId)
+        val repo = inventoryRepository()
+        if (known != null) {
+            repo.renameItem(known, newName)
+            replaceLocalItem(known.copy(name = newName))
+        } else if (_capabilities.value.containsKey("InventoryAPIv3")) {
+            repo.updateItemById(itemId, mapOf("name" to newName))
+        } else {
+            throw IllegalArgumentException("Item $itemId is not in the local inventory model — fetch its folder before renaming it")
+        }
+    }
+
+    /** Rename a folder; the same local-record rule as [renameInventoryItem]. */
+    suspend fun renameInventoryFolder(folderId: Uuid, newName: String) {
+        requireConnected()
+        val known = _inventory.value.folders[folderId]
+        val repo = inventoryRepository()
+        if (known != null) {
+            repo.renameFolder(known, newName)
+            replaceLocalFolder(known.copy(name = newName))
+        } else if (_capabilities.value.containsKey("InventoryAPIv3")) {
+            repo.updateCategoryById(folderId, mapOf("name" to newName))
+        } else {
+            throw IllegalArgumentException("Folder $folderId is not in the local inventory model — fetch its parent before renaming it")
+        }
+    }
+
+    /**
+     * Update an item's name and/or description (either may be
+     * null to leave it). The same local-record rule as
+     * [renameInventoryItem]; on success the local record carries
+     * the new values.
+     */
+    suspend fun updateInventoryItem(itemId: Uuid, name: String? = null, description: String? = null) {
+        requireConnected()
+        val updates = mutableMapOf<String, Any?>()
+        if (name != null) updates["name"] = name
+        if (description != null) updates["desc"] = description
+        if (updates.isEmpty()) return
+        val known = findItem(itemId)
+        val repo = inventoryRepository()
+        if (known != null) {
+            repo.updateItem(known, updates)
+            replaceLocalItem(known.copy(name = name ?: known.name, description = description ?: known.description))
+        } else if (_capabilities.value.containsKey("InventoryAPIv3")) {
+            repo.updateItemById(itemId, updates)
+        } else {
+            throw IllegalArgumentException("Item $itemId is not in the local inventory model — fetch its folder before updating it")
+        }
+    }
+
+    /**
+     * Update a folder's name and/or preferred type ([typeDefault],
+     * -1 = none). The same local-record rule as
+     * [renameInventoryFolder].
+     */
+    suspend fun updateInventoryFolder(folderId: Uuid, name: String? = null, typeDefault: Int? = null) {
+        requireConnected()
+        val updates = mutableMapOf<String, Any?>()
+        if (name != null) updates["name"] = name
+        if (typeDefault != null) updates["type"] = typeDefault
+        if (updates.isEmpty()) return
+        val known = _inventory.value.folders[folderId]
+        val repo = inventoryRepository()
+        if (known != null) {
+            repo.updateFolder(known, updates)
+            replaceLocalFolder(known.copy(name = name ?: known.name, typeDefault = typeDefault ?: known.typeDefault))
+        } else if (_capabilities.value.containsKey("InventoryAPIv3")) {
+            repo.updateCategoryById(folderId, updates)
+        } else {
+            throw IllegalArgumentException("Folder $folderId is not in the local inventory model — fetch its parent before updating it")
+        }
+    }
+
+    /**
+     * Move an item into another folder (UDP MoveInventoryItem —
+     * moves are never AIS3; see the repository). The local model
+     * is updated at send time, matching both reference
+     * implementations. A non-empty [newName] renames the item in
+     * the same message. An item outside the local model still
+     * moves on the wire; only the local bookkeeping is skipped.
+     */
+    fun moveInventoryItem(itemId: Uuid, targetFolderId: Uuid, newName: String = "") {
+        requireConnected()
+        inventoryRepository().moveItem(itemId, targetFolderId, newName)
+        val known = findItem(itemId) ?: return
+        val moved = known.copy(parentId = targetFolderId, name = if (newName.isNotEmpty()) newName else known.name)
+        _inventory.update { st ->
+            val from = st.items[known.parentId].orEmpty().filterNot { it.id == itemId }
+            val into = (st.items[targetFolderId].orEmpty() + moved).sortedBy { it.name.lowercase() }
+            st.copy(items = st.items + (known.parentId to from) + (targetFolderId to into))
+        }
+    }
+
+    /** Move a folder under a new parent (UDP MoveInventoryFolder); the local model follows at send time. */
+    fun moveInventoryFolder(folderId: Uuid, targetParentId: Uuid) {
+        requireConnected()
+        inventoryRepository().moveFolder(folderId, targetParentId)
+        val known = _inventory.value.folders[folderId] ?: return
+        replaceLocalFolder(known.copy(parentId = targetParentId))
+    }
+
+    /**
+     * Create a link in [destFolderId] pointing at [targetId].
+     * [isFolderTarget] selects the link shape every viewer
+     * codebase agrees on: a folder target links with asset type
+     * 25 and inventory type 8 (the target's id is the folder's);
+     * an item target with asset type 24 and the target's own
+     * inventory type ([targetInvType], ignored for folder
+     * targets). Returns the new link's id over AIS3, or null
+     * over UDP (the id arrives with the destination's next
+     * fetch). When the id is known the link joins the local
+     * model at once — a link's asset id is its target.
+     */
+    suspend fun createInventoryLink(
+        destFolderId: Uuid, targetId: Uuid, isFolderTarget: Boolean,
+        targetInvType: Int = -1, name: String, description: String = "",
+    ): Uuid? {
+        requireConnected()
+        val type = if (isFolderTarget) 25 else 24
+        val invType = if (isFolderTarget) 8 else targetInvType
+        val id = try {
+            inventoryRepository().createLink(destFolderId, targetId, type, invType, name, description)
+        } catch (e: AisHttpException) {
+            refetchIfKnown(destFolderId)
+            throw e
+        }
+        if (id != null) {
+            val link = InventoryItem(id, destFolderId, name, type, invType, description, targetId)
+            _inventory.update { st ->
+                st.copy(items = st.items + (destFolderId to (st.items[destFolderId].orEmpty() + link).sortedBy { it.name.lowercase() }))
+            }
+        }
+        return id
+    }
+
+    /**
+     * Copy an item into another folder (UDP CopyInventoryItem —
+     * the viewer's path). The copy's id is simulator-assigned;
+     * when the destination folder's contents are loaded locally
+     * they are refetched so the copy appears.
+     */
+    suspend fun copyInventoryItem(itemId: Uuid, targetFolderId: Uuid, newName: String = "") {
+        requireConnected()
+        inventoryRepository().copyItem(itemId, targetFolderId, newName)
+        if (_inventory.value.loaded.contains(targetFolderId)) fetchInventoryFolder(targetFolderId)
+    }
+
+    /**
+     * Create an item from an asset transaction (UDP
+     * CreateInventoryItem — the viewer's path). Returns the
+     * transaction id used. The item's own id is
+     * simulator-assigned and arrives in UpdateCreateInventoryItem
+     * — which this session does not parse yet — or with the
+     * folder's next fetch, so no local record is invented in the
+     * meantime.
+     */
+    fun createInventoryItem(
+        folderId: Uuid, name: String, description: String,
+        assetType: Int, invType: Int, nextOwnerMask: Int = 0x7FFFFFFF, wearableType: Int = 0,
+    ): Uuid {
+        requireConnected()
+        return inventoryRepository().createItem(folderId, name, description, assetType, invType, nextOwnerMask, wearableType)
     }
 
     /** Ask the grid for a resident's profile; null if it does not answer in time. */
