@@ -227,7 +227,22 @@ enum class MediaState { STOPPED, PLAYING, PAUSED }
 /** What the simulator has told us about playback of the parcel media (ParcelMediaCommandMessage). */
 data class MediaPlayback(val state: MediaState = MediaState.STOPPED, val timeSeconds: Float = 0f, val loop: Boolean = false)
 
-data class AvatarProfile(val id: Uuid, val about: String, val bornOn: String, val partnerId: Uuid?, val profileUrl: String, val flags: Long)
+/**
+ * A resident's profile properties (AvatarPropertiesReply, or the
+ * AgentProfile capability's answer mapped onto the same shape).
+ * [flags] is the raw AvatarPropertiesReply Flags word — see
+ * `app.linkpoint.core.profile.ProfileFlags` for the bits. The
+ * first-life fields and image ids ride along since U-26; the
+ * pre-U-26 model dropped them even though the wire carried them.
+ * [captionIndex] / [captionText] are the CharterMember field read
+ * the viewer's way: a one-byte value is an index into the viewer's
+ * charter-member captions, a longer one is the caption itself.
+ */
+data class AvatarProfile(
+    val id: Uuid, val about: String, val bornOn: String, val partnerId: Uuid?, val profileUrl: String, val flags: Long,
+    val imageId: Uuid = Uuid.ZERO, val flImageId: Uuid = Uuid.ZERO, val flAbout: String = "",
+    val captionIndex: Int? = null, val captionText: String? = null,
+)
 
 /**
  * Something another resident, group, or object asked of us that needs

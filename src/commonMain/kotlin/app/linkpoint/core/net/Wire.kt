@@ -91,6 +91,15 @@ object Msg {
     val KickUser = low(163)
     val AvatarPropertiesRequest = low(169)
     val AvatarPropertiesReply = low(171)
+    val AvatarInterestsReply = low(172)
+    val AvatarGroupsReply = low(173)
+    val AvatarNotesReply = low(176)
+    val AvatarNotesUpdate = low(177)
+    val AvatarPicksReply = low(178)
+    val PickInfoReply = low(184)
+    val AvatarClassifiedReply = low(42)
+    val ClassifiedInfoRequest = low(43)
+    val ClassifiedInfoReply = low(44)
     val ScriptQuestion = low(188)
     val ScriptDialog = low(190)
     val ScriptDialogReply = low(191)
@@ -296,6 +305,9 @@ class WireWriter {
     fun s32(v: Int) = u32(v.toLong() and 0xFFFFFFFFL)
     fun u64(v: Long) = apply { for (s in 0..56 step 8) out.writeByte(((v ushr s) and 0xFF).toInt()) }
     fun f32(v: Float) = s32(v.toBits())
+    /** An F64 field (LLVector3d components): little-endian, like every scalar here — LibreMetaverse's Vector3d.FromBytes reads the same order. */
+    fun f64(v: Double) = u64(v.toBits())
+    fun vec3d(x: Double, y: Double, z: Double) = apply { f64(x); f64(y); f64(z) }
     fun uuid(v: Uuid) = apply {
         // UUIDs travel as 16 raw bytes, most significant first.
         for (s in 56 downTo 0 step 8) out.writeByte(((v.mostSignificantBits ushr s) and 0xFF).toInt())
@@ -331,6 +343,8 @@ class WireReader(bytes: ByteArray) {
     fun s32() = guard(4) { cur.s32LE() }
     fun u64() = guard(8) { cur.u64LE() }
     fun f32() = guard(4) { cur.f32LE() }
+    fun f64() = guard(8) { Double.fromBits(cur.u64LE()) }
+    fun vec3d(): DoubleArray = doubleArrayOf(f64(), f64(), f64())
     fun uuid(): Uuid = guard(16) {
         var msb = 0L; var lsb = 0L
         repeat(8) { msb = (msb shl 8) or cur.u8().toLong() }

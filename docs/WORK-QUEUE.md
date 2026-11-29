@@ -1225,24 +1225,92 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
-- **U-26 Profiles and picks (design §14) — IN PROGRESS
-  (main session, 2026-11-29).** The shared profile surface the
-  shells render: properties (with the first-life fields and
-  image ids the current decode drops), interests, avatar
-  groups, picks list + pick detail, classifieds list + detail,
-  and per-agent notes, behind `ViewerSession.requestProfile`
-  and a `ProfileStore`. Mechanism precedence per the official
-  viewer: the `AgentProfile` capability (GET {cap}/{id}, one
-  LLSD answer carrying properties + groups + picks + notes)
-  when the region offers it, else the UDP family
-  (AvatarPropertiesRequest → properties/interests/groups
-  replies; GenericMessage "avatarpicksrequest" /
-  "pickinforequest" / "avatarclassifiedsrequest" /
-  "avatarnotesrequest"; ClassifiedInfoRequest). Own-profile
-  editing (AvatarPropertiesUpdate / AvatarInterestsUpdate /
-  PickInfoUpdate / PickDelete / classified updates) is
-  outside §14 U-26's letter — inspection + picks + notes —
-  and is not built here.
+- **U-26 Profiles and picks (design §14) — LANDED 2026-11-29
+  (main session).** The shared profile surface the shells
+  render is whole. Reference behaviour, established from
+  sources before design (official viewer @ develop —
+  llavatarpropertiesprocessor.cpp/.h and the viewer's current
+  message_template.msg, fetched 2026-11-29 — LibreMetaverse,
+  and OpenSimulator 0.9.3's UserProfileModule +
+  UserProfilesService; the viewer wins every disagreement):
+  the current viewer's properties path is the `AgentProfile`
+  capability ONLY (GET {cap}/{avatar id}); the UDP properties
+  request survives in its source as a legacy path its own
+  header calls truncating. Interests have no request of their
+  own anywhere (they answer the properties request; the
+  viewer's interests-reply handler is a no-op stub, its
+  groups/picks reply handlers only log — that data comes from
+  the capability), and picks / pick info / classifieds list /
+  notes are GenericMessage method calls ("avatarpicksrequest",
+  "pickinforequest" [creator id, pick id],
+  "avatarclassifiedsrequest", "avatarnotesrequest") with
+  ClassifiedInfoRequest a real packet. Built: the full UDP
+  wire family field-for-field against the template
+  (AvatarPropertiesReply now also yields the image / first-life
+  image ids, first-life about text and the charter-member
+  caption the old decode dropped — `AvatarProfile` carries
+  them; AvatarInterestsReply 172, AvatarGroupsReply 173,
+  AvatarPicksReply 178, PickInfoReply 184 with its LLVector3d
+  global position — `WireReader/Writer.vec3d` + `f64` are new
+  — AvatarNotesReply 176 / AvatarNotesUpdate 177,
+  AvatarClassifiedReply 42, ClassifiedInfoRequest/Reply
+  43/44; generic parameters are NUL-terminated id strings, as
+  both references encode them); the typed model +
+  `ProfileStore` in core/profile (`AgentProfile` sections —
+  properties, interests, groups, picks, classifieds, notes —
+  null until fetched, `ProfileFlags` bit values, the
+  capability answer's LLSD parser `ProfileProtocol`, which
+  rejects another avatar's record); and the session surface —
+  `requestProfile` (capability first per the viewer; a failed
+  capability answer falls back to UDP, the U-17 name-resolver
+  rule, recorded in its KDoc as a deliberate divergence — the
+  viewer itself would show no profile), `requestInterests`
+  (rides the properties fetch), `requestPicks` /
+  `requestPickDetail`, `requestClassifieds` /
+  `requestClassifiedDetail`, `requestNotes` / `updateNotes`,
+  every answer also landing in `profileStore` (cleared per
+  login with the other stores). "AgentProfile" joins
+  `Caps.WANTED`. Own-profile editing (AvatarPropertiesUpdate
+  174 / AvatarInterestsUpdate 175 / PickInfoUpdate 185 /
+  PickDelete 186 / classified updates) stays outside §14
+  U-26's letter — inspection + picks + notes — and is not
+  built. Tests: 23 new (ProfileCodecTest — every reply's
+  fields, the builders' bytes incl. the NUL-terminated generic
+  parameters, the capability LLSD parse + id-mismatch
+  rejection; ProfileSessionTest — scripted-socket round trips
+  for the assembled UDP fetch, picks, pick detail, classifieds,
+  notes read/write, the capability path serving picks/notes
+  from one GET with no UDP traffic, and the UDP fallback);
+  suite 695 → 718 from the on-disk junit log (one unrelated
+  InventorySessionTest failure in the full run —
+  moveFolderSendsMoveAndReparentsLocally, a sent-packet race
+  under load; the class passes 3/3 standalone). Native
+  linux_x64 compile clean (konanc over all 104 sources).
+  Live leg, honestly labelled: production login + caps fetch
+  with U-26 code PROVEN (the known 12 caps; no AgentProfile on
+  this grid, as surveyed). All five profile sends went out
+  from the login's real circuit via the native helper with the
+  friend's profile rows seeded in the grid's profile tables:
+  the simulator's own log proves the [UserProfiles] module
+  received and processed the properties request and the notes
+  update (its Debug lines name the friend's id and the
+  avatar_notes_update RPC), and the picks / classifieds /
+  notes-read handlers are log-silent on service failure by
+  source. But NO profile data flows end to end on this grid:
+  the standalone does not host the JSON-RPC profile endpoint
+  at the configured ProfileServiceURL (the module's service
+  calls fail with WebUtil 499; a direct probe of the endpoint
+  returns 404) — a grid configuration limit downstream of the
+  module, not a client defect; the seeded rows were never
+  read and the notes write never persisted. The reply leg and
+  the data round trips rest on the scripted-socket tests, as
+  with U-15…U-25. Seeded rows removed afterwards; all four
+  profile tables verified empty again, accounts as found.
+  One pre-existing divergence noticed, not fixed:
+  `avatarTexturesRequest` sends its generic parameter without
+  the trailing NUL both references append — worth a look in a
+  future texture chunk. Shell consumption (the Profile screen
+  itself) is the remaining half. Next: U-27.
 - **U-25 Directory search — people / places / events (design
   §14) — LANDED 2026-11-29 (main session).** The Search
   screen's core query path now exists for the three categories

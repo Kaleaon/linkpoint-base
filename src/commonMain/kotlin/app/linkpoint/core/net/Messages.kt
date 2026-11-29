@@ -119,6 +119,64 @@ sealed class Incoming {
     data class AvatarProperties(
         val avatarId: Uuid, val imageId: Uuid, val partnerId: Uuid, val aboutText: String, val bornOn: String,
         val profileUrl: String, val flags: Long,
+        /** First-life picture (the reply's FLImageID; U-26 — the pre-U-26 decode skipped it). */
+        val flImageId: Uuid = Uuid.ZERO,
+        /** First-life about text (FLAboutText; likewise newly carried). */
+        val flAboutText: String = "",
+        /**
+         * The CharterMember field, interpreted the viewer's way
+         * (`processAvatarLegacyPropertiesReply`): a one-byte field is a
+         * caption index, a longer one is the caption text itself.
+         */
+        val captionIndex: Int? = null, val captionText: String? = null,
+    ) : Incoming()
+
+    /** AvatarInterestsReply (Low 172, zerocoded): sent alongside AvatarPropertiesReply for the same request. */
+    data class AvatarInterests(
+        val avatarId: Uuid, val wantToMask: Long, val wantToText: String,
+        val skillsMask: Long, val skillsText: String, val languagesText: String,
+    ) : Incoming()
+
+    /** One GroupData block of an AvatarGroupsReply (Low 173, zerocoded). */
+    data class AvatarGroupEntry(
+        val groupPowers: Long, val acceptNotices: Boolean, val groupTitle: String,
+        val groupId: Uuid, val groupName: String, val groupInsigniaId: Uuid,
+    )
+
+    /** AvatarGroupsReply: the groups an avatar lists in their profile, plus the reply-wide ListInProfile flag. */
+    data class AvatarGroups(
+        val avatarId: Uuid, val groups: List<AvatarGroupEntry>, val listInProfile: Boolean,
+    ) : Incoming()
+
+    /** One Data block of an AvatarPicksReply (Low 178): a pick's id and name — detail is a separate request. */
+    data class AvatarPickEntry(val pickId: Uuid, val pickName: String)
+
+    /** AvatarPicksReply: the picks an avatar lists in their profile. */
+    data class AvatarPicks(val targetId: Uuid, val picks: List<AvatarPickEntry>) : Incoming()
+
+    /** PickInfoReply (Low 184): one pick in full. [posGlobal] is the LLVector3d, three doubles. */
+    data class PickInfo(
+        val pickId: Uuid, val creatorId: Uuid, val topPick: Boolean, val parcelId: Uuid,
+        val name: String, val desc: String, val snapshotId: Uuid,
+        val userName: String, val originalName: String, val simName: String,
+        val posGlobal: DoubleArray, val sortOrder: Int, val enabled: Boolean,
+    ) : Incoming()
+
+    /** AvatarNotesReply (Low 176): our private notes on [targetId]. */
+    data class AvatarNotes(val targetId: Uuid, val notes: String) : Incoming()
+
+    /** One Data block of an AvatarClassifiedReply (Low 42): a classified's id and name. */
+    data class AvatarClassifiedEntry(val classifiedId: Uuid, val name: String)
+
+    /** AvatarClassifiedReply: the classifieds an avatar lists in their profile. */
+    data class AvatarClassifieds(val targetId: Uuid, val classifieds: List<AvatarClassifiedEntry>) : Incoming()
+
+    /** ClassifiedInfoReply (Low 44): one classified in full. [posGlobal] is the LLVector3d, three doubles. */
+    data class ClassifiedInfo(
+        val classifiedId: Uuid, val creatorId: Uuid, val creationDate: Long, val expirationDate: Long,
+        val category: Long, val name: String, val desc: String, val parcelId: Uuid, val parentEstate: Long,
+        val snapshotId: Uuid, val simName: String, val posGlobal: DoubleArray, val parcelName: String,
+        val classifiedFlags: Int, val priceForListing: Int,
     ) : Incoming()
 
     /**
@@ -416,6 +474,44 @@ object Messages {
 
     fun avatarPropertiesRequest(agentId: Uuid, sessionId: Uuid, avatarId: Uuid) =
         Outgoing(Msg.AvatarPropertiesRequest, agentData(agentId, sessionId).uuid(avatarId).toByteArray(), true)
+
+    // ---- profiles and picks (U-26) ------------------------------------------------------------------
+    // The profile family's request side, per the official viewer's
+    // LLAvatarPropertiesProcessor and LibreMetaverse's AvatarManager:
+    // properties/interests/groups share the one AvatarPropertiesRequest
+    // above (the simulator answers with three replies); picks, pick
+    // detail, the classifieds list and notes are GenericMessage method
+    // calls whose parameters are the ids as NUL-terminated strings
+    // (both references encode them that way); classified detail has
+    // its own message. Field orders are message_template.msg's.
+
+    /** Ask for an avatar's picks list (GenericMessage "avatarpicksrequest", one parameter: the avatar id). */
+    fun avatarPicksRequest(agentId: Uuid, sessionId: Uuid, avatarId: Uuid) =
+        genericMessage(agentId, sessionId, NULL_UUID, "avatarpicksrequest", NULL_UUID,
+            listOf(avatarId.toString().encodeToByteArray() + 0))
+
+    /** Ask for one pick in full (GenericMessage "pickinforequest", parameters: creator id, then pick id). */
+    fun pickInfoRequest(agentId: Uuid, sessionId: Uuid, creatorId: Uuid, pickId: Uuid) =
+        genericMessage(agentId, sessionId, NULL_UUID, "pickinforequest", NULL_UUID,
+            listOf(creatorId.toString().encodeToByteArray() + 0, pickId.toString().encodeToByteArray() + 0))
+
+    /** Ask for an avatar's classifieds list (GenericMessage "avatarclassifiedsrequest", one parameter: the avatar id). */
+    fun avatarClassifiedsRequest(agentId: Uuid, sessionId: Uuid, avatarId: Uuid) =
+        genericMessage(agentId, sessionId, NULL_UUID, "avatarclassifiedsrequest", NULL_UUID,
+            listOf(avatarId.toString().encodeToByteArray() + 0))
+
+    /** Ask for our notes on an avatar (GenericMessage "avatarnotesrequest", one parameter: the avatar id). */
+    fun avatarNotesRequest(agentId: Uuid, sessionId: Uuid, avatarId: Uuid) =
+        genericMessage(agentId, sessionId, NULL_UUID, "avatarnotesrequest", NULL_UUID,
+            listOf(avatarId.toString().encodeToByteArray() + 0))
+
+    /** Ask for one classified in full (ClassifiedInfoRequest, Low 43, zerocoded). */
+    fun classifiedInfoRequest(agentId: Uuid, sessionId: Uuid, classifiedId: Uuid) =
+        Outgoing(Msg.ClassifiedInfoRequest, agentData(agentId, sessionId).uuid(classifiedId).toByteArray(), true)
+
+    /** Store our notes on an avatar (AvatarNotesUpdate, Low 177). Notes are Variable 2: the text is capped at 64 KiB. */
+    fun avatarNotesUpdate(agentId: Uuid, sessionId: Uuid, targetId: Uuid, notes: String) =
+        Outgoing(Msg.AvatarNotesUpdate, agentData(agentId, sessionId).uuid(targetId).str2(notes.take(65534)).toByteArray(), true)
 
     /** Offer a teleport to [targetId]: the simulator turns it into a lure instant message for them. */
     fun startLure(agentId: Uuid, sessionId: Uuid, targetId: Uuid, message: String) =
@@ -1188,9 +1284,58 @@ object Messages {
             Msg.KickUser -> { r.bytes(6); r.uuid(); r.uuid(); Incoming.KickUser(r.str2()) }
             Msg.AvatarPropertiesReply -> {
                 r.uuid(); val avatar = r.uuid()
-                val image = r.uuid(); r.uuid(); val partner = r.uuid()
-                val about = r.str2(); r.str1(); val born = r.str1(); val url = r.str1(); r.bin1()
-                Incoming.AvatarProperties(avatar, image, partner, about, born, url, r.u32())
+                val image = r.uuid(); val flImage = r.uuid(); val partner = r.uuid()
+                val about = r.str2(); val flAbout = r.str1(); val born = r.str1(); val url = r.str1()
+                val charter = r.bin1()
+                // CharterMember, the viewer's reading: one byte is a
+                // caption index, anything longer is the caption text.
+                val captionIndex = if (charter.size == 1) charter[0].toInt() and 0xFF else null
+                val captionText = if (charter.size > 1) charter.decodeToString().trimEnd('\u0000') else null
+                Incoming.AvatarProperties(avatar, image, partner, about, born, url, r.u32(), flImage, flAbout, captionIndex, captionText)
+            }
+            Msg.AvatarInterestsReply -> {
+                r.uuid(); val avatar = r.uuid()
+                Incoming.AvatarInterests(avatar, r.u32(), r.str1(), r.u32(), r.str1(), r.str1())
+            }
+            Msg.AvatarGroupsReply -> {
+                r.uuid(); val avatar = r.uuid()
+                val groups = List(r.u8()) {
+                    Incoming.AvatarGroupEntry(r.u64(), r.bool(), r.str1(), r.uuid(), r.str1(), r.uuid())
+                }
+                Incoming.AvatarGroups(avatar, groups, r.bool())
+            }
+            Msg.AvatarPicksReply -> {
+                r.uuid(); val target = r.uuid()
+                Incoming.AvatarPicks(target, List(r.u8()) { Incoming.AvatarPickEntry(r.uuid(), r.str1()) })
+            }
+            Msg.PickInfoReply -> {
+                r.uuid()
+                Incoming.PickInfo(
+                    r.uuid(), r.uuid(), r.bool(), r.uuid(), r.str1(), r.str2(), r.uuid(),
+                    r.str1(), r.str1(), r.str1(), r.vec3d(), r.s32(), r.bool(),
+                )
+            }
+            Msg.AvatarNotesReply -> {
+                r.uuid()
+                Incoming.AvatarNotes(r.uuid(), r.str2())
+            }
+            // Send-only in practice (our own notes write); parsed so
+            // the family's shapes round-trip in tests and tooling.
+            // Layout: AgentData { AgentID, SessionID } + Data.
+            Msg.AvatarNotesUpdate -> {
+                r.uuid(); r.uuid()
+                Incoming.AvatarNotes(r.uuid(), r.str2())
+            }
+            Msg.AvatarClassifiedReply -> {
+                r.uuid(); val target = r.uuid()
+                Incoming.AvatarClassifieds(target, List(r.u8()) { Incoming.AvatarClassifiedEntry(r.uuid(), r.str1()) })
+            }
+            Msg.ClassifiedInfoReply -> {
+                r.uuid()
+                Incoming.ClassifiedInfo(
+                    r.uuid(), r.uuid(), r.u32(), r.u32(), r.u32(), r.str1(), r.str2(), r.uuid(), r.u32(),
+                    r.uuid(), r.str1(), r.vec3d(), r.str1(), r.u8(), r.s32(),
+                )
             }
             Msg.AvatarAppearance -> {
                 val sender = r.uuid(); val trial = r.bool()

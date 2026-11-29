@@ -136,6 +136,37 @@ class ViewerSession(
     private val _offers = MutableStateFlow<List<PendingOffer>>(emptyList())
     val offers: StateFlow<List<PendingOffer>> = _offers
     private val profileWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.AvatarProperties>>()
+
+    /**
+     * Profiles and picks (U-26): the assembled per-resident profile
+     * records — properties, interests, groups, picks, classifieds,
+     * notes — filled by [requestProfile] and its sibling verbs and
+     * by profile replies arriving on their own; see
+     * [app.linkpoint.core.profile.ProfileStore]. Shells render the
+     * Profile screen from it.
+     */
+    val profileStore = app.linkpoint.core.profile.ProfileStore()
+
+    /** Interests sections in flight, by the avatar they describe. */
+    private val interestsWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.AvatarInterests>>()
+
+    /** Profile group lists in flight, by the avatar they describe. */
+    private val profileGroupsWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.AvatarGroups>>()
+
+    /** Picks lists in flight, by the avatar they belong to. */
+    private val picksWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.AvatarPicks>>()
+
+    /** Pick details in flight, by pick id. */
+    private val pickInfoWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.PickInfo>>()
+
+    /** Classified lists in flight, by the avatar they belong to. */
+    private val classifiedsWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.AvatarClassifieds>>()
+
+    /** Classified details in flight, by classified id. */
+    private val classifiedInfoWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.ClassifiedInfo>>()
+
+    /** Notes answers in flight, by the avatar the notes are about. */
+    private val notesWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.AvatarNotes>>()
     private val _environment = MutableStateFlow(RegionEnvironment.FALLBACK)
     /** The region's sky/water settings, or an estimated Windlight sky until the region answers. */
     val environment: StateFlow<RegionEnvironment> = _environment
@@ -299,7 +330,7 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
-        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); transactionHistory.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
+        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); transactionHistory.clear(); profileStore.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
@@ -916,7 +947,34 @@ class ViewerSession(
             is Incoming.TerrainLayer -> try {
                 TerrainDecoder.decode(m.data).patches.forEach(heightmap::put)
             } catch (_: IllegalArgumentException) { /* a damaged layer packet: keep what we have */ }
-            is Incoming.AvatarProperties -> profileWaits.remove(m.avatarId)?.complete(m)
+            is Incoming.AvatarProperties -> {
+                profileStore.putProperties(profilePropertiesOf(m))
+                profileWaits.remove(m.avatarId)?.complete(m)
+            }
+            is Incoming.AvatarInterests -> {
+                profileStore.putInterests(m.avatarId, app.linkpoint.core.profile.AvatarInterests(m.wantToMask, m.wantToText, m.skillsMask, m.skillsText, m.languagesText))
+                interestsWaits.remove(m.avatarId)?.complete(m)
+            }
+            is Incoming.AvatarGroups -> {
+                profileStore.putGroups(m.avatarId, m.groups.map {
+                    app.linkpoint.core.profile.AvatarGroupMembership(it.groupId, it.groupName, it.groupTitle, it.groupPowers, it.acceptNotices, it.groupInsigniaId)
+                })
+                profileGroupsWaits.remove(m.avatarId)?.complete(m)
+            }
+            is Incoming.AvatarPicks -> {
+                profileStore.putPicks(m.targetId, m.picks.map { app.linkpoint.core.profile.ProfilePick(it.pickId, it.pickName) })
+                picksWaits.remove(m.targetId)?.complete(m)
+            }
+            is Incoming.PickInfo -> pickInfoWaits.remove(m.pickId)?.complete(m)
+            is Incoming.AvatarClassifieds -> {
+                profileStore.putClassifieds(m.targetId, m.classifieds.map { app.linkpoint.core.profile.ClassifiedSummary(it.classifiedId, it.name) })
+                classifiedsWaits.remove(m.targetId)?.complete(m)
+            }
+            is Incoming.ClassifiedInfo -> classifiedInfoWaits.remove(m.classifiedId)?.complete(m)
+            is Incoming.AvatarNotes -> {
+                profileStore.putNotes(m.targetId, m.notes)
+                notesWaits.remove(m.targetId)?.complete(m)
+            }
             is Incoming.SoundTrigger -> if (!soundMuted(m.objectId, m.ownerId)) _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Trigger(m.soundId, m.objectId, m.ownerId, app.linkpoint.core.scene.Vec3(m.position[0], m.position[1], m.position[2]), m.gain.coerceIn(0f, 1f)))
             is Incoming.AttachedSound -> if (!soundMuted(m.objectId, m.ownerId)) _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Attached(m.soundId, m.objectId, m.gain.coerceIn(0f, 1f), m.flags))
             is Incoming.AttachedSoundGainChange -> if (!muteStore.isMuted(m.objectId, null, app.linkpoint.core.mute.MuteFlags.OBJECT_SOUNDS)) _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.GainChange(m.objectId, m.gain.coerceIn(0f, 1f)))
@@ -2511,19 +2569,219 @@ class ViewerSession(
         return inventoryRepository().createItem(folderId, name, description, assetType, invType, nextOwnerMask, wearableType)
     }
 
-    /** Ask the grid for a resident's profile; null if it does not answer in time. */
+    /** The model record for one AvatarPropertiesReply (a null partner id reads as no partner). */
+    private fun profilePropertiesOf(p: Incoming.AvatarProperties): AvatarProfile = AvatarProfile(
+        p.avatarId, p.aboutText, p.bornOn, p.partnerId.takeIf { it != Uuid.ZERO },
+        p.profileUrl, p.flags, p.imageId, p.flImageId, p.flAboutText, p.captionIndex, p.captionText,
+    )
+
+    /**
+     * Ask the grid for a resident's profile properties; null if it
+     * does not answer in time. The full assembled record (this plus
+     * interests, groups, picks and notes as they land) is in
+     * [profileStore].
+     *
+     * Mechanism precedence, the official viewer's (U-26, recorded
+     * the way U-17 recorded its own): when the region offers the
+     * `AgentProfile` capability the profile comes from one GET on
+     * it — the current viewer sends properties requests no other
+     * way, and the answer also carries the groups, picks and notes
+     * sections. Where there is no capability (OpenSim grids, older
+     * simulators) the UDP family carries it: one
+     * AvatarPropertiesRequest, answered by the properties, interests
+     * and groups replies in one burst. A capability answer that
+     * fails or does not parse falls back to the UDP family — the
+     * name resolver's rule; the viewer itself would show no profile
+     * in that case, and the divergence is deliberate: the UDP path
+     * is live protocol on every grid that lacks the cap.
+     */
     suspend fun requestProfile(avatarId: Uuid): AvatarProfile? {
         requireConnected()
-        val wait = profileWaits[avatarId] ?: run {
+        val cap = _capabilities.value["AgentProfile"]
+        if (cap != null) {
+            val fetched = fetchAgentProfile(cap, avatarId)
+            if (fetched != null) return fetched.properties
+        }
+        return requestProfileUdp(avatarId)
+    }
+
+    /** One AgentProfile capability GET, parsed and stored; null on any failure. */
+    private suspend fun fetchAgentProfile(capUrl: String, avatarId: Uuid): app.linkpoint.core.profile.AgentProfile? {
+        val r = try {
+            http.get(capUrl.trimEnd('/') + "/" + avatarId, mapOf("Accept" to "application/llsd+xml"), 30_000)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
+        }
+        if (!r.ok) return null
+        val parsed = app.linkpoint.core.profile.ProfileProtocol.parseAgentProfile(Llsd.parseXml(r.body), avatarId) ?: return null
+        profileStore.put(parsed)
+        return parsed
+    }
+
+    /** The UDP profile fetch: one request, the properties/interests/groups reply burst. */
+    private suspend fun requestProfileUdp(avatarId: Uuid): AvatarProfile? {
+        val propsWait = profileWaits[avatarId] ?: run {
             val d = CompletableDeferred<Incoming.AvatarProperties>()
             profileWaits.putIfAbsent(avatarId, d) ?: d
         }
+        val interestsWait = interestsWaits[avatarId] ?: run {
+            val d = CompletableDeferred<Incoming.AvatarInterests>()
+            interestsWaits.putIfAbsent(avatarId, d) ?: d
+        }
+        val groupsWait = profileGroupsWaits[avatarId] ?: run {
+            val d = CompletableDeferred<Incoming.AvatarGroups>()
+            profileGroupsWaits.putIfAbsent(avatarId, d) ?: d
+        }
         circuit!!.send(Messages.avatarPropertiesRequest(agentId, sessionId, avatarId))
-        val p = withTimeoutOrNull(15_000) { wait.await() } ?: run { profileWaits.remove(avatarId); return null }
-        return AvatarProfile(
-            p.avatarId, p.aboutText, p.bornOn, p.partnerId.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
-            p.profileUrl, p.flags,
+        val p = withTimeoutOrNull(15_000) { propsWait.await() } ?: run {
+            profileWaits.remove(avatarId); interestsWaits.remove(avatarId); profileGroupsWaits.remove(avatarId)
+            return null
+        }
+        // Interests and groups are sent in the same burst (OpenSim
+        // and the dataserver both answer all three back to back);
+        // give them a short grace rather than failing the profile
+        // when a grid sends properties alone. Their sections land
+        // in the store from the dispatch arms either way.
+        withTimeoutOrNull(2_000) { interestsWait.await() }
+        withTimeoutOrNull(2_000) { groupsWait.await() }
+        interestsWaits.remove(avatarId); profileGroupsWaits.remove(avatarId)
+        return profilePropertiesOf(p)
+    }
+
+    /**
+     * A resident's interests, or null when the grid has none on
+     * record / does not answer. Interests have no request of their
+     * own: they ride the UDP properties request, so an uncached ask
+     * runs a profile fetch. The capability generation of the
+     * protocol dropped interests entirely (the viewer's interests
+     * handler is a no-op stub), so on AgentProfile grids this is
+     * whatever a previous UDP fetch cached — normally null.
+     */
+    suspend fun requestInterests(avatarId: Uuid): app.linkpoint.core.profile.AvatarInterests? {
+        requireConnected()
+        profileStore.profileOf(avatarId)?.interests?.let { return it }
+        if (_capabilities.value["AgentProfile"] != null) return null
+        requestProfile(avatarId)
+        return profileStore.profileOf(avatarId)?.interests
+    }
+
+    /**
+     * The picks a resident lists in their profile; null if the grid
+     * does not answer in time. On AgentProfile grids the picks ride
+     * the profile GET (a stored answer is served, else the GET
+     * runs); elsewhere a GenericMessage "avatarpicksrequest" is
+     * answered by AvatarPicksReply. The list also lands in
+     * [profileStore].
+     */
+    suspend fun requestPicks(avatarId: Uuid): List<app.linkpoint.core.profile.ProfilePick>? {
+        requireConnected()
+        val cap = _capabilities.value["AgentProfile"]
+        if (cap != null) {
+            profileStore.profileOf(avatarId)?.picks?.let { return it }
+            fetchAgentProfile(cap, avatarId) ?: return null
+            return profileStore.profileOf(avatarId)?.picks
+        }
+        val wait = picksWaits[avatarId] ?: run {
+            val d = CompletableDeferred<Incoming.AvatarPicks>()
+            picksWaits.putIfAbsent(avatarId, d) ?: d
+        }
+        circuit!!.send(Messages.avatarPicksRequest(agentId, sessionId, avatarId))
+        val reply = withTimeoutOrNull(15_000) { wait.await() } ?: run { picksWaits.remove(avatarId); return null }
+        return reply.picks.map { app.linkpoint.core.profile.ProfilePick(it.pickId, it.pickName) }
+    }
+
+    /**
+     * One pick in full (GenericMessage "pickinforequest", answered
+     * by PickInfoReply); null if the grid does not answer in time.
+     * The pick is asked for under its creator's id, as both
+     * references ask — the pick database is keyed that way.
+     */
+    suspend fun requestPickDetail(creatorId: Uuid, pickId: Uuid): app.linkpoint.core.profile.ProfilePickDetail? {
+        requireConnected()
+        val wait = pickInfoWaits[pickId] ?: run {
+            val d = CompletableDeferred<Incoming.PickInfo>()
+            pickInfoWaits.putIfAbsent(pickId, d) ?: d
+        }
+        circuit!!.send(Messages.pickInfoRequest(agentId, sessionId, creatorId, pickId))
+        val m = withTimeoutOrNull(15_000) { wait.await() } ?: run { pickInfoWaits.remove(pickId); return null }
+        return app.linkpoint.core.profile.ProfilePickDetail(
+            m.pickId, m.creatorId, m.topPick, m.parcelId, m.name, m.desc, m.snapshotId,
+            m.userName, m.originalName, m.simName,
+            app.linkpoint.core.profile.Vec3d(m.posGlobal[0], m.posGlobal[1], m.posGlobal[2]),
+            m.sortOrder, m.enabled,
         )
+    }
+
+    /**
+     * The classifieds a resident lists in their profile
+     * (GenericMessage "avatarclassifiedsrequest", answered by
+     * AvatarClassifiedReply); null if the grid does not answer in
+     * time. The list also lands in [profileStore]. No capability
+     * carries classifieds in either reference.
+     */
+    suspend fun requestClassifieds(avatarId: Uuid): List<app.linkpoint.core.profile.ClassifiedSummary>? {
+        requireConnected()
+        val wait = classifiedsWaits[avatarId] ?: run {
+            val d = CompletableDeferred<Incoming.AvatarClassifieds>()
+            classifiedsWaits.putIfAbsent(avatarId, d) ?: d
+        }
+        circuit!!.send(Messages.avatarClassifiedsRequest(agentId, sessionId, avatarId))
+        val reply = withTimeoutOrNull(15_000) { wait.await() } ?: run { classifiedsWaits.remove(avatarId); return null }
+        return reply.classifieds.map { app.linkpoint.core.profile.ClassifiedSummary(it.classifiedId, it.name) }
+    }
+
+    /**
+     * One classified in full (ClassifiedInfoRequest, answered by
+     * ClassifiedInfoReply); null if the grid does not answer in
+     * time.
+     */
+    suspend fun requestClassifiedDetail(classifiedId: Uuid): app.linkpoint.core.profile.ClassifiedDetail? {
+        requireConnected()
+        val wait = classifiedInfoWaits[classifiedId] ?: run {
+            val d = CompletableDeferred<Incoming.ClassifiedInfo>()
+            classifiedInfoWaits.putIfAbsent(classifiedId, d) ?: d
+        }
+        circuit!!.send(Messages.classifiedInfoRequest(agentId, sessionId, classifiedId))
+        val m = withTimeoutOrNull(15_000) { wait.await() } ?: run { classifiedInfoWaits.remove(classifiedId); return null }
+        return app.linkpoint.core.profile.ClassifiedDetail(
+            m.classifiedId, m.creatorId, m.creationDate, m.expirationDate, m.category, m.name, m.desc,
+            m.parcelId, m.parentEstate, m.snapshotId, m.simName,
+            app.linkpoint.core.profile.Vec3d(m.posGlobal[0], m.posGlobal[1], m.posGlobal[2]),
+            m.parcelName, m.classifiedFlags, m.priceForListing,
+        )
+    }
+
+    /**
+     * Our private notes on a resident; null if the grid does not
+     * answer in time. On AgentProfile grids the notes ride the
+     * profile GET (a stored answer is served, else the GET runs);
+     * elsewhere a GenericMessage "avatarnotesrequest" is answered
+     * by AvatarNotesReply. The answer also lands in [profileStore].
+     */
+    suspend fun requestNotes(avatarId: Uuid): String? {
+        requireConnected()
+        val cap = _capabilities.value["AgentProfile"]
+        if (cap != null) {
+            profileStore.profileOf(avatarId)?.notes?.let { return it }
+            fetchAgentProfile(cap, avatarId) ?: return null
+            return profileStore.profileOf(avatarId)?.notes
+        }
+        val wait = notesWaits[avatarId] ?: run {
+            val d = CompletableDeferred<Incoming.AvatarNotes>()
+            notesWaits.putIfAbsent(avatarId, d) ?: d
+        }
+        circuit!!.send(Messages.avatarNotesRequest(agentId, sessionId, avatarId))
+        val reply = withTimeoutOrNull(15_000) { wait.await() } ?: run { notesWaits.remove(avatarId); return null }
+        return reply.notes
+    }
+
+    /** Store our notes on a resident (AvatarNotesUpdate); the stored copy updates at once, as the viewer's does. */
+    fun updateNotes(avatarId: Uuid, notes: String) {
+        requireConnected()
+        circuit!!.send(Messages.avatarNotesUpdate(agentId, sessionId, avatarId, notes))
+        profileStore.putNotes(avatarId, notes.take(65534))
     }
 
     /**
