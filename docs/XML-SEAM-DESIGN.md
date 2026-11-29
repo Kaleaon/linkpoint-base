@@ -262,3 +262,49 @@ path — the common parser replaces it everywhere, including on JVM/Android.
   "Streams / Inflater / Base64" bucket. A utility used by one seam's
   files moves with that seam. Same check applies to any shared utility
   named in the queue: grep first, assign second.
+
+## Implementation landing (enabling chunk — main session, 2026-11-28)
+
+Landed as designed: `XmlLite` (commonMain, `llsd/`), the common
+`Base64` codec (same package — its decode semantics were probed
+against the JDK's MIME decoder first, an 18-case battery covering
+wrapping, junk characters, unpadded finals and malformed padding, and
+are pinned by `Base64ParityTest` in jvmTest), and `Llsd` + `XmlRpc` +
+`LlsdDate` moved to commonMain with only the type swaps (writers
+byte-identical). Tests ported to commonTest (`LlsdXmlTest`), the
+design's Double vectors added (1.0E-7 / 1.0E20 write format +
+round-trip). Live verification per the plan: production login +
+`Caps.fetch` against the local OpenSim instance with the moved
+readers (10 caps returned).
+
+Deviations and gaps found — recorded, not silently absorbed:
+
+1. **Open point 4 under-counted the type swap's ripple.** It said the
+   enabling chunk moves "the two files + XmlLite + Base64 + the
+   ported tests only", but the uuid type swap changes what
+   `Llsd.parseXml` returns, and four jvmMain readers cast those values
+   to `java.util.UUID`: `ViewerSession.fetchInventoryFolder` (request
+   values out, folder/category/item/asset ids back),
+   `ViewerSession`'s event-body casts (GroupID, parcel OwnerID,
+   MediaID — `SimEvent` bodies are EventQueue LLSD, so they are this
+   seam's output), and `CentralBake.requestBake`'s texture list; plus
+   two test fixtures (`MockGrid`'s inventory reply,
+   `CentralBakeTest.successReply`). Unconverted, every one of those
+   casts fails *silently* at runtime (the suite would still have
+   compiled and mostly passed). All now convert at the boundary via
+   `UuidBridge` — the seam-#1 interim pattern — and retire with their
+   files' own UUID-migration chunks.
+2. **`requestCarriesIdentityAndNoRawDeviceId` was not ported
+   verbatim.** It calls `LoginClient.buildParams` (jvmMain), and
+   commonTest must not depend on jvmMain. commonTest carries a
+   seam-level equivalent (same assertions over a params map of
+   `buildParams`' shape); the end-to-end original stays in
+   `LoginTest`. Same for `faultBecomesFailure`: it stays in
+   `LoginTest`, and commonTest pins `XmlRpc.parseResponse`'s `Fault`
+   directly.
+3. **`Llsd.parseXml(ByteArray)` decodes UTF-8.** The DOM byte path
+   honoured the XML declaration's encoding; LLSD is UTF-8 by spec and
+   the String overload always forced UTF-8, so no in-spec behaviour
+   changes.
+4. **Native `Double.toString` parity** for the new vectors remains
+   labelled unverified, as all native-target compilation is.

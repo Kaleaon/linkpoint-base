@@ -1,6 +1,5 @@
 package app.linkpoint.core
 
-import app.linkpoint.core.llsd.*
 import app.linkpoint.core.login.*
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
@@ -156,17 +155,6 @@ class LoginTest {
         assertTrue(e.message.contains("boom"))
     }
 
-    @Test fun llsdRoundTrip() {
-        val id = UUID.randomUUID()
-        val v = mapOf("a" to 1, "b" to listOf("x&y", 2.5, true, null, id), "c" to byteArrayOf(1, 2, 3))
-        val back = Llsd.parseXml(Llsd.toXml(v)).asLlsdMap()!!
-        assertEquals(1, back["a"])
-        val list = back["b"].asLlsdList()!!
-        assertEquals("x&y", list[0]); assertEquals(2.5, list[1]); assertEquals(true, list[2]); assertNull(list[3]); assertEquals(id, list[4])
-        assertArrayEquals(byteArrayOf(1, 2, 3), back["c"] as ByteArray)
-    }
-
-    @Test fun llsdRejectsDoctype() {
-        assertThrows(Exception::class.java) { Llsd.parseXml("""<!DOCTYPE llsd [<!ENTITY x "y">]><llsd><string>&x;</string></llsd>""") }
-    }
+    // llsdRoundTrip and llsdRejectsDoctype moved to commonTest (LlsdXmlTest)
+    // when the XML seam moved Llsd to commonMain — they live there now.
 }

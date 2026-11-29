@@ -1,5 +1,6 @@
 package app.linkpoint.core.mock
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.net.*
 import app.linkpoint.core.scene.*
@@ -127,7 +128,8 @@ class MockGrid(
         }
         http.createContext("/inv") { ex ->
             val req = Llsd.parseXml(ex.requestBody.readBytes()) as? Map<*, *>
-            val asked = ((req?.get("folders") as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("folder_id") as? UUID
+            // Since seam #4 an LLSD <uuid> parses to the common Uuid; convert at the boundary (UuidBridge).
+            val asked = (((req?.get("folders") as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("folder_id") as? Uuid)?.toJava()
             val children = when (asked) {
                 INV_ROOT -> listOf(INV_TEXTURES to "Textures", INV_OBJECTS to "Objects", INV_NOTES to "Notecards", INV_CARDS to "Calling Cards")
                 else -> emptyList()
@@ -139,9 +141,9 @@ class MockGrid(
                 else -> emptyList()
             }
             val body = mapOf("folders" to listOf(mapOf(
-                "folder_id" to asked, "owner_id" to agent, "version" to 1, "descendents" to children.size + items.size,
-                "categories" to children.map { (id, name) -> mapOf("category_id" to id, "parent_id" to asked, "name" to name, "type_default" to -1, "version" to 1) },
-                "items" to items.map { (id, name, type) -> mapOf("item_id" to id, "parent_id" to asked, "name" to name, "type" to type, "inv_type" to type, "desc" to "$name (mock)", "asset_id" to UUID(200, id.leastSignificantBits)) },
+                "folder_id" to asked?.toBase(), "owner_id" to agent.toBase(), "version" to 1, "descendents" to children.size + items.size,
+                "categories" to children.map { (id, name) -> mapOf("category_id" to id.toBase(), "parent_id" to asked?.toBase(), "name" to name, "type_default" to -1, "version" to 1) },
+                "items" to items.map { (id, name, type) -> mapOf("item_id" to id.toBase(), "parent_id" to asked?.toBase(), "name" to name, "type" to type, "inv_type" to type, "desc" to "$name (mock)", "asset_id" to UUID(200, id.leastSignificantBits).toBase()) },
             )))
             reply(ex, 200, "application/llsd+xml", Llsd.toXml(body).toByteArray())
         }

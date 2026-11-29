@@ -1,5 +1,6 @@
 package app.linkpoint.core
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.env.RegionEnvironment
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdList
@@ -524,10 +525,12 @@ class ViewerSession(
                     }
                 }
             }
+            // Event bodies are LLSD values: since seam #4 their uuid entries are the
+            // common Uuid, converted back here via UuidBridge (see fetchInventoryFolder).
             "AgentGroupDataUpdate" -> {
                 val list = e.body["GroupData"].asLlsdList().orEmpty().mapNotNull { g ->
                     val m = g.asLlsdMap() ?: return@mapNotNull null
-                    GroupInfo(m["GroupID"] as? UUID ?: return@mapNotNull null, m["GroupName"]?.toString() ?: "", m["AcceptNotices"] == true)
+                    GroupInfo((m["GroupID"] as? Uuid)?.toJava() ?: return@mapNotNull null, m["GroupName"]?.toString() ?: "", m["AcceptNotices"] == true)
                 }
                 if (list.isNotEmpty()) _groups.value = list.sortedBy { it.name.lowercase() }
             }
@@ -536,7 +539,7 @@ class ViewerSession(
                 fun int(k: String) = (d[k] as? Number)?.toInt()
                 _parcel.value = ParcelInfo(
                     int("LocalID") ?: -1, d["Name"]?.toString() ?: "", d["Desc"]?.toString() ?: "", int("Area") ?: 0,
-                    (d["OwnerID"] as? UUID)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
+                    (d["OwnerID"] as? Uuid)?.toJava()?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
                     int("MaxPrims"), int("TotalPrims"), d["MusicURL"]?.toString() ?: "", d["MediaURL"]?.toString() ?: "",
                     media = parcelMediaOf(d, e.body["MediaData"].asLlsdList()?.firstOrNull().asLlsdMap()),
                 ).also { info ->
@@ -583,7 +586,7 @@ class ViewerSession(
         fun int(k: String) = ((extra?.get(k) ?: d[k]) as? Number)?.toInt() ?: 0
         fun bool(k: String) = when (val v = extra?.get(k) ?: d[k]) { is Boolean -> v; is Number -> v.toInt() != 0; else -> false }
         val url = d["MediaURL"]?.toString().orEmpty()
-        val id = (d["MediaID"] as? UUID)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L }
+        val id = (d["MediaID"] as? Uuid)?.toJava()?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L }
         if (url.isBlank() && id == null) return null
         return ParcelMedia(url, id, bool("MediaAutoScale"), mediaType(str("MediaType")), str("MediaDesc"), int("MediaWidth"), int("MediaHeight"), bool("MediaLoop"))
     }
@@ -798,7 +801,10 @@ class ViewerSession(
     suspend fun fetchInventoryFolder(folderId: UUID) {
         requireConnected()
         val cap = _capabilities.value["FetchInventoryDescendents2"] ?: throw java.io.IOException("This region does not offer inventory fetching")
-        val request = Llsd.toXml(mapOf("folders" to listOf(mapOf("folder_id" to folderId, "owner_id" to agentId, "fetch_folders" to true, "fetch_items" to true, "sort_order" to 1))))
+        // Since seam #4 the LLSD value model carries the common Uuid; this file still holds
+        // java.util.UUID until its own UUID-migration chunk (docs/UUID-DECISION.md step 6),
+        // so ids convert at the boundary via UuidBridge, in both directions.
+        val request = Llsd.toXml(mapOf("folders" to listOf(mapOf("folder_id" to folderId.toBase(), "owner_id" to agentId.toBase(), "fetch_folders" to true, "fetch_items" to true, "sort_order" to 1))))
         val r = http.post(cap, request.toByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 60_000)
         if (!r.ok) throw java.io.IOException("Inventory service answered HTTP ${r.status}")
         val folders = Llsd.parseXml(r.body).asLlsdMap()?.get("folders").asLlsdList().orEmpty()
@@ -806,17 +812,17 @@ class ViewerSession(
         val newItems = HashMap<UUID, List<InventoryItem>>()
         for (f in folders) {
             val fm = f.asLlsdMap() ?: continue
-            val fid = fm["folder_id"] as? UUID ?: continue
+            val fid = (fm["folder_id"] as? Uuid)?.toJava() ?: continue
             folderUpdates = folderUpdates + fm["categories"].asLlsdList().orEmpty().mapNotNull { c ->
                 val cm = c.asLlsdMap() ?: return@mapNotNull null
-                InventoryFolder(cm["category_id"] as? UUID ?: return@mapNotNull null, (cm["parent_id"] as? UUID) ?: fid, cm["name"]?.toString() ?: "", (cm["type_default"] as? Number)?.toInt() ?: -1, (cm["version"] as? Number)?.toInt() ?: 0)
+                InventoryFolder((cm["category_id"] as? Uuid)?.toJava() ?: return@mapNotNull null, (cm["parent_id"] as? Uuid)?.toJava() ?: fid, cm["name"]?.toString() ?: "", (cm["type_default"] as? Number)?.toInt() ?: -1, (cm["version"] as? Number)?.toInt() ?: 0)
             }
             newItems[fid] = fm["items"].asLlsdList().orEmpty().mapNotNull { i ->
                 val im = i.asLlsdMap() ?: return@mapNotNull null
                 InventoryItem(
-                    im["item_id"] as? UUID ?: return@mapNotNull null, (im["parent_id"] as? UUID) ?: fid, im["name"]?.toString() ?: "",
+                    (im["item_id"] as? Uuid)?.toJava() ?: return@mapNotNull null, (im["parent_id"] as? Uuid)?.toJava() ?: fid, im["name"]?.toString() ?: "",
                     (im["type"] as? Number)?.toInt() ?: -1, (im["inv_type"] as? Number)?.toInt() ?: -1, im["desc"]?.toString() ?: "",
-                    (im["asset_id"] as? UUID)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
+                    (im["asset_id"] as? Uuid)?.toJava()?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
                 )
             }.sortedBy { it.name.lowercase() }
         }

@@ -1,8 +1,10 @@
 package app.linkpoint.core.scene
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.net.Http
+import app.linkpoint.core.net.toJava
 import java.util.UUID
 import kotlin.math.pow
 
@@ -55,7 +57,9 @@ class CentralBake(private val http: Http) {
         if (root["success"] as? Boolean == true) {
             val textures = (root["textures"] as? List<*>)?.mapNotNull { entry ->
                 when (entry) {
-                    is UUID -> entry
+                    // Since seam #4 an LLSD <uuid> parses to the common Uuid; this file
+                    // still holds java.util.UUID, so convert at the boundary (UuidBridge).
+                    is Uuid -> entry.toJava()
                     is String -> runCatching { UUID.fromString(entry) }.getOrNull()
                     else -> null
                 }

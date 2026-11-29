@@ -10,6 +10,7 @@ import app.linkpoint.core.scene.BakeRetryPolicy
 import app.linkpoint.core.scene.BakedTexture
 import app.linkpoint.core.scene.CentralBake
 import app.linkpoint.core.scene.IMG_DEFAULT_AVATAR
+import app.linkpoint.core.net.toBase
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -34,7 +35,8 @@ class CentralBakeTest {
     }
 
     private fun successReply(textures: List<UUID>, cof: Int = 100, params: ByteArray = byteArrayOf(5, 6, 7)) =
-        HttpResponse(200, Llsd.toXml(mapOf("success" to true, "visual_params" to params, "textures" to textures, "cof_version" to cof)).toByteArray())
+        // Since seam #4 the LLSD writer carries the common Uuid; the fixtures convert at the boundary (UuidBridge).
+        HttpResponse(200, Llsd.toXml(mapOf("success" to true, "visual_params" to params, "textures" to textures.map { it.toBase() }, "cof_version" to cof)).toByteArray())
 
     private fun http(vararg replies: HttpResponse): FakeHttp {
         val queue = ArrayDeque(replies.toList())
