@@ -1225,6 +1225,16 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
+- **U-25 Directory search — people / places / events (design
+  §14) — IN PROGRESS 2026-11-29 (main session).** Completing
+  the DirFind family on top of U-17's people path: DirPlacesQuery
+  (Low 33) → DirPlacesReply (Low 35) and the events form of
+  DirFindQuery → DirEventsReply (Low 37), the full DirFindFlags
+  bit set, a DirectoryStore holding the latest page per kind,
+  and session verbs `searchPlaces` / `searchEvents` beside the
+  existing `searchPeople`. Groups / classifieds / land are not
+  named in §14's U-25 letter and stay out of this chunk
+  (recorded at landing).
 - **U-24 Actionable offers and dialogs (design §14) — LANDED
   2026-11-29 (main session).** Everything another resident or
   object asks of us is now a pending offer with working
