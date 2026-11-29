@@ -1,0 +1,307 @@
+@file:OptIn(ExperimentalForeignApi::class)
+
+package app.linkpoint.core.net
+
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.UIntVar
+import kotlinx.cinterop.UShortVar
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
+import kotlinx.cinterop.convert
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.readBytes
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
+import kotlinx.cinterop.wcstr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.withContext
+import platform.winhttp.HINTERNET
+import platform.winhttp.INTERNET_SCHEME_HTTPS
+import platform.winhttp.WINHTTP_ACCESS_TYPE_DEFAULT_PROXY
+import platform.winhttp.URL_COMPONENTS
+import platform.winhttp.WINHTTP_ADDREQ_FLAG_ADD
+import platform.winhttp.WINHTTP_ADDREQ_FLAG_REPLACE
+import platform.winhttp.WINHTTP_DISABLE_COOKIES
+import platform.winhttp.WINHTTP_FLAG_SECURE
+import platform.winhttp.WINHTTP_OPTION_DISABLE_FEATURE
+import platform.winhttp.WINHTTP_QUERY_FLAG_NUMBER
+import platform.winhttp.WINHTTP_QUERY_STATUS_CODE
+import platform.winhttp.WinHttpAddRequestHeaders
+import platform.winhttp.WinHttpCloseHandle
+import platform.winhttp.WinHttpConnect
+import platform.winhttp.WinHttpCrackUrl
+import platform.winhttp.WinHttpOpen
+import platform.winhttp.WinHttpOpenRequest
+import platform.winhttp.WinHttpQueryDataAvailable
+import platform.winhttp.WinHttpQueryHeaders
+import platform.winhttp.WinHttpReadData
+import platform.winhttp.WinHttpReceiveResponse
+import platform.winhttp.WinHttpSendRequest
+import platform.winhttp.WinHttpSetOption
+import platform.winhttp.WinHttpSetTimeouts
+import platform.posix.memcpy
+import platform.windows.GetLastError
+
+/**
+ * Windows actual for [createHttp] (WORK-QUEUE item 3,
+ * docs/HTTP-SEAM-DESIGN.md step 7): [Http] over the system WinHTTP
+ * API, bound through Kotlin/Native's bundled `platform.winhttp`
+ * library — no bundling, no third-party dependency, per the
+ * design's no-Ktor decision (WinHTTP was the design's preference;
+ * the libcurl fallback was not needed).
+ *
+ * The seam contract (see commonMain's Http.kt) is preserved point
+ * for point against the JVM reference (`UrlConnectionHttp`):
+ * - Only http/https URLs, rejected before sending, same message.
+ * - `timeoutMs` is both the connect and the read timeout, honoured
+ *   per request: `WinHttpSetTimeouts` is called on every request
+ *   handle with all four timeouts = `timeoutMs` (the event queue's
+ *   100 s poll rides its own per-request value).
+ * - Redirects are followed under WinHTTP's default policy — it
+ *   follows same-scheme redirects and refuses an HTTPS→HTTP
+ *   downgrade (WINHTTP_REDIRECT_POLICY_ALWAYS is not in this
+ *   SDK generation's bindings, so the policy is not overridden;
+ *   caps/asset URLs redirect within one scheme in practice).
+ * - A status >= 400 is a value, never a throw: the body (the
+ *   error body) is returned with the status, and callers decide
+ *   what it means (the event queue's 499/502/504 handling rides
+ *   through unchanged).
+ * - POST sends the body with the given Content-Type (the
+ *   parameter wins over a caller header of the same name, as the
+ *   JVM's setRequestProperty ordering does — sent with ADD |
+ *   REPLACE), defaulting to application/octet-stream.
+ * - Transport failures throw [HttpException] with the WinHTTP
+ *   error code — the native spelling of the JVM actual's
+ *   IOException throws; no message the tests assert on originates
+ *   in a client.
+ *
+ * Statelessness: the client holds one `WinHttpOpen` session handle
+ * per instance (created once, never closed — the JVM actual's
+ * per-request `HttpURLConnection` is the analogue, and a session
+ * is the WinHTTP unit that carries proxy configuration); every
+ * connect/request handle is opened per call and closed in the
+ * finally. Cookies are disabled on the session
+ * (WINHTTP_DISABLE_COOKIES), so the client never accepts or sends
+ * a cookie — the JVM client has no cookie handling either.
+ *
+ * Threading (the design leaves the choice to this chunk): the
+ * blocking transfer runs in `withContext(Dispatchers.IO)`, the
+ * same shape as the JVM actual — on Native, `Dispatchers.IO` is
+ * a public extension property (the member is internal), hence
+ * the `kotlinx.coroutines.IO` import.
+ *
+ * Verification: compile-checked with the standalone kotlinc-native
+ * for mingw_x64 (a probe binary is produced); EXECUTION stays
+ * Joe-verified/pending — there is no Windows runtime in this
+ * sandbox, and WinHTTP has no loopback behaviour to emulate on
+ * Linux. See the step-7 landing note in docs/HTTP-SEAM-DESIGN.md.
+ */
+class WinHttpClient : Http {
+    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
+        exchange(url, null, null, headers, timeoutMs)
+
+    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
+        exchange(url, body, contentType, headers, timeoutMs)
+
+    /** [body] == null is a GET; non-null is a POST of those bytes. */
+    private suspend fun exchange(
+        url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+    ): HttpResponse = withContext(Dispatchers.IO) {
+        val lower = url.lowercase()
+        require(lower.startsWith("http://") || lower.startsWith("https://")) {
+            "Only http(s) URLs are supported"
+        }
+        val session = WinHttpSession.handle
+            ?: throw HttpException("WinHTTP session could not be opened")
+        val cracked = crackUrl(url)
+        var connect: HINTERNET? = null
+        var request: HINTERNET? = null
+        try {
+            connect = WinHttpConnect(session, cracked.host, cracked.port.toUShort(), 0u)
+                ?: fail("WinHttpConnect")
+            request = WinHttpOpenRequest(
+                connect,
+                if (body != null) "POST" else "GET",
+                cracked.path,
+                null,
+                null,
+                null,
+                if (cracked.secure) WINHTTP_FLAG_SECURE.convert() else 0u,
+            ) ?: fail("WinHttpOpenRequest")
+            if (WinHttpSetTimeouts(request, timeoutMs, timeoutMs, timeoutMs, timeoutMs) == 0) {
+                fail("WinHttpSetTimeouts")
+            }
+            for ((name, value) in headers) {
+                // The POST Content-Type parameter replaces a caller
+                // header of the same name (JVM setRequestProperty
+                // order); every other header goes verbatim.
+                if (body != null && name.equals("Content-Type", ignoreCase = true)) continue
+                if (WinHttpAddRequestHeaders(request, "$name: $value", UInt.MAX_VALUE, WINHTTP_ADDREQ_FLAG_ADD.convert()) == 0) {
+                    fail("WinHttpAddRequestHeaders")
+                }
+            }
+            if (body != null) {
+                if (WinHttpAddRequestHeaders(
+                        request,
+                        "Content-Type: ${contentType ?: "application/octet-stream"}",
+                        UInt.MAX_VALUE,
+                        WINHTTP_ADDREQ_FLAG_ADD.toUInt() or WINHTTP_ADDREQ_FLAG_REPLACE,
+                    ) == 0
+                ) {
+                    fail("WinHttpAddRequestHeaders")
+                }
+            }
+            // WinHttpSendRequest stores the body pointer — the call
+            // must run while the body is pinned.
+            val sent = if (body != null && body.isNotEmpty()) {
+                body.usePinned { pinned ->
+                    WinHttpSendRequest(
+                        request, null, 0u,
+                        pinned.addressOf(0).reinterpret(),
+                        body.size.convert(), body.size.convert(), 0uL,
+                    )
+                }
+            } else {
+                WinHttpSendRequest(request, null, 0u, null, 0u, 0u, 0uL)
+            }
+            if (sent == 0) fail("WinHttpSendRequest")
+            if (WinHttpReceiveResponse(request, null) == 0) fail("WinHttpReceiveResponse")
+            val status = memScoped {
+                val value = alloc<UIntVar>()
+                val length = alloc<UIntVar> { this.value = sizeOf<UIntVar>().convert() }
+                if (WinHttpQueryHeaders(
+                        request,
+                        (WINHTTP_QUERY_STATUS_CODE or WINHTTP_QUERY_FLAG_NUMBER).convert(),
+                        null, value.ptr.reinterpret(), length.ptr, null,
+                    ) == 0
+                ) {
+                    fail("WinHttpQueryHeaders")
+                }
+                value.value.toInt()
+            }
+            HttpResponse(status, readBody(request))
+        } finally {
+            request?.let { WinHttpCloseHandle(it) }
+            connect?.let { WinHttpCloseHandle(it) }
+        }
+    }
+
+    /** Reads the response body to completion (WinHTTP chunked loop). */
+    private fun readBody(request: HINTERNET): ByteArray = memScoped {
+        val chunks = ArrayList<ByteArray>()
+        var total = 0
+        val scratch = allocArray<ByteVar>(16 * 1024)
+        while (true) {
+            val available = alloc<UIntVar>()
+            if (WinHttpQueryDataAvailable(request, available.ptr) == 0) {
+                fail("WinHttpQueryDataAvailable")
+            }
+            var remaining = available.value.toInt()
+            if (remaining == 0) break
+            while (remaining > 0) {
+                val read = alloc<UIntVar>()
+                if (WinHttpReadData(request, scratch.reinterpret(), minOf(remaining, 16 * 1024).convert(), read.ptr) == 0) {
+                    fail("WinHttpReadData")
+                }
+                val got = read.value.toInt()
+                if (got == 0) break
+                chunks += scratch.readBytes(got)
+                total += got
+                remaining -= got
+            }
+        }
+        val out = ByteArray(total)
+        var at = 0
+        for (chunk in chunks) {
+            chunk.copyInto(out, at)
+            at += chunk.size
+        }
+        out
+    }
+}
+
+/** The mingwMain actual: the system WinHTTP API via [WinHttpClient]. */
+actual fun createHttp(): Http = WinHttpClient()
+
+/** One WinHTTP session per client instance (see [WinHttpClient]). */
+private object WinHttpSession {
+    val handle: HINTERNET? = run {
+        // Default-proxy access: the system proxy configuration, as
+        // HttpURLConnection uses the JVM's proxy settings by default.
+        val session = WinHttpOpen("Linkpoint", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY.toUInt(), null, null, 0u)
+        if (session != null) {
+            // No cookie jar: the JVM client has no cookie handling,
+            // and the seam contract forbids auth persistence.
+            memScoped {
+                val flag = alloc<UIntVar> { value = WINHTTP_DISABLE_COOKIES.toUInt() }
+                WinHttpSetOption(session, WINHTTP_OPTION_DISABLE_FEATURE.toUInt(), flag.ptr, sizeOf<UIntVar>().convert())
+            }
+        }
+        session
+    }
+}
+
+/** The components of a cracked URL, for one WinHTTP request. */
+private data class CrackedUrl(val host: String, val port: Int, val path: String, val secure: Boolean)
+
+/**
+ * Splits [url] into host/port/path(+query)/secure via WinHttpCrackUrl.
+ * The component pointers point into the wide string built for this
+ * call, so the Kotlin strings are materialised inside the same
+ * memScoped block — they never outlive the buffer.
+ */
+private fun crackUrl(url: String): CrackedUrl = memScoped {
+    val comps = alloc<URL_COMPONENTS> {
+        dwStructSize = sizeOf<URL_COMPONENTS>().convert()
+        dwSchemeLength = UInt.MAX_VALUE
+        dwHostNameLength = UInt.MAX_VALUE
+        dwUserNameLength = UInt.MAX_VALUE
+        dwPasswordLength = UInt.MAX_VALUE
+        dwUrlPathLength = UInt.MAX_VALUE
+        dwExtraInfoLength = UInt.MAX_VALUE
+    }
+    val wide = url.wcstr.getPointer(this)
+    if (WinHttpCrackUrl(wide, url.length.convert(), 0u, comps.ptr) == 0) {
+        fail("WinHttpCrackUrl")
+    }
+    val host = comps.lpszHostName.readWide(comps.dwHostNameLength.toInt())
+    val path = comps.lpszUrlPath.readWide(comps.dwUrlPathLength.toInt()) +
+        comps.lpszExtraInfo.readWide(comps.dwExtraInfoLength.toInt())
+    CrackedUrl(host, comps.nPort.toInt(), path, comps.nScheme == INTERNET_SCHEME_HTTPS)
+}
+
+/**
+ * Reads a length-delimited wide string out of a URL_COMPONENTS field.
+ * Plain `CPointer<UShortVar>` has no index operator in this Kotlin
+ * version, so the UTF-16LE units are copied out with memcpy and
+ * assembled by hand — surrogate pairs survive verbatim as Kotlin
+ * Chars, exactly as a UShort-by-UShort read would give.
+ */
+private fun CPointer<UShortVar>?.readWide(length: Int): String {
+    val src = this ?: return ""
+    if (length <= 0) return ""
+    val bytes = ByteArray(length * 2)
+    bytes.usePinned { pinned ->
+        memcpy(pinned.addressOf(0), src, (length * 2).convert())
+    }
+    val chars = CharArray(length)
+    for (i in 0 until length) {
+        val lo = bytes[2 * i].toInt() and 0xFF
+        val hi = bytes[2 * i + 1].toInt() and 0xFF
+        chars[i] = ((hi shl 8) or lo).toChar()
+    }
+    return chars.concatToString()
+}
+
+/** Throws the [HttpException] for a failed WinHTTP call, naming the step and the error code. */
+private fun fail(step: String): Nothing {
+    throw HttpException("WinHTTP $step failed (error ${GetLastError()})")
+}

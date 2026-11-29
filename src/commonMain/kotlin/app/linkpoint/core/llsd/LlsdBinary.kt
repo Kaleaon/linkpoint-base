@@ -18,7 +18,7 @@ object LlsdBinary {
         var pos = start
         // Skip an optional sentinel line.
         if (data.size - pos > SENTINEL.length && data[pos].toInt() == '<'.code) {
-            val head = String(data, pos, minOf(SENTINEL.length + 4, data.size - pos), Charsets.US_ASCII).lowercase()
+            val head = data.decodeToString(pos, pos + minOf(SENTINEL.length + 4, data.size - pos)).lowercase()
             if (head.startsWith("<?") && head.contains("llsd/binary")) {
                 val nl = (pos until data.size).firstOrNull { data[it].toInt() == '\n'.code } ?: throw IllegalArgumentException("Unterminated LLSD header")
                 pos = nl + 1
@@ -48,7 +48,7 @@ object LlsdBinary {
             'r' -> b.f64BE()
             'u' -> { val msb = b.u64BE(); val lsb = b.u64BE(); Uuid(msb, lsb) }
             'b' -> bytes(b, b.s32BE())
-            's', 'l' -> String(bytes(b, b.s32BE()), Charsets.UTF_8)
+            's', 'l' -> bytes(b, b.s32BE()).decodeToString()
             'd' -> LlsdDate(b.f64BE().toString())
             '[' -> {
                 val n = b.s32BE()
@@ -64,7 +64,7 @@ object LlsdBinary {
                 val map = LinkedHashMap<String, Any?>()
                 repeat(n) {
                     require(b.s8().toChar() == 'k') { "Expected map key" }
-                    val key = String(bytes(b, b.s32BE()), Charsets.UTF_8)
+                    val key = bytes(b, b.s32BE()).decodeToString()
                     map[key] = read(b)
                 }
                 require(b.s8().toChar() == '}') { "Missing }" }
@@ -119,7 +119,7 @@ internal class LlsdNotation(private val d: ByteArray, private var p: Int) {
             'f', 'F' -> { word(); false }
             '1' -> { p++; true }
             '0' -> { p++; false }
-            'u' -> { p++; Uuid.fromString(String(d, p, 36, Charsets.US_ASCII)).also { p += 36 } }
+            'u' -> { p++; Uuid.fromString(d.decodeToString(p, p + 36)).also { p += 36 } }
             'b' -> {
                 p++
                 if (peek() == '(') {
@@ -142,7 +142,7 @@ internal class LlsdNotation(private val d: ByteArray, private var p: Int) {
     private fun number(): String {
         val s = p
         while (p < d.size && d[p].toInt().toChar().let { it.isDigit() || it in "+-.eE" }) p++
-        return String(d, s, p - s, Charsets.US_ASCII)
+        return d.decodeToString(s, p)
     }
 
     private fun scalarString(): String {

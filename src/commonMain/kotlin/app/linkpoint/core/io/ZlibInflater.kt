@@ -332,10 +332,13 @@ class ZlibInflater {
         }
     }
 
-    /** Control-flow signal: the decoder needs more input to proceed. Never escapes the class. */
-    private object NeedInput : Exception() {
-        override fun fillInStackTrace(): Throwable = this
-    }
+    /**
+     * Control-flow signal: the decoder needs more input to proceed. Never escapes the class.
+     * (The JVM spelling overrode `fillInStackTrace()` to skip filling the trace for this
+     * internal signal; Throwable has no such method on Kotlin/Native, so the override is gone —
+     * the object is caught inside the class either way, so no trace is ever printed.)
+     */
+    private object NeedInput : Exception()
 
     /** A canonical Huffman table: counts per code length + symbols in code order (puff's shape). */
     private class Huffman private constructor(

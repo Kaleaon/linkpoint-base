@@ -524,7 +524,9 @@ private class Codestream(private val data: ByteArray) {
         return b.bits(7) + 37
     }
 
-    private fun floorLog2(n: Int): Int = 31 - Integer.numberOfLeadingZeros(n)
+    // `Integer.numberOfLeadingZeros` is JVM-only; `Int.countLeadingZeroBits`
+    // is the common spelling (identical values, including n == 0 -> -1).
+    private fun floorLog2(n: Int): Int = 31 - n.countLeadingZeroBits()
 
     private fun newSegment(cod: Cod, index: Int, previous: Segment?): Segment {
         if (cod.termAll) return Segment(1)

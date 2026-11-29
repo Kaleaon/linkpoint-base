@@ -1,7 +1,10 @@
 package app.linkpoint.core.terrain
 
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlin.concurrent.Volatile
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlinx.atomicfu.locks.synchronized
 
 /** One decoded 16x16 patch of heights, in metres. [x] and [y] index the 16x16 grid of patches in the region. */
 class TerrainPatch(val x: Int, val y: Int, val heights: FloatArray)
@@ -108,17 +111,21 @@ object TerrainDecoder {
 class Heightmap {
     val heights = FloatArray(SIZE * SIZE)
     private val have = BooleanArray(16 * 16)
+    // `@Synchronized` is JVM-only; the seam-#8 lock form (an explicit
+    // SynchronizedObject) is the common spelling of the same mutual
+    // exclusion, and `@Volatile` above is now kotlin.concurrent's.
+    private val lock = SynchronizedObject()
     @Volatile var version = 0; private set
     val patchCount: Int get() = have.count { it }
     val isComplete: Boolean get() = have.all { it }
 
-    @Synchronized fun put(p: TerrainPatch) {
+    fun put(p: TerrainPatch) = synchronized(lock) {
         for (j in 0 until 16) for (i in 0 until 16) heights[(p.y * 16 + j) * SIZE + (p.x * 16 + i)] = p.heights[j * 16 + i]
         have[p.y * 16 + p.x] = true
         version++
     }
 
-    @Synchronized fun clear() { heights.fill(0f); have.fill(false); version++ }
+    fun clear() = synchronized(lock) { heights.fill(0f); have.fill(false); version++ }
     fun has(px: Int, py: Int) = have[py * 16 + px]
 
     /** Height at a region position, or null if that patch has not arrived. */

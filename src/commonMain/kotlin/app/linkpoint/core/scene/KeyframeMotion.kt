@@ -303,7 +303,7 @@ object KeyframeMotion {
             var end = start
             while (end < cur.limit && cur.peekByteAt(end) != 0) end++
             require(end < cur.limit) { "unterminated string" }
-            val text = String(bytesSlice(start, end - start), Charsets.UTF_8)
+            val text = bytesSlice(start, end - start).decodeToString()
             cur.pos = end + 1
             return text
         }
@@ -318,7 +318,7 @@ object KeyframeMotion {
         private fun fixedName16(): String {
             val raw = cur.bytes(16)
             val nul = raw.indexOf(0)
-            return String(raw, 0, if (nul >= 0) nul else 16, Charsets.UTF_8)
+            return raw.decodeToString(0, if (nul >= 0) nul else 16)
         }
 
         private fun vec3f(): Vec3 = Vec3(f32(), f32(), f32())

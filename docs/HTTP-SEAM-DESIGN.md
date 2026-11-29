@@ -525,3 +525,204 @@ suite, the one documented TextureTest load flake; OpenSim login
 + 10 caps). Next in this design's order: the gated step-4 files
 as seams #8/#9 land, steps 5–7 (native actuals), step 8
 (`ViewerSession`, needs seam-queue items 7+8).
+
+## Landing — steps 5–7 (native actuals) (2026-11-29, main session)
+
+Steps 5–7 landed in one chunk (claim `82f2944a`). The three
+actuals, per target, all behind the one `expect fun createHttp()`:
+
+- **Step 6 — Linux libcurl** (`src/linuxMain/kotlin/app/linkpoint/core/net/HttpCurl.kt`
+  + `src/linuxMain/nativeInterop/cinterop/libcurl.def`):
+  `CurlHttp` over cinterop bindings to the system libcurl
+  (`curl/curl.h`, `linkerOpts = -lcurl`; the `.def` sits in the
+  conventional auto-discovered cinterop dir, so no
+  `build.gradle.kts` change). Fresh easy handle per call
+  (stateless, no cookies); `CURLOPT_TIMEOUT_MS` +
+  `CURLOPT_CONNECTTIMEOUT_MS` = `timeoutMs` per request;
+  `CURLOPT_FOLLOWLOCATION` + `CURLOPT_MAXREDIRS` 20 (the
+  `HttpURLConnection` default cap); the header callback resets
+  the body buffer on each `HTTP/` status line so only the final
+  response's body returns; status >= 400 is a value carrying
+  the error body; POST Content-Type param wins over a caller
+  header of the same name, default `application/octet-stream`;
+  explicit empty `Expect:` suppresses libcurl's `Expect:
+  100-continue`; transport failures -> `HttpException` with
+  libcurl's error string; `CURLOPT_POSTFIELDS` only for
+  non-empty bodies, the transfer running while the body is
+  pinned; callbacks never throw across the C boundary (try/catch
+  -> return 0, aborts as `CURLE_WRITE_ERROR`);
+  `curl_global_init` exactly once via the `CurlRuntime` object
+  initialiser; `CURLOPT_NOSIGNAL` set. Threading:
+  `withContext(Dispatchers.IO)` — on Native `Dispatchers.IO`
+  is a public **extension property**, hence `import
+  kotlinx.coroutines.IO` (verified to compile AND run on both
+  JVM and Native). **Compile-checked AND executed**: a native
+  probe binary (`probe-linux.kexe`) against a local responder
+  (127.0.0.1:8977), differentially vs the JVM actual — cases
+  1–6 byte-identical (GET 200 + header echo, 302 -> 200 final
+  body only, 404 error body as value, POST echo incl.
+  Content-Type + custom header + body, 200 KB body with
+  byte-sum 24999072, scheme rejection with the verbatim
+  message); case 7 (refused connection) throws on both with
+  platform spellings — see the error-mapping note below.
+  **libcurl sourcing**: the VM has the runtime libs (libcurl4t64
+  OpenSSL 8.5.0) but no headers. The exact-version dev package
+  (`libcurl4-openssl-dev_8.5.0-2ubuntu10.16_amd64.deb`, 446 KB)
+  was downloaded from the Ubuntu pool via the egress proxy into
+  scratch (`~/workspace/linkpoint-httpnative/`); headers only
+  were extracted (`dpkg-deb -x`, no system install) and cinterop
+  ran against them. The headers are NOT vendored into the repo:
+  a Gradle build on a normal machine gets them from its own
+  dev package, and the `.def` records exactly what is needed
+  (`headers = curl/curl.h`, `linkerOpts = -lcurl`). The native
+  klibs used for verification (libcurl-linuxx64, atomicfu /
+  datetime linuxx64/mingwx64, SHA-1-verified against Maven
+  Central) live in scratch, not the repo — the Gradle build
+  resolves those from Maven. **linuxArm64 NOT verified**: the
+  `.def` and the actual are arch-independent, but konan's
+  aarch64 toolchain extraction fails in this sandbox (its
+  internal tar cannot chown to uid 1000 on this FS, and it
+  re-extracts on every run) — the arm64 libcurl bindings and
+  the arm64 compile are owed on a machine where the toolchain
+  extracts.
+- **Step 7 — Windows WinHTTP** (`src/mingwMain/kotlin/app/linkpoint/core/net/HttpWinHttp.kt`):
+  `WinHttpClient`; a session handle per instance via
+  `WinHttpOpen("Linkpoint", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  …)` + `WINHTTP_DISABLE_COOKIES`; per-request connect/request
+  handles closed in `finally`; `WinHttpCrackUrl` +
+  `URL_COMPONENTS` parsing; per-request `WinHttpSetTimeouts`
+  all four = `timeoutMs`; default redirect policy (follows
+  same-scheme, refuses HTTPS->HTTP downgrade —
+  `WINHTTP_REDIRECT_POLICY_ALWAYS` is not in this SDK
+  generation's bindings, so the policy is not overridden);
+  status via `WinHttpQueryHeaders` with
+  `WINHTTP_QUERY_STATUS_CODE or WINHTTP_QUERY_FLAG_NUMBER`;
+  chunked read loop via `WinHttpQueryDataAvailable` /
+  `WinHttpReadData`; failures -> `HttpException("WinHTTP <step>
+  failed (error <GetLastError>)")`. **Compile-checked**
+  (`http-mingwx64.klib` + `probe-mingw.exe` produced, 0
+  errors, 0 warnings); **execution Joe-verified/pending** —
+  no Windows runtime in this sandbox. Binding shapes learned
+  from the compiler and worth recording: Win32 BOOL returns
+  are **Int** (0 = false); flag constants are mixed Int/UInt
+  across the header (convert each side before `or`); `WinHttpOpen`
+  and friends have String overloads (LPCWSTR params accept
+  Kotlin String); plain `CPointer<UShortVar>` has **no index
+  operator** in this Kotlin version (only `CArrayPointer` does)
+  — the wide-string reader copies out with `memcpy` and
+  assembles UTF-16LE by hand, surrogate pairs verbatim.
+- **Step 5 — Apple NSURLSession** (`src/appleMain/kotlin/app/linkpoint/core/net/HttpNSURLSession.kt`):
+  `NSURLSessionHttp`; per-request ephemeral session
+  (`ephemeralSessionConfiguration`,
+  `finishTasksAndInvalidate()` in the completion handler),
+  `HTTPShouldHandleCookies = false`, `timeoutInterval` +
+  `timeoutIntervalForRequest` = `timeoutMs/1000`, resource
+  timeout left at the platform default (7 days — JVM has no
+  total cap; the design requires it longer than the 100 s
+  poll); suspend bridge via `suspendCancellableCoroutine`
+  resumed from the data-task completion handler, cancellation
+  cancels the task; `NSData`<->`ByteArray` helpers via
+  `memcpy`/`NSData.dataWithBytes`. **Written from the design
+  without guessing; UNVERIFIED-ON-APPLE** — no Apple toolchain
+  on this Linux VM; it sits in appleMain, which nothing here
+  compiles, so it cannot break the verified targets. First
+  Apple compile owed on a real macOS machine.
+
+**Error-mapping note (recorded, not a defect)**: the design's
+contract does not pin the transport-failure exception type. The
+JVM actual lets the raw `IOException` escape (`ConnectException:
+Connection refused`); the native actuals throw `HttpException`
+with the platform error string — common code has no
+`IOException` to throw. Every current caller catches
+`Exception`, so no caller can observe the difference. Aligning
+them by wrapping the JVM `IOException` in `HttpException` would
+be a behaviour change to the JVM actual and is not taken here.
+
+**What this chunk forced — the first full native compile.**
+Compiling only the seam files hid latent JVM-only spellings in
+the already-moved commonMain. The chunk therefore ran the
+audit's honest gate — konanc library compile of all of
+commonMain + linuxMain + posixMain + nativeMain with the
+coroutines / serialization / atomicfu / datetime linuxx64 klibs
++ libcurl klib + serialization plugin — and fixed everything
+it found (95 errors -> 0; `base-linuxx64.klib`, 1,224,340 B).
+The fixes, all byte-identical by construction or noted:
+
+- **Charsets sweep** (session-232 audit F1, converged with this
+  chunk's own finding): Kotlin/Native 2.4.21 has **no
+  `kotlin.text.Charsets`** at all, so `HttpResponse.text`'s
+  `body.toString(Charsets.UTF_8)` never compiled natively — the
+  design's "common-safe" claim was wrong. Fixed 18 sites:
+  `Http.kt` (`text` -> `body.decodeToString()`),
+  `FakeHttp.kt`, and the audit's 15 in commonMain (Wire,
+  Messages, KeyframeMotion, ObjectDecoder, Login, LlsdBinary,
+  OggInfo — the ISO-8859_1 site became a raw byte comparison
+  against a `VORBIS` byte-array constant). No live `Charsets`
+  remains in commonMain/commonTest. Rules R232.1/R232.2 stand:
+  a native-actual chunk audits every `Charsets.*` /
+  charset-taking spelling tree-wide;
+  `decodeToString()`/`encodeToByteArray()` are the only charset
+  spellings in common code.
+- **`String.toByteArray()` has no no-arg overload on Native**
+  (only Array/Collection forms exist there): 6 sites ->
+  `encodeToByteArray()` — Caps (2), CentralBake, VoiceSignaling
+  (2), ViewerSession.
+- **`@Volatile` is JVM-default-import-only**: 10 files now
+  `import kotlin.concurrent.Volatile` (ViewerSession,
+  SoundScene, Circuit, AvatarAppearanceStore, BakeController,
+  OwnAppearance, SceneStore, TerrainDecoder, VoiceController,
+  VoiceSession). **`@Synchronized` is JVM-only**: TerrainDecoder's
+  `Heightmap.put`/`clear` now use the seam-#8 explicit
+  `SynchronizedObject` lock.
+- **PrimVolume**: `sortedSetOf` and `Map.toSortedMap()` are
+  JVM-only — a list + `distinct().sorted()` at the one
+  read site, and `entries.sortedBy { it.key }` at the build
+  site; same dedupe, same ascending order.
+- **J2kDecoder**: `Integer.numberOfLeadingZeros` ->
+  `Int.countLeadingZeroBits()` (identical values, including
+  n == 0 -> -1).
+- **Concurrent**: `HashMap.putIfAbsent` is a Java Map default
+  method — spelled out manually (same semantics for the
+  non-null values every call site stores).
+- **ZlibInflater**: the `NeedInput` object's
+  `fillInStackTrace()` override deleted — Throwable has no
+  such method on Native; the object is caught internally
+  either way.
+- **XmlLite + HttpWinHttp**: `String(chars)` ->
+  `chars.concatToString()` (deprecated-as-error on Native).
+- **SoundFetcher LRU rebuilt**: Native's `LinkedHashMap` is a
+  typealias for `HashMap` — no ordering, no (capacity,
+  loadFactor, accessOrder) constructor, and final besides, so
+  the access-ordered map could not be kept in any form. Recency
+  is now tracked explicitly (plain `HashMap` for lookup +
+  an `ArrayDeque<Uuid>` eldest-first, touched on every get);
+  eviction walks the deque and removes from both structures.
+  Same LRU order the JVM map gave. (The seam-#8 landing note's
+  claim that the constructor was "probe-verified" was wrong;
+  the probe must have checked no-arg construction only.)
+- **Circuit**: `Dispatchers.IO` -> `import
+  kotlinx.coroutines.IO` (the public extension property; the
+  member is internal on Native). Verified to compile AND run
+  on JVM too.
+- **nativeMain `PlatformNative.kt`**: `Platform.osFamily`
+  needs `@OptIn(ExperimentalNativeApi::class)`.
+
+**Verification**: full linux_x64 library compile, 0 errors
+(see above); native differential probe vs JVM, cases 1–6
+byte-identical, case 7 throws on both (platform spellings);
+mingw library + probe binary produced, 0 errors, 0 warnings;
+JVM non-socket suite **469 run, 1 failure** — the documented
+`TeleportSessionLifecycleTest.retryTeleportRestartsTeleportSession`
+flake (proven pre-existing; the class alone re-runs OK, 3/3).
+No test count change. Live OpenSim proof rides the unchanged
+login/caps path (no behaviour change to it); a fresh live run
+was not repeated for this chunk because the suite + differential
+probe + full native compile are the gate, and the login path
+is byte-identical to the ViewerSession chunk's proven run.
+
+**Remaining**: step 5 first Apple compile (real macOS
+machine); linuxArm64 libcurl bindings + compile (machine
+where konan's aarch64 toolchain extracts); UDP step 5 (first
+Apple compile) is the same toolchain gate. Scratch (responder,
+probes, klibs, logs, the fixed suite runner) at
+`~/workspace/linkpoint-httpnative/`.

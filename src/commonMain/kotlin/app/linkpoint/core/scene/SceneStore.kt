@@ -1,4 +1,5 @@
 package app.linkpoint.core.scene
+import kotlin.concurrent.Volatile
 
 import app.linkpoint.core.net.Received
 import app.linkpoint.base.Uuid

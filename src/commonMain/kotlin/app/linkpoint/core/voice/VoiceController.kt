@@ -1,4 +1,5 @@
 package app.linkpoint.core.voice
+import kotlin.concurrent.Volatile
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.Http

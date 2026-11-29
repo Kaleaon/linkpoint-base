@@ -246,8 +246,8 @@ class WireWriter {
     fun quat(x: Float, y: Float, z: Float) = vec3(x, y, z)
     fun bytes(b: ByteArray) = apply { out.writeBytes(b) }
     /** Variable field with a 1-byte length. Text is NUL-terminated, as the simulator expects. */
-    fun str1(s: String) = apply { val b = s.toByteArray(Charsets.UTF_8) + 0; require(b.size <= 255) { "Text too long" }; u8(b.size); out.writeBytes(b) }
-    fun str2(s: String) = apply { val b = s.toByteArray(Charsets.UTF_8) + 0; require(b.size <= 65535) { "Text too long" }; u16(b.size); out.writeBytes(b) }
+    fun str1(s: String) = apply { val b = s.encodeToByteArray() + 0; require(b.size <= 255) { "Text too long" }; u8(b.size); out.writeBytes(b) }
+    fun str2(s: String) = apply { val b = s.encodeToByteArray() + 0; require(b.size <= 65535) { "Text too long" }; u16(b.size); out.writeBytes(b) }
     fun bin1(b: ByteArray) = apply { require(b.size <= 255); u8(b.size); out.writeBytes(b) }
     fun bin2(b: ByteArray) = apply { require(b.size <= 65535); u16(b.size); out.writeBytes(b) }
     fun toByteArray(): ByteArray = out.toByteArray()
@@ -291,7 +291,7 @@ class WireReader(bytes: ByteArray) {
     private fun text(b: ByteArray): String {
         var end = b.size
         while (end > 0 && b[end - 1].toInt() == 0) end--
-        return String(b, 0, end, Charsets.UTF_8)
+        return b.decodeToString(0, end)
     }
 }
 

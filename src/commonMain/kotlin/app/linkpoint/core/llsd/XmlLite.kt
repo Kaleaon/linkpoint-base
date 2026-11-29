@@ -234,7 +234,7 @@ object XmlLite {
                         cp.toChar().toString()
                     } else {
                         val v = cp - 0x10000
-                        String(charArrayOf((0xD800 + (v shr 10)).toChar(), (0xDC00 + (v and 0x3FF)).toChar()))
+                        charArrayOf((0xD800 + (v shr 10)).toChar(), (0xDC00 + (v and 0x3FF)).toChar()).concatToString()
                     }
                 }
             }

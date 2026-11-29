@@ -38,12 +38,33 @@ class SoundFetcher(
     // (SoundScene, gated on the jvmMain scene model).
     private val lock = SynchronizedObject()
     private class Entry(val result: CompletableDeferred<Result<Sound>>, var at: Long = 0L)
-    private val entries = object : LinkedHashMap<Uuid, Entry>(64, 0.75f, true) {}
+    // The cache used to be an access-ordered LinkedHashMap, and eviction
+    // below walks it eldest-first. That shape does not exist on
+    // Kotlin/Native: there LinkedHashMap is a typealias for HashMap,
+    // with neither an ordering nor a (capacity, loadFactor,
+    // accessOrder) constructor, and it is final besides. Recency is
+    // therefore tracked explicitly — a plain map for lookup plus an
+    // access-order deque, eldest first. Every get touches its id, so
+    // eviction order is the same LRU order the JVM map gave. All
+    // touches happen under [lock]; [order] never escapes this class.
+    private val entries = HashMap<Uuid, Entry>()
+    private val order = ArrayDeque<Uuid>()
     private var cachedBytes = 0L
 
-    fun peek(id: Uuid): Sound? = synchronized(lock) { entries[id] }?.result?.let { if (it.isCompleted) it.getCompleted().getOrNull() else null }
+    private fun touch(id: Uuid) {
+        order.remove(id)
+        order.addLast(id)
+    }
 
-    fun failure(id: Uuid): Throwable? = synchronized(lock) { entries[id] }?.result?.let { if (it.isCompleted) it.getCompleted().exceptionOrNull() else null }
+    fun peek(id: Uuid): Sound? {
+        val entry = synchronized(lock) { entries[id]?.also { touch(id) } }
+        return entry?.result?.let { if (it.isCompleted) it.getCompleted().getOrNull() else null }
+    }
+
+    fun failure(id: Uuid): Throwable? {
+        val entry = synchronized(lock) { entries[id]?.also { touch(id) } }
+        return entry?.result?.let { if (it.isCompleted) it.getCompleted().exceptionOrNull() else null }
+    }
 
     override fun isReady(soundId: Uuid) = peek(soundId) != null
 
@@ -55,7 +76,7 @@ class SoundFetcher(
         // callsInPlace contract, so definite assignment through the
         // lambda is not provable (seam #8 — semantics identical).
         val entry: Entry = synchronized(lock) {
-            val existing = entries[soundId]
+            val existing = entries[soundId]?.also { touch(soundId) }
             val keep = existing != null && run {
                 val done = existing.result.isCompleted
                 val failed = done && existing.result.getCompleted().isFailure
@@ -64,7 +85,7 @@ class SoundFetcher(
             if (keep) {
                 null // cached, in flight, or failed too recently to retry
             } else {
-                Entry(mine, clock()).also { entries[soundId] = it }
+                Entry(mine, clock()).also { entries[soundId] = it; touch(soundId) }
             }
         } ?: return
         scope.async {
@@ -86,14 +107,15 @@ class SoundFetcher(
     }
 
     private fun evict(keep: Uuid) {
-        val it = entries.entries.iterator()
+        val it = order.iterator()
         while (cachedBytes > maxCacheBytes && it.hasNext()) {
-            val (id, e) = it.next()
+            val id = it.next()
+            val e = entries[id] ?: run { it.remove(); continue }
             if (id == keep || !e.result.isCompleted) continue
             val s = e.result.getCompleted().getOrNull()
-            if (s != null) { cachedBytes -= s.bytes.size; it.remove() }
+            if (s != null) { cachedBytes -= s.bytes.size; it.remove(); entries.remove(id) }
         }
     }
 
-    fun clear() = synchronized(lock) { entries.clear(); cachedBytes = 0 }
+    fun clear() = synchronized(lock) { entries.clear(); order.clear(); cachedBytes = 0 }
 }

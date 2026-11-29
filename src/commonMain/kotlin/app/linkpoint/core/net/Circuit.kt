@@ -1,4 +1,5 @@
 package app.linkpoint.core.net
+import kotlin.concurrent.Volatile
 
 import app.linkpoint.core.concurrent.SynchronizedMap
 import kotlinx.atomicfu.atomic
@@ -6,6 +7,10 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+// Dispatchers.IO is an internal member on Native — the public
+// spelling is this extension property (it compiles on JVM too;
+// HTTP seam steps 5–7, 2026-11-28).
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay

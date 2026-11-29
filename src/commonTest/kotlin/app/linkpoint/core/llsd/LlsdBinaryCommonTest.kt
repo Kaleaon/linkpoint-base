@@ -32,7 +32,7 @@ class LlsdBinaryCommonTest {
 
     @Test fun notationUuidYieldsTheCommonUuid() {
         val text = "{'id':u01234567-89ab-cdef-0123-456789abcdef}"
-        val p = LlsdBinary.parse(text.toByteArray(Charsets.US_ASCII))
+        val p = LlsdBinary.parse(text.encodeToByteArray())
         val m = p.value as Map<*, *>
         assertEquals(uuid, m["id"])
         assertEquals(text.length, p.end)
@@ -46,14 +46,14 @@ class LlsdBinaryCommonTest {
         val arr = LlsdBinary.parse(
             byteArrayOf('['.code.toByte()) + be32(2) +
                 byteArrayOf('1'.code.toByte()) +
-                byteArrayOf('s'.code.toByte()) + be32(2) + "hi".toByteArray(Charsets.US_ASCII) +
+                byteArrayOf('s'.code.toByte()) + be32(2) + "hi".encodeToByteArray() +
                 byteArrayOf(']'.code.toByte()),
         )
         assertEquals(listOf(true, "hi"), arr.value)
     }
 
     @Test fun sentinelHeaderIsSkipped() {
-        val data = "<? llsd/binary ?>\n".toByteArray(Charsets.US_ASCII) + byteArrayOf('1'.code.toByte())
+        val data = "<? llsd/binary ?>\n".encodeToByteArray() + byteArrayOf('1'.code.toByte())
         assertEquals(true, LlsdBinary.parse(data).value)
     }
 

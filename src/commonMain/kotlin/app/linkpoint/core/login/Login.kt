@@ -230,7 +230,7 @@ object LoginClient {
         var url = req.grid.loginUrl
         var params = buildParams(req)
         repeat(4) {
-            val body = XmlRpc.methodCall("login_to_simulator", params).toByteArray(Charsets.UTF_8)
+            val body = XmlRpc.methodCall("login_to_simulator", params).encodeToByteArray()
             val response = http.post(url, body, "text/xml", mapOf("Accept" to "text/xml, application/xml"), 60_000)
             // Was java.io.IOException while this file lived in jvmMain; since the
             // HTTP seam's step 4 the transport failure is the common HttpException

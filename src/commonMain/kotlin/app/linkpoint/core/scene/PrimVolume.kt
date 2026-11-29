@@ -117,14 +117,17 @@ object PrimVolume {
 
         val hollowAmt = if (p.profileHollow > 0.001f) p.profileHollow.coerceIn(0f, 0.95f) else 0f
         // Sample parameters along the perimeter: ends, corners of either shape, and arc samples for circles.
-        val ss = sortedSetOf(b, e)
+        // `sortedSetOf` is JVM-only; the set is only ever added to and
+        // then read as a sorted list, so a list + distinct + sorted is
+        // the identical sequence (same dedupe, same ascending order).
+        val ss = mutableListOf(b, e)
         for (c in corners(kind)) if (c > b + 1e-5f && c < e - 1e-5f) ss += c
         if (hollowAmt > 0f) for (c in corners(holeKind)) if (c > b + 1e-5f && c < e - 1e-5f) ss += c
         if (kind == 0 || (hollowAmt > 0f && holeKind == 0)) {
             val n = max(2, ceil(detail * (e - b)).toInt())
             for (i in 1 until n) ss += b + (e - b) * i / n
         }
-        var sList = ss.toList()
+        var sList = ss.distinct().sorted()
         if (full) sList = sList.dropLast(1) // closed loop: do not repeat the first point
 
         val outer = sList.map { pointAt(kind, it) }
@@ -342,7 +345,8 @@ object PrimVolume {
         }
 
         // Close the seam of a full circular smooth face so lighting is continuous there.
-        val out = faces.toSortedMap().map { (i, b) -> b.build(i) }.filter { it.indices.isNotEmpty() }
+        // `Map.toSortedMap()` is JVM-only; entries sorted by key is the same ascending order.
+        val out = faces.entries.sortedBy { it.key }.map { (i, b) -> b.build(i) }.filter { it.indices.isNotEmpty() }
         return PrimMesh(out)
     }
 }

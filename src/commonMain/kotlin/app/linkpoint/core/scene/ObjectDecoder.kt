@@ -249,7 +249,7 @@ object ObjectDecoder {
         fun cstring(): String {
             val start = pos
             while (d[pos].toInt() != 0) pos++
-            val s = String(d, start, pos - start, Charsets.UTF_8)
+            val s = d.decodeToString(start, pos)
             pos++
             return s
         }

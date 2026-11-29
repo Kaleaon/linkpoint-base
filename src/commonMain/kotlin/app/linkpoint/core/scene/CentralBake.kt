@@ -34,7 +34,7 @@ class CentralBake(private val http: Http) {
         val r = try {
             http.post(
                 capUrl,
-                Llsd.toXml(mapOf("cof_version" to cofVersion)).toByteArray(),
+                Llsd.toXml(mapOf("cof_version" to cofVersion)).encodeToByteArray(),
                 "application/llsd+xml",
                 mapOf("Accept" to "application/llsd+xml"),
                 30_000,

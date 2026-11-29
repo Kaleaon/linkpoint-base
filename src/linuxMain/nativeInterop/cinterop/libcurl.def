@@ -1,0 +1,10 @@
+# libcurl cinterop for the Linux HTTP actual (WORK-QUEUE item 3,
+# docs/HTTP-SEAM-DESIGN.md step 6). Placed in linuxMain's
+# nativeInterop dir so it applies to the Linux targets only
+# (linuxX64 + linuxArm64); libcurl is the system library on the
+# distros that run the Linux shell — headers come from the distro's
+# libcurl development package (curl/curl.h on the compiler's default
+# search path), the library itself links dynamically (-lcurl).
+headers = curl/curl.h
+package = libcurl
+linkerOpts = -lcurl

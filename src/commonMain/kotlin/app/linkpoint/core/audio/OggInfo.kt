@@ -11,15 +11,21 @@ class OggInfo(val channels: Int, val sampleRate: Int, val totalSamples: Long, va
     companion object {
         private const val PAGE_HEADER = 27
         private val OGGS = byteArrayOf('O'.code.toByte(), 'g'.code.toByte(), 'g'.code.toByte(), 'S'.code.toByte())
+        // The Vorbis magic is compared as raw bytes, not as a String:
+        // the old spelling was `String(..., Charsets.ISO_8859_1)`, and
+        // neither Charsets nor String(bytes, charset) exists on
+        // Kotlin/Native — the byte comparison is also exact for this
+        // ASCII literal (session 232 audit, HTTP seam steps 5–7).
+        private val VORBIS = "vorbis".encodeToByteArray()
 
         /** Parses the Vorbis identification header and finds the length from the last page. Throws [IllegalArgumentException] for anything else. */
         fun parse(b: ByteArray): OggInfo {
-            require(b.size >= PAGE_HEADER + 30 && matches(b, 0)) { "Not an Ogg file" }
+            require(b.size >= PAGE_HEADER + 30 && matches(b, 0, OGGS)) { "Not an Ogg file" }
             // First page, first packet: the Vorbis identification header.
             val segs = b[26].toInt() and 0xFF
             val bodyAt = PAGE_HEADER + segs
             require(bodyAt + 30 <= b.size) { "Truncated Ogg header" }
-            require((b[bodyAt].toInt() and 0xFF) == 1 && String(b, bodyAt + 1, 6, Charsets.ISO_8859_1) == "vorbis") { "Not Ogg Vorbis" }
+            require((b[bodyAt].toInt() and 0xFF) == 1 && matches(b, bodyAt + 1, VORBIS)) { "Not Ogg Vorbis" }
             val channels = b[bodyAt + 11].toInt() and 0xFF
             val rate = le32(b, bodyAt + 12)
             val nominal = le32(b, bodyAt + 20)
@@ -28,7 +34,7 @@ class OggInfo(val channels: Int, val sampleRate: Int, val totalSamples: Long, va
             // Walk the pages; the last page with a real granule position gives the sample count.
             var pos = 0
             var granule = 0L
-            while (pos + PAGE_HEADER <= b.size && matches(b, pos)) {
+            while (pos + PAGE_HEADER <= b.size && matches(b, pos, OGGS)) {
                 val g = le64(b, pos + 6)
                 if (g != -1L) granule = g
                 val n = b[pos + 26].toInt() and 0xFF
@@ -42,7 +48,8 @@ class OggInfo(val channels: Int, val sampleRate: Int, val totalSamples: Long, va
             return OggInfo(channels, rate, granule.coerceAtLeast(0), nominal)
         }
 
-        private fun matches(b: ByteArray, at: Int) = at + 4 <= b.size && (0..3).all { b[at + it] == OGGS[it] }
+        private fun matches(b: ByteArray, at: Int, expected: ByteArray) =
+            at + expected.size <= b.size && expected.indices.all { b[at + it] == expected[it] }
         private fun le32(b: ByteArray, at: Int) = (b[at].toInt() and 0xFF) or ((b[at + 1].toInt() and 0xFF) shl 8) or ((b[at + 2].toInt() and 0xFF) shl 16) or ((b[at + 3].toInt() and 0xFF) shl 24)
         private fun le64(b: ByteArray, at: Int): Long { var v = 0L; for (i in 7 downTo 0) v = (v shl 8) or (b[at + i].toLong() and 0xFF); return v }
     }

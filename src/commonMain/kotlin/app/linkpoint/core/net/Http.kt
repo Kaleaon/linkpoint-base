@@ -31,7 +31,15 @@ package app.linkpoint.core.net
  */
 
 class HttpResponse(val status: Int, val body: ByteArray) {
-    val text: String get() = body.toString(Charsets.UTF_8)
+    // decodeToString() is the UTF-8 decode that exists on every
+    // target: the Kotlin/Native stdlib has no kotlin.text.Charsets
+    // (nor String(bytes, charset)), so the JVM spelling
+    // `body.toString(Charsets.UTF_8)` never compiled natively —
+    // found by the step 5–7 native actuals chunk (2026-11-28).
+    // Behaviour is identical: malformed sequences are replaced,
+    // never thrown on, exactly as the JVM decode did; the contract
+    // tests pin the UTF-8 behaviour.
+    val text: String get() = body.decodeToString()
     val ok: Boolean get() = status in 200..299
 }
 

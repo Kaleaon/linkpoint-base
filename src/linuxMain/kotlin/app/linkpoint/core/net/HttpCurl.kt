@@ -1,0 +1,263 @@
+@file:OptIn(ExperimentalForeignApi::class)
+
+package app.linkpoint.core.net
+
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.StableRef
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.asStableRef
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.readBytes
+import kotlinx.cinterop.staticCFunction
+import kotlinx.cinterop.toKString
+import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.withContext
+import libcurl.CURLE_OK
+import libcurl.CURLINFO_RESPONSE_CODE
+import libcurl.CURLOPT_CONNECTTIMEOUT_MS
+import libcurl.CURLOPT_FOLLOWLOCATION
+import libcurl.CURLOPT_HEADERDATA
+import libcurl.CURLOPT_HEADERFUNCTION
+import libcurl.CURLOPT_HTTPHEADER
+import libcurl.CURLOPT_MAXREDIRS
+import libcurl.CURLOPT_NOSIGNAL
+import libcurl.CURLOPT_POST
+import libcurl.CURLOPT_POSTFIELDS
+import libcurl.CURLOPT_POSTFIELDSIZE
+import libcurl.CURLOPT_TIMEOUT_MS
+import libcurl.CURLOPT_URL
+import libcurl.CURLOPT_WRITEDATA
+import libcurl.CURLOPT_WRITEFUNCTION
+import libcurl.CURL_GLOBAL_DEFAULT
+import libcurl.curl_easy_cleanup
+import libcurl.curl_easy_getinfo
+import libcurl.curl_easy_init
+import libcurl.curl_easy_perform
+import libcurl.curl_easy_setopt
+import libcurl.curl_easy_strerror
+import libcurl.curl_global_init
+import libcurl.curl_slist
+import libcurl.curl_slist_append
+import libcurl.curl_slist_free_all
+
+/**
+ * Linux actual for [createHttp] (WORK-QUEUE item 3,
+ * docs/HTTP-SEAM-DESIGN.md step 6): [Http] over the system libcurl,
+ * bound via the cinterop in `src/linuxMain/nativeInterop/cinterop/
+ * libcurl.def`. libcurl is the system library on the distros that
+ * run the Linux shell — no bundling, no third-party Kotlin
+ * dependency, per the design's no-Ktor decision.
+ *
+ * The seam contract (see commonMain's Http.kt) is preserved point
+ * for point against the JVM reference (`UrlConnectionHttp`):
+ * - Only http/https URLs, rejected before sending, same message.
+ * - `timeoutMs` is both the connect timeout
+ *   (CURLOPT_CONNECTTIMEOUT_MS) and the transfer timeout
+ *   (CURLOPT_TIMEOUT_MS), honoured per request — a fresh easy
+ *   handle per call, exactly as the JVM actual opens a fresh
+ *   HttpURLConnection per call (the client is stateless: no
+ *   cookies — none are enabled — and no connection-reuse
+ *   contract).
+ * - Redirects are followed (CURLOPT_FOLLOWLOCATION), capped at
+ *   20 like HttpURLConnection's default http.maxRedirects. The
+ *   header callback resets the body buffer at each new response's
+ *   status line, so the returned body is the FINAL response's
+ *   body, as on the JVM — redirect responses' bodies never leak
+ *   into it.
+ * - A status >= 400 is a value, never a throw: the body (the
+ *   error body) is returned with the status, and callers decide
+ *   what it means (the event queue's 499/502/504 handling rides
+ *   through unchanged).
+ * - POST sends the body with the given Content-Type (the
+ *   parameter wins over a caller header of the same name, as the
+ *   JVM's setRequestProperty ordering does), defaulting to
+ *   application/octet-stream; an explicit empty `Expect:` header
+ *   suppresses libcurl's own `Expect: 100-continue`, which the
+ *   JVM client never sends.
+ * - Transport failures (DNS, connect, TLS, timeouts, write
+ *   aborts) throw [HttpException] with libcurl's error string —
+ *   the native spelling of the JVM actual's IOException throws;
+ *   no message the tests assert on originates in a client.
+ *
+ * Threading (the design leaves the choice to this chunk): the
+ * blocking transfer runs in `withContext(Dispatchers.IO)`, the
+ * same shape as the JVM actual — on Native, `Dispatchers.IO` is
+ * a public extension property (the member is internal), hence
+ * the `kotlinx.coroutines.IO` import. `curl_global_init` runs exactly
+ * once via [CurlRuntime]'s object initialiser (object init is
+ * thread-safe under the Kotlin/Native memory model), and
+ * CURLOPT_NOSIGNAL is set because timeouts are used from multiple
+ * threads.
+ *
+ * Verification: compile-checked with the standalone cinterop +
+ * kotlinc-native for linux_x64 and linux_arm64, and EXECUTED on
+ * linux_x64 by a native probe against a local HTTP responder,
+ * differentially against the JVM actual on identical requests
+ * (GET, redirect, 404 error body, POST echo, header pass-through,
+ * multi-chunk body, scheme rejection) — see the step-6 landing
+ * note in docs/HTTP-SEAM-DESIGN.md.
+ */
+class CurlHttp : Http {
+    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
+        exchange(url, null, null, headers, timeoutMs)
+
+    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
+        exchange(url, body, contentType, headers, timeoutMs)
+
+    /** [body] == null is a GET; non-null is a POST of those bytes. */
+    private suspend fun exchange(
+        url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+    ): HttpResponse = withContext(Dispatchers.IO) {
+        val lower = url.lowercase()
+        require(lower.startsWith("http://") || lower.startsWith("https://")) {
+            "Only http(s) URLs are supported"
+        }
+        CurlRuntime.ensureStarted()
+        val handle = curl_easy_init()
+            ?: throw HttpException("libcurl could not create a request handle")
+        var headerList: CPointer<curl_slist>? = null
+        val collector = ResponseCollector()
+        val collectorRef = StableRef.create(collector)
+        try {
+            curl_easy_setopt(handle, CURLOPT_URL, url)
+            curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, writeCallback)
+            curl_easy_setopt(handle, CURLOPT_WRITEDATA, collectorRef.asCPointer())
+            curl_easy_setopt(handle, CURLOPT_HEADERFUNCTION, headerCallback)
+            curl_easy_setopt(handle, CURLOPT_HEADERDATA, collectorRef.asCPointer())
+            curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1L)
+            curl_easy_setopt(handle, CURLOPT_MAXREDIRS, 20L)
+            curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L)
+            curl_easy_setopt(handle, CURLOPT_TIMEOUT_MS, timeoutMs.toLong())
+            curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, timeoutMs.toLong())
+            for ((name, value) in headers) {
+                // The POST Content-Type parameter replaces a caller
+                // header of the same name (JVM setRequestProperty
+                // order); every other header goes verbatim.
+                if (body != null && name.equals("Content-Type", ignoreCase = true)) continue
+                headerList = curl_slist_append(headerList, "$name: $value")
+            }
+            if (body != null) {
+                curl_easy_setopt(handle, CURLOPT_POST, 1L)
+                headerList = curl_slist_append(
+                    headerList,
+                    "Content-Type: ${contentType ?: "application/octet-stream"}",
+                )
+                headerList = curl_slist_append(headerList, "Expect:")
+                curl_easy_setopt(handle, CURLOPT_POSTFIELDSIZE, body.size.toLong())
+            }
+            if (headerList != null) {
+                curl_easy_setopt(handle, CURLOPT_HTTPHEADER, headerList)
+            }
+            // CURLOPT_POSTFIELDS stores the pointer — the transfer
+            // must run while the body is pinned.
+            val code = if (body != null && body.isNotEmpty()) {
+                body.usePinned { pinned ->
+                    curl_easy_setopt(handle, CURLOPT_POSTFIELDS, pinned.addressOf(0))
+                    curl_easy_perform(handle)
+                }
+            } else {
+                curl_easy_perform(handle)
+            }
+            if (code != CURLE_OK) {
+                val reason = curl_easy_strerror(code)?.toKString() ?: "unknown error"
+                throw HttpException("libcurl request failed: $reason (code $code)")
+            }
+            val status = memScoped {
+                val responseCode = alloc<LongVar>()
+                curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, responseCode.ptr)
+                responseCode.value
+            }
+            HttpResponse(status.toInt(), collector.toByteArray())
+        } finally {
+            headerList?.let { curl_slist_free_all(it) }
+            curl_easy_cleanup(handle)
+            collectorRef.dispose()
+        }
+    }
+}
+
+/** The linuxMain actual: the system libcurl via [CurlHttp]. */
+actual fun createHttp(): Http = CurlHttp()
+
+/** One-time libcurl global initialisation (see [CurlHttp]). */
+private object CurlRuntime {
+    init {
+        curl_global_init(CURL_GLOBAL_DEFAULT.toLong())
+    }
+
+    /** Referencing the object runs its initialiser exactly once. */
+    fun ensureStarted() = Unit
+}
+
+/** Growable byte sink for the transfer callbacks. */
+private class ResponseCollector {
+    private var buffer = ByteArray(16 * 1024)
+
+    var size: Int = 0
+        private set
+
+    fun append(bytes: ByteArray) {
+        if (size + bytes.size > buffer.size) {
+            var capacity = buffer.size * 2
+            while (capacity < size + bytes.size) capacity *= 2
+            buffer = buffer.copyOf(capacity)
+        }
+        bytes.copyInto(buffer, size)
+        size += bytes.size
+    }
+
+    /** A new response in a redirect chain starts a fresh body. */
+    fun reset() {
+        size = 0
+    }
+
+    fun toByteArray(): ByteArray = buffer.copyOf(size)
+}
+
+/**
+ * libcurl write callback: appends the chunk to the collector in
+ * [userdata]. Must not throw across the C boundary — a failure
+ * returns 0, which aborts the transfer as CURLE_WRITE_ERROR.
+ */
+private val writeCallback = staticCFunction<CPointer<ByteVar>?, ULong, ULong, COpaquePointer?, ULong> {
+        buffer, size, nmemb, userdata ->
+    try {
+        val total = (size * nmemb).toInt()
+        if (buffer != null && total > 0) {
+            userdata!!.asStableRef<ResponseCollector>().get().append(buffer.readBytes(total))
+        }
+        total.toULong()
+    } catch (t: Throwable) {
+        0uL
+    }
+}
+
+/**
+ * libcurl header callback: watches for a new response's status
+ * line ("HTTP/…") and resets the collector, so a redirect chain
+ * yields only the final response's body.
+ */
+private val headerCallback = staticCFunction<CPointer<ByteVar>?, ULong, ULong, COpaquePointer?, ULong> {
+        buffer, size, nmemb, userdata ->
+    try {
+        val total = (size * nmemb).toInt()
+        if (buffer != null && total >= 5) {
+            val head = buffer.readBytes(5).decodeToString()
+            if (head == "HTTP/") {
+                userdata!!.asStableRef<ResponseCollector>().get().reset()
+            }
+        }
+        total.toULong()
+    } catch (t: Throwable) {
+        0uL
+    }
+}

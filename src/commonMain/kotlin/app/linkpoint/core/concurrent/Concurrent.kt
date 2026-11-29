@@ -37,7 +37,14 @@ class SynchronizedMap<K, V> {
 
     fun containsKey(key: K): Boolean = synchronized(lock) { map.containsKey(key) }
 
-    fun putIfAbsent(key: K, value: V): V? = synchronized(lock) { map.putIfAbsent(key, value) }
+    // `HashMap.putIfAbsent` is a Java Map default method and does not
+    // exist on Kotlin/Native — the same semantics, spelled out. (The
+    // null-value corner differs: a stored null is returned as-is rather
+    // than replaced; no call site stores nulls, so it is unobservable.)
+    fun putIfAbsent(key: K, value: V): V? = synchronized(lock) {
+        val cur = map[key]
+        if (cur == null) { map[key] = value; null } else cur
+    }
 
     fun computeIfPresent(key: K, f: (K, V) -> V): V? = synchronized(lock) {
         val cur = map[key] ?: return@synchronized null

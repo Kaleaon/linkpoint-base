@@ -15,7 +15,7 @@ object Caps {
     val WANTED = listOf("EventQueueGet", "GetTexture", "ViewerAsset", "GetMesh", "GetMesh2", "FetchInventoryDescendents2", "ExtEnvironment", "ParcelVoiceInfoRequest", "ProvisionVoiceAccountRequest", "VoiceSignalingRequest", "SimulatorFeatures", "ChatSessionRequest", "RenderMaterials", "UpdateAvatarAppearance", "UploadBakedTexture")
 
     suspend fun fetch(http: Http, seedUrl: String, names: List<String> = WANTED): Map<String, String> {
-        val r = http.post(seedUrl, Llsd.toXml(names).toByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
+        val r = http.post(seedUrl, Llsd.toXml(names).encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
         if (!r.ok) throw HttpException("Seed capability answered HTTP ${r.status}", r.status)
         val map = Llsd.parseXml(r.body).asLlsdMap() ?: return emptyMap()
         return map.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
@@ -35,7 +35,7 @@ class EventQueue(private val http: Http, private val url: String) {
         while (scope.isActive) {
             try {
                 val req = Llsd.toXml(mapOf("ack" to ack, "done" to false))
-                val r = http.post(url, req.toByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 100_000)
+                val r = http.post(url, req.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 100_000)
                 when {
                     r.status == 404 -> { onError("The event queue is gone (HTTP 404)"); return }
                     r.status == 499 || r.status == 502 || r.status == 504 -> { failures = 0; continue } // poll timed out with no events

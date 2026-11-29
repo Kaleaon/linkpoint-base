@@ -1,4 +1,5 @@
 package app.linkpoint.core
+import kotlin.concurrent.Volatile
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.env.RegionEnvironment
@@ -808,7 +809,7 @@ class ViewerSession(
         requireConnected()
         val cap = _capabilities.value["FetchInventoryDescendents2"] ?: throw HttpException("This region does not offer inventory fetching")
         val request = Llsd.toXml(mapOf("folders" to listOf(mapOf("folder_id" to folderId, "owner_id" to agentId, "fetch_folders" to true, "fetch_items" to true, "sort_order" to 1))))
-        val r = http.post(cap, request.toByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 60_000)
+        val r = http.post(cap, request.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 60_000)
         if (!r.ok) throw HttpException("Inventory service answered HTTP ${r.status}", r.status)
         val folders = Llsd.parseXml(r.body).asLlsdMap()?.get("folders").asLlsdList().orEmpty()
         var folderUpdates = emptyList<InventoryFolder>()

@@ -22,7 +22,7 @@ class FakeHttp(private val reply: (String, String) -> HttpResponse) : Http {
     val requests = ArrayList<Pair<String, String>>()
     override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse { requests += url to ""; return reply(url, "") }
     override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-        val text = body.toString(Charsets.UTF_8)
+        val text = body.decodeToString()
         requests += url to text
         return reply(url, text)
     }

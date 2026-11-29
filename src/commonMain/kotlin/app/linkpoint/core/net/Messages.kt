@@ -284,7 +284,7 @@ object Messages {
     ): Outgoing {
         require(parameters.size <= 255) { "param list is a U8 count" }
         val w = agentData(agentId, sessionId).uuid(transactionId)
-            .bin1(method.toByteArray(Charsets.UTF_8)).uuid(invoice)
+            .bin1(method.encodeToByteArray()).uuid(invoice)
             .u8(parameters.size)
         parameters.forEach { w.bin1(it) }
         return Outgoing(Msg.GenericMessage, w.toByteArray(), true)
@@ -302,7 +302,7 @@ object Messages {
     fun avatarTexturesRequest(agentId: Uuid, sessionId: Uuid): Outgoing =
         genericMessage(
             agentId, sessionId, NULL_UUID, "avatartexturesrequest", NULL_UUID,
-            listOf(agentId.toString().toByteArray(Charsets.UTF_8)),
+            listOf(agentId.toString().encodeToByteArray()),
         )
 
     fun completePingCheck(pingId: Int) = Outgoing(Msg.CompletePingCheck, WireWriter().u8(pingId).toByteArray(), false)

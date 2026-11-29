@@ -25,7 +25,7 @@ class VoiceSignaling(private val http: Http) {
     suspend fun post(capUrl: String, body: Map<String, Any?>): Reply {
         val r = http.post(
             capUrl,
-            Llsd.toXml(body).toByteArray(),
+            Llsd.toXml(body).encodeToByteArray(),
             "application/llsd+xml",
             mapOf("Accept" to "application/llsd+xml"),
             30_000,
@@ -52,7 +52,7 @@ class VoiceSignaling(private val http: Http) {
     suspend fun simulatorFeatures(seedUrl: String): Map<String, Any?>? {
         val r = http.post(
             seedUrl,
-            Llsd.toXml(listOf("SimulatorFeatures")).toByteArray(),
+            Llsd.toXml(listOf("SimulatorFeatures")).encodeToByteArray(),
             "application/llsd+xml",
             mapOf("Accept" to "application/llsd+xml"),
             30_000,
