@@ -112,6 +112,7 @@ object Msg {
     val MuteListUpdate = low(318)
     val UseCachedMuteList = low(319)
     val GrantUserRights = low(320)
+    val ChangeUserRights = low(321)
     val OnlineNotification = low(322)
     val OfflineNotification = low(323)
     val CreateGroupRequest = low(339)

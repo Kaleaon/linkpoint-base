@@ -164,6 +164,29 @@ sealed class Incoming {
     data class XferAborted(val id: ULong, val result: Int) : Incoming()
     data class AgentMovementComplete(val position: FloatArray, val lookAt: FloatArray, val regionHandle: Long) : Incoming()
     data class OnlineStatus(val ids: List<Uuid>, val online: Boolean) : Incoming()
+
+    /**
+     * A friend-rights change the simulator reports (ChangeUserRights, Low
+     * 321, sim→viewer): [granterId] (the packet's AgentData) set the rights
+     * each related agent holds over them. [changes] pairs each related
+     * agent id with its new rights bit set (a
+     * [app.linkpoint.core.model.FriendRights] set). The message goes to
+     * the granter as the echo of their GrantUserRights and to the target
+     * when map/modify rights change; a see-online-only change reaches the
+     * target as an online/offline notification instead (the template's own
+     * note). How the session applies a change depends on which side of it
+     * names us — see ViewerSession.
+     */
+    data class FriendRightsChanged(val granterId: Uuid, val changes: List<Pair<Uuid, Int>>) : Incoming()
+
+    /**
+     * The other side ended the friendship (TerminateFriendship, Low 300,
+     * sim→viewer): [otherId] is the ex-friend to drop. (The same message
+     * number carries our own outbound termination; inbound, the packet's
+     * AgentData names us and the ExBlock names them — OpenSim's
+     * SendTerminateFriend, mirrored by LibreMetaverse's handler.)
+     */
+    data class FriendshipTerminated(val otherId: Uuid) : Incoming()
     data class UuidNames(val names: List<Triple<Uuid, String, String>>) : Incoming()
     data class CoarseLocations(val locations: List<IntArray>, val youIndex: Int, val ids: List<Uuid>) : Incoming()
     data class MoneyBalance(val balance: Int, val success: Boolean, val description: String) : Incoming()
@@ -306,6 +329,24 @@ object Messages {
 
     fun declineFriendship(agentId: Uuid, sessionId: Uuid, transactionId: Uuid) =
         Outgoing(Msg.DeclineFriendship, agentData(agentId, sessionId).uuid(transactionId).toByteArray(), true)
+
+    /**
+     * End the friendship with [otherId] (TerminateFriendship, Low 300):
+     * AgentData, then the single ExBlock carrying the ex-friend's id.
+     * Unencoded per the template.
+     */
+    fun terminateFriendship(agentId: Uuid, sessionId: Uuid, otherId: Uuid) =
+        Outgoing(Msg.TerminateFriendship, agentData(agentId, sessionId).uuid(otherId).toByteArray(), true)
+
+    /**
+     * Set the rights [friendId] holds over us (GrantUserRights, Low 320):
+     * AgentData, then one Rights block — the friend's id and the new
+     * [app.linkpoint.core.model.FriendRights] bit set as an S32. The set
+     * replaces the old one wholesale (LibreMetaverse's GrantRights sends
+     * exactly one block; OpenSim reads Rights[0]).
+     */
+    fun grantUserRights(agentId: Uuid, sessionId: Uuid, friendId: Uuid, rights: Int) =
+        Outgoing(Msg.GrantUserRights, agentData(agentId, sessionId).u8(1).uuid(friendId).s32(rights).toByteArray(), true)
 
     fun uuidNameRequest(ids: List<Uuid>): Outgoing {
         require(ids.size in 1..255) { "1..255 ids per request" }
@@ -623,6 +664,17 @@ object Messages {
             Msg.OnlineNotification, Msg.OfflineNotification -> {
                 val n = r.u8()
                 Incoming.OnlineStatus(List(n) { r.uuid() }, id == Msg.OnlineNotification)
+            }
+            Msg.ChangeUserRights -> {
+                // AgentData carries only the granter's id (no session id);
+                // then the variable Rights blocks.
+                val granter = r.uuid()
+                val n = r.u8()
+                Incoming.FriendRightsChanged(granter, List(n) { r.uuid() to r.s32() })
+            }
+            Msg.TerminateFriendship -> {
+                r.uuid(); r.uuid() // AgentData: our agent id, then our session id
+                Incoming.FriendshipTerminated(r.uuid())
             }
             Msg.UUIDNameReply -> {
                 val n = r.u8()

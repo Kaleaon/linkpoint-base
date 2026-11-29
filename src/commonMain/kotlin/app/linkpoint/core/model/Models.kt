@@ -22,6 +22,42 @@ data class ChatEntry(
 
 data class Friend(val id: Uuid, val name: String?, val online: Boolean?, val rightsGiven: Int, val rightsHas: Int)
 
+/**
+ * The rights one side of a friendship holds over the other (design §14
+ * U-16), as carried by GrantUserRights'/ChangeUserRights' RelatedRights
+ * S32 and by the login buddy list's buddy_rights_given / buddy_rights_has.
+ * Bit values mirror LibreMetaverse's FriendRights (its protocol tests pin
+ * 1/2/4) and OpenSim's FriendsModule. A [Friend]'s [Friend.rightsGiven]
+ * is the set the friend holds over us (the rights we granted); [Friend.rightsHas]
+ * is the set we hold over the friend. The map bit is only meaningful
+ * together with the online bit — that dependency lives in the semantics
+ * (LibreMetaverse's FriendInfo encodes it in its property setters), the
+ * wire and the store carry the raw bit set.
+ */
+object FriendRights {
+    const val NONE = 0
+    /** They may see whether the other side is online. */
+    const val SEE_ONLINE = 1
+    /** They may locate the other side on the world map. */
+    const val SEE_ON_MAP = 2
+    /** They may modify the other side's objects. */
+    const val MODIFY_OBJECTS = 4
+    const val ALL = 7
+}
+
+/** Whether this friend may see us online: a [FriendRights] bit of [Friend.rightsGiven]. */
+val Friend.givenSeeOnline: Boolean get() = rightsGiven and FriendRights.SEE_ONLINE != 0
+/** Whether this friend may locate us on the map: a [FriendRights] bit of [Friend.rightsGiven]. */
+val Friend.givenSeeOnMap: Boolean get() = rightsGiven and FriendRights.SEE_ON_MAP != 0
+/** Whether this friend may modify our objects: a [FriendRights] bit of [Friend.rightsGiven]. */
+val Friend.givenModifyObjects: Boolean get() = rightsGiven and FriendRights.MODIFY_OBJECTS != 0
+/** Whether we may see this friend online: a [FriendRights] bit of [Friend.rightsHas]. */
+val Friend.hasSeeOnline: Boolean get() = rightsHas and FriendRights.SEE_ONLINE != 0
+/** Whether we may locate this friend on the map: a [FriendRights] bit of [Friend.rightsHas]. */
+val Friend.hasSeeOnMap: Boolean get() = rightsHas and FriendRights.SEE_ON_MAP != 0
+/** Whether we may modify this friend's objects: a [FriendRights] bit of [Friend.rightsHas]. */
+val Friend.hasModifyObjects: Boolean get() = rightsHas and FriendRights.MODIFY_OBJECTS != 0
+
 /** A nearby avatar from the simulator's coarse location list. Positions are region metres; z is quantised to 4 m. */
 data class NearbyAvatar(val id: Uuid, val name: String?, val x: Int, val y: Int, val z: Int, val distance: Double?)
 

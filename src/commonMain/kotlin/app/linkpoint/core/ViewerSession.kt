@@ -698,6 +698,12 @@ class ViewerSession(
             is Incoming.OnlineStatus -> _friends.update { list ->
                 list.map { f -> if (f.id in m.ids) f.copy(online = m.online) else f }
             }
+            is Incoming.FriendshipTerminated -> {
+                val ex = _friends.value.firstOrNull { it.id == m.otherId }
+                _friends.update { list -> list.filterNot { it.id == m.otherId } }
+                if (ex != null) system("${ex.name ?: "A friend"} removed you as a friend")
+            }
+            is Incoming.FriendRightsChanged -> applyFriendRights(m)
             is Incoming.UuidNames -> {
                 for ((id, first, last) in m.names) names[id] = "$first $last".trim()
                 _friends.update { list -> list.map { f -> names[f.id]?.let { f.copy(name = it) } ?: f } }
@@ -896,7 +902,14 @@ class ViewerSession(
             37 -> app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { groupStore.applyNotice(it) }
             39 -> {
                 system("${m.fromName} accepted your friendship offer")
-                _friends.update { list -> if (list.any { it.id == from }) list else list + Friend(from, m.fromName, null, 0, 0) }
+                // A fresh friendship starts with see-online granted both
+                // ways and the friend online (LibreMetaverse's accept arm;
+                // OpenSim stores CanSeeOnline both ways at creation).
+                _friends.update { list ->
+                    if (list.any { it.id == from }) list.map { f ->
+                        if (f.id == from) f.copy(name = m.fromName, online = true, rightsGiven = FriendRights.SEE_ONLINE, rightsHas = FriendRights.SEE_ONLINE) else f
+                    } else list + Friend(from, m.fromName, true, FriendRights.SEE_ONLINE, FriendRights.SEE_ONLINE)
+                }
                 names[from] = m.fromName
             }
             40 -> system("${m.fromName} declined your friendship offer")
@@ -915,6 +928,24 @@ class ViewerSession(
         muteStore.isMuted(m.sessionId, null, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT) ||
             muteStore.isMuted(m.fromAgentId, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)
 
+    /**
+     * Apply a ChangeUserRights report (U-16), LibreMetaverse's rule: a
+     * block naming a friend updates the rights that friend holds over us
+     * ([Friend.rightsGiven]) — that is the shape of the echo of our own
+     * GrantUserRights, where the granter is us. A block naming *us* means
+     * the packet's granter (a friend) changed the rights we hold over
+     * them, so that friend's [Friend.rightsHas] updates instead.
+     */
+    private fun applyFriendRights(m: Incoming.FriendRightsChanged) {
+        for ((related, rights) in m.changes) {
+            if (related == agentId) {
+                _friends.update { list -> list.map { f -> if (f.id == m.granterId) f.copy(rightsHas = rights) else f } }
+            } else {
+                _friends.update { list -> list.map { f -> if (f.id == related) f.copy(rightsGiven = rights) else f } }
+            }
+        }
+    }
+
     /** Ask [toId] to be friends. The answer arrives later as a friendship accepted/declined message. */
     fun sendFriendRequest(toId: Uuid, message: String = "Would you like to be my friend?") {
         requireConnected()
@@ -922,6 +953,42 @@ class ViewerSession(
         // The transaction id of a friendship offer is carried in the IM session id field.
         circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, message.trim(), dialog = 38, sessionIdForIm = Uuid.random()))
         system("Friend request sent")
+    }
+
+    /**
+     * End the friendship with [friendId] (TerminateFriendship, U-16). The
+     * local list drops the friend with the send — LibreMetaverse does the
+     * same, and the protocol has no confirmation back to the terminator;
+     * the grid deletes both sides and delivers a TerminateFriendship to
+     * the other viewer, whose session drops us in turn. An id that is not
+     * a friend sends nothing (LibreMetaverse guards identically — there
+     * is no friendship to end).
+     */
+    fun removeFriend(friendId: Uuid) {
+        requireConnected()
+        if (_friends.value.none { it.id == friendId }) return
+        val ex = _friends.value.first { it.id == friendId }
+        _friends.update { list -> list.filterNot { it.id == friendId } }
+        circuit!!.send(Messages.terminateFriendship(agentId, sessionId, friendId))
+        system("You removed ${ex.name ?: "a friend"} as a friend")
+    }
+
+    /**
+     * Set the rights [friendId] holds over us (GrantUserRights, U-16):
+     * [rights] is a [FriendRights] bit set replacing the current one
+     * wholesale — grant map/modify by adding bits, revoke everything with
+     * [FriendRights.NONE]. Unlike removal, the local copy does NOT change
+     * with the send: the grid answers with a ChangeUserRights echo (the
+     * template guarantees it reaches the originator), and that report is
+     * what updates [Friend.rightsGiven] — LibreMetaverse's flow. The
+     * friend is notified too, and when the see-online bit flips they get
+     * an online/offline notification, which the session's presence arm
+     * applies like any other.
+     */
+    fun setFriendRights(friendId: Uuid, rights: Int) {
+        requireConnected()
+        require(rights and FriendRights.ALL.inv() == 0) { "unknown friend-rights bits in $rights" }
+        circuit!!.send(Messages.grantUserRights(agentId, sessionId, friendId, rights))
     }
 
     /** Offer [toId] a teleport to where we are. */
