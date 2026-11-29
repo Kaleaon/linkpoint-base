@@ -326,3 +326,57 @@ implementation claim is the main session's).
   `UrlConnectionHttp` (tests and the Android shell do). Native-target
   compilation of the new common code is JVM-verified only —
   UNVERIFIED-ON-APPLE until a real Kotlin/Native toolchain runs it.
+
+## Landing — the design's step 3 (2026-11-28, main session)
+
+Landed at Joe's direction by the main session, on top of the seam-#4
+enabling chunk (remote `f0988543`). The claim was pushed first, per
+the queue pattern; this chunk is simultaneously seam #4's step 2 —
+both designs sequence `Caps` + `EventQueue` here, and both gates
+(seam #3 steps 1–2, seam #4's enabling chunk) had cleared.
+
+- **The move is a pure file move.** `Caps.kt` (`Caps`, `SimEvent`,
+  `EventQueue`) went from `jvmMain` to `commonMain` with content
+  byte-identical — no edit was needed. Dependency audit behind that:
+  the file's imports are exactly the common `Llsd` /
+  `asLlsdMap` / `asLlsdList` and `kotlinx.coroutines`
+  (`CoroutineScope`, `delay`, `isActive`); `Http` and
+  `HttpException` are same-package and already common; there is no
+  `java.*` reference and no `java.time` / concurrency / stream use.
+  The silent-cast trap seam #4 recorded does not occur here: the
+  only casts on LLSD values are `as? String` (cap URLs) and
+  `as? Int` (the event-queue ack id) — no `java.util.UUID` cast
+  exists in the file. `SimEvent.body` stays `Map<String, Any?>`;
+  its values are the common LLSD value model, and the jvmMain
+  boundary conversions in `ViewerSession` are untouched.
+- **No consumer changed.** `ViewerSession` (jvmMain) is the only
+  main-code caller (`Caps.fetch`, `EventQueue(...).run`,
+  `onEvent(SimEvent)`); it consumes the common declarations as
+  before. Test consumers (`MockGrid`, `RegionSwitchTest`,
+  `SessionRobustnessTest`, `SoundProtocolTest`) are likewise
+  unaffected — same package, same API.
+- **Behaviour is unchanged by construction** (identical bytes):
+  caps fetch semantics, the 100 s per-request event-queue timeout
+  (pinned by `HttpContractTest`), the 404-terminal /
+  499/502/504-retry classification, and the backoff policy all ride
+  along verbatim.
+- **Verification:** full non-socket suite once, with the standing
+  exclusions (SessionTest, SessionRobustnessTest,
+  UdpSocketContractTest, RegionSwitchTest, SoundProtocolTest,
+  RadarTest, MockGridTest, MockGridSoundTest, SocialTest): OK
+  (417 tests) — the 417 baseline, no count change (the chunk adds
+  no tests; it moves code). Neither known flake fired. Live proof
+  per the XML design's pattern: production `LoginClient.login` +
+  `Caps.fetch` against the local OpenSim instance with the moved
+  code — login succeeded (agent `602328bc…`, matching prior
+  records) and the seed fetch returned the expected 10 caps.
+  (Back-to-back harness runs can hit OpenSim's "account already
+  logged in" rejection — the harness never logs out; spaced runs
+  pass. Grid-side artefact, not the moved code.)
+- **Next in this design's order:** step 4's consumer moves, each at
+  its own gate — `Login` is next (its gates, `Http` + `XmlRpc`
+  common, have both cleared). Steps 5–7 (native actuals) and step 8
+  (`ViewerSession`, needs seam-queue items 7+8) remain queued.
+  Native-target compilation of the moved file is JVM-verified
+  only — UNVERIFIED-ON-APPLE until a real Kotlin/Native toolchain
+  runs it.

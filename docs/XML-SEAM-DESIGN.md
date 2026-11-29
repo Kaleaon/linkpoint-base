@@ -308,3 +308,19 @@ Deviations and gaps found — recorded, not silently absorbed:
    changes.
 4. **Native `Double.toString` parity** for the new vectors remains
    labelled unverified, as all native-target compilation is.
+
+## Implementation landing (step 2 — Caps + EventQueue, main session, 2026-11-28)
+
+Step 2 of the migration plan landed as the same chunk as seam #3's
+step 3 (both designs sequence the move there; seam #3's `Http` had
+landed in commonMain, clearing this step's gate). `Caps.kt` —
+`Caps`, `SimEvent`, `EventQueue` — moved `jvmMain` → `commonMain`
+with content byte-identical: its only parser dependency is the
+now-common `Llsd`, and the file carries no JVM coupling of its own
+(see the seam-#3 step-3 landing section in
+docs/HTTP-SEAM-DESIGN.md for the full audit, verification, and live
+proof — production login + caps seed fetch against the local
+OpenSim, 10 caps). No deviation from this design. Remaining:
+steps 3–5 (Login next — its gates have cleared — then Windlight /
+CentralBake / VoiceSignaling, ViewerSession last) and step 6
+(`LlsdBinary`, on seams #1 + #6).
