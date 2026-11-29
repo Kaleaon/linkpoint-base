@@ -1225,6 +1225,17 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
+- **U-29 PBR material overrides end-to-end (design §14) — IN PROGRESS
+  (main session, 2026-11-29).** The core side of §14's PBR entry:
+  port the Phase 4 end-to-end chain the Android trunk already
+  carries (design §6, steps 2–7) into the base — the glTF
+  material asset model + ViewerAsset fetch (AT_MATERIAL 57), the
+  GenericStreamingMessage 0x4175 per-face override codec arm +
+  override store, the ExtraParams 0x80 per-face base material
+  ids, the override → base → sDefault resolve rule with the
+  effective-texture helpers, and the ModifyMaterialParams
+  outbound write path (MaterialWriter) — the Filament draw
+  itself stays shell-side, named below when landed.
 - **U-28 Grass rendering (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE.** The scene surface the shells
   render from is whole; the Filament draw itself stays
