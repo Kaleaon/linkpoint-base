@@ -921,17 +921,69 @@ order.*
   decoration; shells that sort conversations by time should use the
   entry timestamps (offline entries carry their original send
   times).
-- **U-20 L$ payments (design §14) — IN PROGRESS 2026-11-29 (main
-  session).** Paying an avatar or object: MoneyTransferRequest
-  (Low 311) on the official viewer's `give_money` shape
-  (llviewermessage.cpp) — Gift (5001) for residents, PayObject
-  (5008) for objects with the object name as the description,
-  DestGroup flag (2) for group gifts; the balance side already
-  exists (MoneyBalanceRequest/Reply, `ViewerSession.balance`,
-  `refreshBalance`) and gains the reply's TransactionInfo block
-  (the payment confirmation) parsed and surfaced. Money safety:
-  amount and destination explicit at the call site, amount must
-  be positive, a payment is sent exactly once — never retried.
+- **U-20 L$ payments (design §14) — LANDED 2026-11-29 (main
+  session).** Paying from the core: `ViewerSession.payResident` /
+  `payGroup` / `payObject` over the one primitive `transferMoney`,
+  sending MoneyTransferRequest (Low 311) in the official viewer's
+  `give_money` shape (llviewermessage.cpp, fetched and read line by
+  line; LibreMetaverse's GiveMoney/GiveAvatarMoney/GiveObjectMoney/
+  GiveGroupMoney and OpenSim's LLClientView handler cross-checked):
+  Gift (5001) for residents, PayObject (5008) for objects with the
+  object's root name as the description (the pay floater's shape),
+  and a group gift differing only by the DestGroup flag (2) — the
+  viewer's `pack_transaction_flags(false, is_group)`; both
+  AggregatePerm fields AP_EMPTY (0); reliable. New
+  `core/money/Money.kt`: the full lltransactiontypes.h type table
+  and lltransactionflags.cpp flag bits (both mirrored by
+  LibreMetaverse) plus `MoneyTransaction`, the TransactionInfo
+  record. The balance side already existed (MoneyBalanceRequest
+  with a null TransactionID — the viewer's llstatusbar and
+  LibreMetaverse's RequestBalance send exactly that — plus
+  `ViewerSession.balance` / `refreshBalance`) and now completes:
+  the MoneyBalanceReply parser captures the reply's TransactionID
+  and its TransactionInfo block (guarded on the whole block being
+  present, so a truncated pre-1.40 reply still yields its balance),
+  the session updates the balance on success only, and every
+  non-pure transaction (the viewer's both-ids-null rule) is emitted
+  on the new `ViewerSession.moneyTransactions` flow — that reply,
+  not an ack, is how a payment confirms; a refusal (insufficient
+  funds) arrives the same way with success = false and the balance
+  unchanged. MONEY SAFETY, recorded in `transferMoney`'s KDoc:
+  destination and amount explicit at every call site (no
+  defaults); amount must be positive and the destination non-null,
+  refused before a byte is sent (the viewer's silent abs(amount)
+  is deliberately *not* mirrored — a negative amount in a core API
+  is a caller bug, not a payment); a payment is sent exactly once
+  and never retried by the core, on timeout or reconnect, because
+  a retry cannot tell a lost request from a lost confirmation;
+  the cached balance is not pre-checked (the viewer's
+  can_afford_transaction is a UI affordance that opens the
+  buy-currency floater — the grid is the authority). Transaction
+  history is U-21's separate entry and is untouched. Suite 599
+  (11 new: MoneyCodecTest 6 — builder readback field by field,
+  group gift differing in exactly the flags byte, reply parse with
+  and without TransactionInfo, constants pinned; MoneySessionTest
+  5 — scripted socket: exactly-one send, validation refusals send
+  nothing, object/group shapes, confirmation moves balance and
+  emits, refusal moves nothing and still emits); full linux_x64
+  native compile clean (99 sources). Live against the local
+  OpenSim: production login + caps for the tester (standing 12),
+  and from the tester's real circuit the production
+  MoneyBalanceRequest + MoneyTransferRequest (L$10 gift) sent via
+  the native-helper POSIX transport — the sim accepted the
+  circuit and repeatedly tried to answer (its sends are refused
+  by this VM's UDP policy, per OpenSim.log; no packet errors).
+  Grid-money honesty: this instance runs OpenSim's default
+  economy stub (no economymodule override, no economy URL, no
+  currency table in any grid database — "only implements just
+  enough to allow free actions"), so no balance change exists to
+  observe here; the reply leg rests on the scripted-socket tests
+  and stays pending a capable, money-enabled host, as with
+  U-15…U-19's inbound legs. Shell follow-ups: pay UI on
+  `payResident`/`payObject`/`payGroup` (with a confirm step —
+  payments are irreversible), balance + transaction notifications
+  from `balance` / `moneyTransactions`; the PC shell's balance
+  display already consumes the pre-U-20 surface and is unaffected.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.

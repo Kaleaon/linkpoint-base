@@ -2,6 +2,7 @@ package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.names.PeopleHit
 import app.linkpoint.core.model.GroupMember
 import app.linkpoint.core.model.GroupNoticeSummary
@@ -199,7 +200,23 @@ sealed class Incoming {
      */
     data class PeopleSearchResults(val queryId: Uuid, val hits: List<PeopleHit>) : Incoming()
     data class CoarseLocations(val locations: List<IntArray>, val youIndex: Int, val ids: List<Uuid>) : Incoming()
-    data class MoneyBalance(val balance: Int, val success: Boolean, val description: String) : Incoming()
+    /**
+     * A MoneyBalanceReply (Low 314): the agent's [balance] after the
+     * fact, whether the transaction it answers succeeded, and the
+     * grid's description of it. [transactionId] identifies the
+     * transaction the reply belongs to (the official viewer reads it
+     * to suppress duplicate notifications about one transaction);
+     * [transaction] is the reply's TransactionInfo block — the
+     * payment confirmation — or null when the packet ends after the
+     * description (the pre-1.40 shape).
+     */
+    data class MoneyBalance(
+        val balance: Int,
+        val success: Boolean,
+        val description: String,
+        val transactionId: Uuid = Uuid.ZERO,
+        val transaction: MoneyTransaction? = null,
+    ) : Incoming()
     data class TeleportStart(val flags: Long) : Incoming()
     data class TeleportProgress(val flags: Long, val message: String) : Incoming()
     data class TeleportFailed(val reason: String) : Incoming()
@@ -396,6 +413,40 @@ object Messages {
 
     fun moneyBalanceRequest(agentId: Uuid, sessionId: Uuid) =
         Outgoing(Msg.MoneyBalanceRequest, agentData(agentId, sessionId).uuid(NULL_UUID).toByteArray(), true)
+
+    /**
+     * MoneyTransferRequest (Low 311, zerocoded, reliable): move
+     * [amount] L$ from the agent to [destId]. Field order is
+     * message_template.msg's MoneyData block; the shape is the
+     * official viewer's `give_money` (llviewermessage.cpp), which
+     * LibreMetaverse's GiveMoney matches field for field: SourceID
+     * is the agent itself, both AggregatePerm fields are AP_EMPTY
+     * (0), and the packet goes out reliable.
+     *
+     * There is no acknowledgement for this message: the grid
+     * confirms (or refuses) the transfer with a MoneyBalanceReply
+     * carrying a TransactionInfo block — see [Incoming.MoneyBalance].
+     * Callers must send exactly once per intended payment; the
+     * session surface validates amount and destination before this
+     * builder is reached.
+     */
+    fun moneyTransferRequest(
+        agentId: Uuid, sessionId: Uuid, destId: Uuid, amount: Int,
+        transactionType: Int, flags: Int, description: String,
+    ) = Outgoing(
+        Msg.MoneyTransferRequest,
+        agentData(agentId, sessionId)
+            .uuid(agentId) // SourceID: the payer is the agent itself
+            .uuid(destId)
+            .u8(flags)
+            .s32(amount)
+            .u8(0) // AggregatePermNextOwner: AP_EMPTY, as the viewer sends
+            .u8(0) // AggregatePermInventory: AP_EMPTY
+            .s32(transactionType)
+            .str1(description)
+            .toByteArray(),
+        true,
+    )
 
     fun mapNameRequest(agentId: Uuid, sessionId: Uuid, name: String) =
         Outgoing(Msg.MapNameRequest, agentData(agentId, sessionId).u32(0).u32(0).bool(false).str1(name).toByteArray(), true)
@@ -602,6 +653,11 @@ object Messages {
     // Field orders are message_template.msg's, cross-checked against
     // LibreMetaverse's AgentManager senders and OpenSim's MuteListModule.
 
+    // The smallest a MoneyBalanceReply TransactionInfo block can be:
+    // S32 type + UUID + BOOL + UUID + BOOL + S32 amount + a 1-byte
+    // (length-only) ItemDescription string.
+    private const val TRANSACTION_INFO_MIN_BYTES = 4 + 16 + 1 + 16 + 1 + 4 + 1
+
     /**
      * Ask for our mute list (MuteListRequest, Low 262). The CRC is always
      * 0: the core keeps no on-disk cache to validate, so the grid always
@@ -735,9 +791,22 @@ object Messages {
                 Incoming.CoarseLocations(locs, you, List(count) { r.uuid() })
             }
             Msg.MoneyBalanceReply -> {
-                r.uuid(); r.uuid()
+                r.uuid() // AgentID (ours)
+                val tid = r.uuid() // TransactionID: the transaction this reply answers
                 val ok = r.bool(); val bal = r.s32(); r.s32(); r.s32()
-                Incoming.MoneyBalance(bal, ok, r.str1())
+                val desc = r.str1()
+                // TransactionInfo (server 1.40 / viewer 2.1+): the
+                // payment confirmation. Guarded on the full block
+                // being present so a truncated reply still yields
+                // its balance.
+                val txn = if (r.remaining >= TRANSACTION_INFO_MIN_BYTES) {
+                    val type = r.s32()
+                    val src = r.uuid(); val srcGroup = r.bool()
+                    val dst = r.uuid(); val dstGroup = r.bool()
+                    val amt = r.s32(); val item = r.str1()
+                    MoneyTransaction(type, src, srcGroup, dst, dstGroup, amt, item, ok)
+                } else null
+                Incoming.MoneyBalance(bal, ok, desc, tid, txn)
             }
             Msg.TeleportStart -> Incoming.TeleportStart(r.u32())
             Msg.TeleportProgress -> { r.uuid(); Incoming.TeleportProgress(r.u32(), r.str1()) }

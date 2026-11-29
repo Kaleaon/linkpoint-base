@@ -8,6 +8,9 @@ import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.model.*
+import app.linkpoint.core.money.MoneyTransaction
+import app.linkpoint.core.money.MoneyTransactionType
+import app.linkpoint.core.money.TransactionFlags
 import app.linkpoint.core.net.*
 import app.linkpoint.core.scene.ObjectDecoder
 import app.linkpoint.core.scene.SceneStore
@@ -63,6 +66,16 @@ class ViewerSession(
     val region: StateFlow<RegionInfo?> = _region
     private val _balance = MutableStateFlow<Int?>(null)
     val balance: StateFlow<Int?> = _balance
+    private val _moneyTransactions = MutableSharedFlow<MoneyTransaction>(extraBufferCapacity = 32)
+    /**
+     * Payments the grid reports against this account — made by us or
+     * to us — as they arrive in MoneyBalanceReply TransactionInfo
+     * blocks (design §14 U-20). A transaction whose [MoneyTransaction.success]
+     * is false was refused (for example for insufficient funds) and
+     * moved no money. Pure balance updates are not emitted here;
+     * they only move [balance].
+     */
+    val moneyTransactions: SharedFlow<MoneyTransaction> = _moneyTransactions
     private val _teleportSession = MutableStateFlow<TeleportSessionState?>(null)
     val teleportSession: StateFlow<TeleportSessionState?> = _teleportSession
     private val _notices = MutableSharedFlow<ViewerNotice>(extraBufferCapacity = 32)
@@ -762,7 +775,13 @@ class ViewerSession(
                 peopleWaits.remove(m.queryId)?.complete(m.hits)
             }
             is Incoming.CoarseLocations -> { coarse = m; applyCoarse(m) }
-            is Incoming.MoneyBalance -> if (m.success) _balance.value = m.balance
+            is Incoming.MoneyBalance -> {
+                if (m.success) _balance.value = m.balance
+                // A reply carrying a real transaction (not a pure
+                // balance update) is the confirmation of a payment —
+                // ours or one made to us; surface it as it arrived.
+                m.transaction?.let { if (!it.isPureBalanceUpdate) _moneyTransactions.tryEmit(it) }
+            }
             is Incoming.TeleportStart -> {
                 awaitingRetryStart = false
                 updateTeleportProgress(TeleportPhase.CONTACTING, 40, "Contacting destination region...")
@@ -1700,6 +1719,76 @@ class ViewerSession(
     }
 
     fun refreshBalance() { requireConnected(); circuit!!.send(Messages.moneyBalanceRequest(agentId, sessionId)) }
+
+    // ---- money (U-20) -------------------------------------------------------------------------------
+
+    /**
+     * Pay [amount] L$ to the resident [residentId] as a gift, with an
+     * optional [description] (the memo the recipient's transaction
+     * history shows). See [transferMoney] for the safety contract
+     * every payment in this core follows.
+     */
+    fun payResident(residentId: Uuid, amount: Int, description: String = "") =
+        transferMoney(residentId, amount, MoneyTransactionType.GIFT.code, TransactionFlags.NONE, description)
+
+    /**
+     * Pay [amount] L$ to the group [groupId]. A group gift is a gift
+     * whose only wire difference is the destination-group flag (the
+     * official viewer's `give_money` packs it that way, and
+     * LibreMetaverse's GiveGroupMoney agrees).
+     */
+    fun payGroup(groupId: Uuid, amount: Int, description: String = "") =
+        transferMoney(groupId, amount, MoneyTransactionType.GIFT.code, TransactionFlags.DEST_GROUP, description)
+
+    /**
+     * Pay [amount] L$ to the object [objectId]; [objectName] — the
+     * object's root name — travels as the description, exactly as
+     * the official viewer's pay floater sends it. The simulator
+     * routes the money to the object's owner and runs its
+     * money() event.
+     */
+    fun payObject(objectId: Uuid, amount: Int, objectName: String) =
+        transferMoney(objectId, amount, MoneyTransactionType.PAY_OBJECT.code, TransactionFlags.NONE, objectName)
+
+    /**
+     * The one payment primitive (MoneyTransferRequest, Low 311):
+     * move [amount] L$ to [destId] under [transactionType] (a
+     * [MoneyTransactionType] code) and [flags] (a [TransactionFlags]
+     * bit set), described by [description].
+     *
+     * MONEY SAFETY — payments are irreversible, so this surface is
+     * deliberately unforgiving:
+     * - Destination and amount are explicit at every call site;
+     *   there are no defaults that could pay the wrong party.
+     * - [amount] must be positive and [destId] must not be the null
+     *   id; anything else throws before a byte is sent. (The
+     *   official viewer's `give_money` silently takes abs(amount)
+     *   and refuses only 0 — that is *not* mirrored: in a core API a
+     *   negative amount is a caller bug, and quietly flipping its
+     *   sign would hide it.) Paying yourself is not refused — the
+     *   protocol allows it and the grid just moves the money back.
+     * - The request is sent exactly once. The core never retries a
+     *   payment — not on timeout, not on reconnect — because a retry
+     *   cannot tell a lost request from a lost confirmation, and
+     *   guessing wrong pays twice.
+     * - The cached [balance] is *not* pre-checked: it can be stale,
+     *   and the grid is the authority. (The viewer's
+     *   can_afford_transaction check is a UI affordance that opens
+     *   the buy-currency floater; shells may do the same with
+     *   [balance].) A refusal arrives as a [MoneyTransaction] with
+     *   success = false on [moneyTransactions], the balance
+     *   unchanged.
+     *
+     * Confirmation is asynchronous: the grid answers with a
+     * MoneyBalanceReply whose TransactionInfo block lands on
+     * [moneyTransactions] and whose balance updates [balance].
+     */
+    fun transferMoney(destId: Uuid, amount: Int, transactionType: Int, flags: Int, description: String) {
+        requireConnected()
+        require(amount > 0) { "Payment amount must be positive, was $amount" }
+        require(destId != Uuid.ZERO) { "Payment destination must not be the null id" }
+        circuit!!.send(Messages.moneyTransferRequest(agentId, sessionId, destId, amount, transactionType, flags, description))
+    }
 
     /** Teleport to a region by name. Looks the region up on the grid map first; throws if it is unknown. */
     suspend fun teleport(regionName: String, x: Float = 128f, y: Float = 128f, z: Float = 30f) {
