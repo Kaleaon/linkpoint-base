@@ -1225,6 +1225,23 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
+- **U-24 Actionable offers and dialogs (design §14) — IN PROGRESS
+  (main session, 2026-11-29).** Everything another resident or
+  object asks of us becomes a pending offer with working
+  response verbs: inventory offers (IM dialogs 4/9, today only
+  a chat system line), group invitations (dialog 3, today
+  dropped), group-notice attachments (dialogs 32/37, parsed
+  by U-14 but not answerable), script dialogs (ScriptDialog
+  Low 190, not parsed), script permission requests
+  (ScriptQuestion Low 188, not parsed), load-URL offers
+  (LoadURL Low 194 and IM dialog 28, both dropped), and the
+  teleport-lure decline (today local-only; the viewer and
+  LibreMetaverse both send IM dialog 24). Reference behaviour
+  established from the official viewer @ develop
+  (llviewermessage.cpp / llimprocessing.cpp /
+  llinstantmessage.h / llfoldertype.cpp, fetched 2026-11-29)
+  and LibreMetaverse before design; the landing note records
+  it, including where the two disagree.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
