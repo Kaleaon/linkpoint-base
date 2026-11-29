@@ -76,6 +76,16 @@ class ViewerSession(
      * they only move [balance].
      */
     val moneyTransactions: SharedFlow<MoneyTransaction> = _moneyTransactions
+    /**
+     * The transaction-history ledger (design §14 U-21): every
+     * transaction on [moneyTransactions], recorded from our side of
+     * the books with its direction, counterpart and the balance its
+     * confirming reply carried. This is a session ledger — the
+     * viewer protocol serves no older history on any grid (see
+     * [app.linkpoint.core.money.TransactionHistoryStore]) — cleared
+     * on each new login.
+     */
+    val transactionHistory = app.linkpoint.core.money.TransactionHistoryStore()
     private val _teleportSession = MutableStateFlow<TeleportSessionState?>(null)
     val teleportSession: StateFlow<TeleportSessionState?> = _teleportSession
     private val _notices = MutableSharedFlow<ViewerNotice>(extraBufferCapacity = 32)
@@ -239,7 +249,7 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
-        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); conversationStore.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
+        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); conversationStore.clear(); transactionHistory.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
@@ -779,8 +789,16 @@ class ViewerSession(
                 if (m.success) _balance.value = m.balance
                 // A reply carrying a real transaction (not a pure
                 // balance update) is the confirmation of a payment —
-                // ours or one made to us; surface it as it arrived.
-                m.transaction?.let { if (!it.isPureBalanceUpdate) _moneyTransactions.tryEmit(it) }
+                // ours or one made to us; surface it as it arrived,
+                // and record it in the history ledger (U-21) with the
+                // balance this reply leaves us at (the new balance on
+                // success, the unchanged one on a refusal).
+                m.transaction?.let {
+                    if (!it.isPureBalanceUpdate) {
+                        _moneyTransactions.tryEmit(it)
+                        transactionHistory.record(it, agentId, _balance.value, clock())
+                    }
+                }
             }
             is Incoming.TeleportStart -> {
                 awaitingRetryStart = false

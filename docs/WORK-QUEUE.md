@@ -984,25 +984,71 @@ order.*
   payments are irreversible), balance + transaction notifications
   from `balance` / `moneyTransactions`; the PC shell's balance
   display already consumes the pre-U-20 surface and is unaffected.
-- **U-21 Transaction history (design §14) — IN PROGRESS 2026-11-29
-  (main session).** The data source for the Transactions screen.
-  Mechanism research first (no grid history route is assumed):
-  the SL/OpenSim viewer protocol serves no transaction history —
-  no UDP message in message_template.msg, no capability in
-  LibreMetaverse's cap list, and the official viewer ships no
-  history surface at all (its main menu, fetched and read, has no
-  history item; full history lives only on the account website
+- **U-21 Transaction history (design §14) — LANDED 2026-11-29 (main
+  session).** The data source for the Transactions screen.
+  Mechanism, from sources (nothing assumed): the SL/OpenSim viewer
+  protocol serves no transaction history — no UDP message in
+  message_template.msg (the only history-shaped message,
+  LogFailedMoneyTransaction, is simulator→dataserver internal and
+  never reaches a viewer), no capability in LibreMetaverse's cap
+  list, and the official viewer ships no history surface at all
+  (its main menu — fetched from secondlife/viewer and read — has
+  no history item; full history lives only on the account website
   behind a web login the viewer never performs programmatically).
-  The one in-viewer precedent is Firestorm's session-local money
-  tracker, fed by MoneyBalanceReply confirmations — the flow U-20
-  already surfaces. So U-21 is a session ledger in the core:
-  every non-pure transaction the session observes is recorded
-  with direction, signed amount, counterpart, the confirming
-  reply's balance and the observation time, behind a query/totals
-  surface the Transactions screen's filters map onto, plus a
-  documented external-ingest path for records a shell obtains
-  outside the viewer protocol (no website export parser ships —
-  its format could not be verified from this sandbox).
+  OpenSim's money module keeps no history and serves no route.
+  The one in-viewer precedent is Firestorm's `fsmoneytracker`
+  (fetched and read): a session-local list fed by
+  MoneyBalanceReply confirmations — the flow U-20 surfaces as
+  `moneyTransactions`. So U-21 is that ledger in the core: new
+  `core/money/TransactionHistory.kt` — `TransactionHistoryStore`
+  records every non-pure transaction the session observes (the
+  session's MoneyBalance dispatch records alongside the
+  `moneyTransactions` emission, cleared on each new login) as a
+  `TransactionHistoryEntry` from our side of the books: direction,
+  signed amount, counterpart + its group flag, the balance the
+  confirming reply carried (new balance on success, unchanged on
+  a refusal), and the observation time (a reply carries no
+  transaction time, so entries are stamped with arrival, never an
+  invented grid time). Query surface: `entries` (newest first),
+  `query(incoming / counterpartId / sinceMs / untilMs)` — the
+  screen's ALL / PAYMENTS / RECEIPTS tabs and range filters — and
+  `totals(...)` for its summary strip, summing settled entries
+  only (a refusal is a ledger row with success = false; it moves
+  no money and no totals). Session surface:
+  `ViewerSession.transactionHistory`. Coverage is stated plainly
+  in the store's KDoc: since-login observations only — a protocol
+  limit, not a backlog item, since no request returns older rows.
+  Older records a shell obtains outside the viewer protocol merge
+  through `addExternal` (source forced EXTERNAL, list stays
+  newest-first); no account-website export parser ships, because
+  its format could not be verified against a primary source from
+  this sandbox (the site needs an authenticated web session; the
+  browser harness is E2BIG-down) and the core does not invent
+  wire formats. Suite 609 (10 new: TransactionHistoryStoreTest 8
+  — direction/sign/counterpart/group flag, newest-first, query
+  filters, settled-only totals, external ingest, clear;
+  TransactionHistorySessionTest 2 — scripted socket: pure update
+  records nothing, credit + debit recorded with the replies'
+  balances and correct totals, refusal recorded with the
+  unchanged balance and excluded from totals). The two failures
+  in the run are exactly the standing known flakes
+  (TeleportSessionLifecycleTest.retryTeleportRestartsTeleportSession
+  and the load-dependent TextureTest decode poll), neither in
+  touched code. Full linux_x64 native compile clean (100
+  sources). Live against the local OpenSim: production login +
+  caps for the tester (standing 12 offered; a name scan finds no
+  transaction/history/money/economy cap — the negative proven
+  live), and the grid's own databases hold no money/transaction
+  table in any of the 8 SQLite files, so this grid stores no
+  history to serve. The ledger's live inputs ride the same
+  inbound UDP this VM's policy never delivers, so the recording
+  leg rests on the scripted-socket tests, as with U-15…U-20's
+  inbound legs. Shell follow-ups: the Transactions screen renders
+  `transactionHistory.entries`, tabs via `query(incoming=…)`,
+  the summary strip via `totals(sinceMs=…)`; counterpart names
+  resolve through `nameStore` (U-17); USD equivalents and
+  category labels are shell presentation (the protocol carries a
+  transaction-type code and a description, not a category).
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
