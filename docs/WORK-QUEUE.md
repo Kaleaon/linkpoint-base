@@ -861,6 +861,13 @@ order.*
   unread badges + typing lines, call `setActiveConversation` on
   open/close and `sendTyping` from the composer; the PC app's IM tab
   and the Android shell are list-only here today.
+- **U-19 Offline IM (design §14) — IN PROGRESS 2026-11-29 (main
+  session).** Offline IM delivery/retrieval in the core: stored IMs
+  delivered at login through the message system (offline flag +
+  original timestamps), integrated with the U-18 ConversationStore
+  unread accrual; the F247.1 typing-text settlement (official viewer
+  source) rides along in the same landing. Claim pushed ahead of the
+  implementation, per the U-14…U-18 pattern.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
