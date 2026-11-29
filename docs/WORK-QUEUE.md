@@ -778,6 +778,12 @@ order.*
   capable host. Shells consume `ViewerSession.friends` +
   `removeFriend`/`setFriendRights` on their next builds; no shell
   changes in this chunk.
+- **U-17 find-by-name (design §14)** — name↔UUID lookup so friend
+  requests and profile lookups can go by name, not just UUID: the
+  UDP UUIDNameRequest/UUIDNameReply pair plus whatever caps
+  name-resolution the sources support, a session name cache, and a
+  resolver surface on ViewerSession. **IN PROGRESS 2026-11-29 (main
+  session 1c128b3d-6311-44eb-b386-21143e792f06).**
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
