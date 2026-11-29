@@ -921,6 +921,17 @@ order.*
   decoration; shells that sort conversations by time should use the
   entry timestamps (offline entries carry their original send
   times).
+- **U-20 L$ payments (design §14) — IN PROGRESS 2026-11-29 (main
+  session).** Paying an avatar or object: MoneyTransferRequest
+  (Low 311) on the official viewer's `give_money` shape
+  (llviewermessage.cpp) — Gift (5001) for residents, PayObject
+  (5008) for objects with the object name as the description,
+  DestGroup flag (2) for group gifts; the balance side already
+  exists (MoneyBalanceRequest/Reply, `ViewerSession.balance`,
+  `refreshBalance`) and gains the reply's TransactionInfo block
+  (the payment confirmation) parsed and surfaced. Money safety:
+  amount and destination explicit at the call site, amount must
+  be positive, a payment is sent exactly once — never retried.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
