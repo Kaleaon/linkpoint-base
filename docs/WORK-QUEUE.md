@@ -1225,6 +1225,7 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
+- **U-30 Avatar attachments, incl. rigged (design §14) — IN PROGRESS (main session, 2026-11-29).** Core side: attachment-point table (0–55, HUD 31–38), attach/detach/rez verbs, per-avatar attachment store fed by AvatarAppearance + ObjectUpdate, rigged-mesh joint binding against the AV-2 skeleton. Shell-side Filament draw stays a follow-up.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
