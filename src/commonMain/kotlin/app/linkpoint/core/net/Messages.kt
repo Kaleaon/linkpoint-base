@@ -313,6 +313,18 @@ object Messages {
             true,
         )
 
+    /**
+     * Ask the simulator to deliver the instant messages it stored while
+     * we were offline (RetrieveInstantMessages, Low 255): AgentData only,
+     * reliable — the legacy offline-IM retrieval request, sent once per
+     * login when the ReadOfflineMsgs capability path does not apply
+     * (message_template.msg; the official viewer's
+     * requestOfflineMessagesLegacy). The stored messages come back as
+     * ordinary ImprovedInstantMessages with the Offline byte set.
+     */
+    fun retrieveInstantMessages(agentId: Uuid, sessionId: Uuid) =
+        Outgoing(Msg.RetrieveInstantMessages, agentData(agentId, sessionId).toByteArray(), true)
+
     /** The id of a one-to-one IM session: the two agent ids combined with XOR. */
     fun imSessionId(a: Uuid, b: Uuid) = Uuid(a.mostSignificantBits xor b.mostSignificantBits, a.leastSignificantBits xor b.leastSignificantBits)
 

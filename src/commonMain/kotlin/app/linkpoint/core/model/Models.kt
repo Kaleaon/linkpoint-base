@@ -18,6 +18,14 @@ data class ChatEntry(
     val sessionId: Uuid? = null,
     val outgoing: Boolean = false,
     val timestampMs: Long,
+    /**
+     * True when the grid held this message for offline delivery (U-19):
+     * it reached us at login through the offline retrieval, and
+     * [timestampMs] is when the sender actually sent it, not when we
+     * received it. Shells render the viewer's "saved message" time
+     * decoration from these two fields.
+     */
+    val offline: Boolean = false,
 )
 
 data class Friend(val id: Uuid, val name: String?, val online: Boolean?, val rightsGiven: Int, val rightsHas: Int)

@@ -861,13 +861,66 @@ order.*
   unread badges + typing lines, call `setActiveConversation` on
   open/close and `sendTyping` from the composer; the PC app's IM tab
   and the Android shell are list-only here today.
-- **U-19 Offline IM (design §14) — IN PROGRESS 2026-11-29 (main
-  session).** Offline IM delivery/retrieval in the core: stored IMs
-  delivered at login through the message system (offline flag +
-  original timestamps), integrated with the U-18 ConversationStore
-  unread accrual; the F247.1 typing-text settlement (official viewer
-  source) rides along in the same landing. Claim pushed ahead of the
-  implementation, per the U-14…U-18 pattern.
+- **U-19 Offline IM (design §14) — LANDED 2026-11-29 (main
+  session).** Offline IM retrieval, once per login, on the official
+  viewer's shape (`LLIMProcessing::requestOfflineMessages`, fetched
+  from secondlife/viewer main and read line by line; LibreMetaverse's
+  RetrieveInstantMessagesAsync/OfflineMessageHandlerCallback and
+  OpenSim's OfflineMessageModule cross-checked): when the region
+  offers `ReadOfflineMsgs` together with `AcceptFriendship` and
+  `AcceptGroupInvite` (all three now in the wanted set), a GET on the
+  cap returns the backlog as LLSD — both live document shapes (bare
+  array-of-arrays; map with a `messages` key) parsed by the new
+  `core/im/OfflineMessages.kt` into the ordinary inbound IM shape,
+  field for field (transaction-id is the session id, with the
+  viewer's asset-id fallback for task messages; `offline` defaults
+  to 1; `binary_bucket` to a single zero byte; `from_group` accepts
+  boolean/integer/"Y"). An HTTP failure or an undecodable body falls
+  back to the legacy path (LibreMetaverse's behaviour; the viewer
+  itself drops an undecodable body — the divergence is recorded in
+  the protocol's KDoc and is duplicate-safe because the store drains
+  on retrieval). Otherwise — OpenSim offers no such cap — the session
+  sends the new `Messages.retrieveInstantMessages` (RetrieveInstant
+  Messages, Low 255, AgentData only) and the simulator delivers the
+  stored messages as ordinary IMs with the Offline byte set. The
+  retrieval waits for the region's capability fetch to settle
+  (bounded at 20 s) and runs once per connection. Delivery: chat
+  entries for dialogs 0/17/19 now carry the sender's original
+  timestamp (the IM Timestamp field) and a new `ChatEntry.offline`
+  mark when the Offline byte is set, and accrue unread through the
+  U-18 ConversationStore exactly like live arrivals; no dedup is
+  needed (one path, once, draining store — recorded in code docs).
+  OpenSim's stored-dialog set, from its UndeliveredMessage filter:
+  0/3/4/9/19/32 (this corrects the "0/4/9/32/37" shorthand — 37 is a
+  reply, never stored). **F247.1 settled and fixed in the same
+  landing:** the official viewer's `LLIMModel::sendTypingState`
+  (llimview.cpp) sends the literal text `"typing"` for both typing
+  dialogs — LibreMetaverse has no typing send at all — so
+  `sendTyping`/`sendSessionTyping` now send `"typing"` (they sent
+  empty text), the KDoc cites the viewer, and codec + session tests
+  pin the text. Suite 588 (12 new: OfflineCodecTest 9,
+  OfflineSessionTest 3 — legacy path + offline marking, cap path
+  with no legacy packet, cap-500 fallback); full linux_x64 native
+  compile clean (98 sources). Live against the local OpenSim:
+  production login + caps for the tester (12 offered; ReadOfflineMsgs
+  absent → the legacy path is this grid's path), a production-built
+  dialog-0 IM sent to the logged-out friend from the tester's real
+  circuit, the friend's production login, and the production
+  RetrieveInstantMessages request sent from the friend's fresh
+  circuit — all over the native-helper POSIX transport (JVM UDP
+  sends refused here; simulator→viewer UDP never delivered in this
+  VM, so the delivery leg itself rests on the scripted-socket tests
+  and stays pending a capable host, as with U-15…U-18). Grid-side
+  honesty: this instance runs no offline-message module ([Messaging]
+  selects none), so nothing was stored or redelivered here. Fixture
+  fix on the way: the U-16-created friend account had no inventory
+  skeleton and could not log in ("unable to retrieve user
+  inventory"); its 20 system folders now exist, cloned from the
+  tester's structure with fresh ids. Shell follow-ups: render
+  `ChatEntry.offline` with the viewer's saved-message time
+  decoration; shells that sort conversations by time should use the
+  entry timestamps (offline entries carry their original send
+  times).
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.

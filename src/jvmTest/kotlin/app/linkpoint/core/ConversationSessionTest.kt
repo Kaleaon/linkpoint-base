@@ -200,6 +200,14 @@ class ConversationSessionTest {
         assertEquals(listOf(false, friend, ImDialog.START_TYPING, pair), fields(sent[0]))
         assertEquals(listOf(false, friend, ImDialog.STOP_TYPING, pair), fields(sent[1]))
         assertEquals(listOf(false, group, ImDialog.START_TYPING, group), fields(sent[2]))
+        // F247.1: every outbound typing packet carries the official
+        // viewer's literal "typing" text (llimview.cpp's sendTypingState).
+        fun textOf(p: app.linkpoint.core.net.Packet): String {
+            val r = WireReader(p.body)
+            r.uuid(); r.uuid(); r.bool(); r.uuid(); r.u32(); r.uuid(); r.vec3(); r.u8(); r.u8(); r.uuid(); r.u32(); r.str1()
+            return r.str2()
+        }
+        assertEquals(listOf("typing", "typing", "typing"), sent.map { textOf(it) })
 
         scope.cancel()
     }

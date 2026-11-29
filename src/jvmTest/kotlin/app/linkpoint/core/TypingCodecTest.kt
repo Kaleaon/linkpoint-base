@@ -21,6 +21,12 @@ import org.junit.Test
  * The field order is message_template.msg's MessageBlock. Builders
  * are read back field by field; inbound packets are built in
  * template order and parsed.
+ *
+ * The message text is the literal "typing": the official viewer's
+ * `LLIMModel::sendTypingState` (llimview.cpp) packs that string for
+ * both dialogs (F247.1 — an earlier reading had it empty, on a KDoc's
+ * claim that LibreMetaverse's send shape was the model; LibreMetaverse
+ * has no typing send at all).
  */
 class TypingCodecTest {
 
@@ -35,8 +41,8 @@ class TypingCodecTest {
         assertEquals(38, ImDialog.FRIENDSHIP_OFFERED)
     }
 
-    @Test fun startTypingBuildsAnEmptyImToThePairSession() {
-        val out = Messages.instantMessage(agent, session, "Linkpoint Tester", other, "", dialog = ImDialog.START_TYPING)
+    @Test fun startTypingBuildsATypingImToThePairSession() {
+        val out = Messages.instantMessage(agent, session, "Linkpoint Tester", other, "typing", dialog = ImDialog.START_TYPING)
         assertEquals(Msg.ImprovedInstantMessage, out.id)
         assertTrue(out.reliable)
         val r = WireReader(out.body)
@@ -52,14 +58,14 @@ class TypingCodecTest {
         assertEquals(Messages.imSessionId(agent, other), r.uuid())
         r.u32() // Timestamp
         assertEquals("Linkpoint Tester", r.str1())
-        assertEquals("", r.str2()) // no text — the dialog is the whole signal
+        assertEquals("typing", r.str2()) // the viewer's literal text for both typing dialogs
         assertEquals(0, r.bin2().size) // empty binary bucket
         assertEquals(0, r.remaining - 4) // only the EstateBlock U32 remains
     }
 
     @Test fun stopTypingDiffersOnlyInTheDialogByte() {
-        val start = Messages.instantMessage(agent, session, "A B", other, "", dialog = ImDialog.START_TYPING)
-        val stop = Messages.instantMessage(agent, session, "A B", other, "", dialog = ImDialog.STOP_TYPING)
+        val start = Messages.instantMessage(agent, session, "A B", other, "typing", dialog = ImDialog.START_TYPING)
+        val stop = Messages.instantMessage(agent, session, "A B", other, "typing", dialog = ImDialog.STOP_TYPING)
         assertEquals(start.body.size, stop.body.size)
         val diffs = start.body.indices.filter { start.body[it] != stop.body[it] }
         assertEquals(1, diffs.size)
@@ -72,7 +78,7 @@ class TypingCodecTest {
         // ToAgentID and the IM session id are both the session id.
         val group = Uuid(707L, 808L)
         val out = Messages.instantMessage(
-            agent, session, "A B", group, "", dialog = ImDialog.START_TYPING,
+            agent, session, "A B", group, "typing", dialog = ImDialog.START_TYPING,
             sessionIdForIm = group, binaryBucket = ByteArray(0),
         )
         val r = WireReader(out.body)

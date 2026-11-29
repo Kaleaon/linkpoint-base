@@ -227,6 +227,7 @@ class ViewerSession(
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); conversationStore.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
+        capsSettled = CompletableDeferred(); offlineMessagesRequested = false
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
             login = result
@@ -247,6 +248,7 @@ class ViewerSession(
             requestNames(_friends.value.map { it.id })
             circuit?.send(Messages.moneyBalanceRequest(agentId, sessionId))
             circuit?.send(Messages.muteListRequest(agentId, sessionId))
+            jobs += scope.launch { retrieveOfflineMessages() }
         } catch (e: Throwable) {
             teardown()
             throw e
@@ -523,13 +525,29 @@ class ViewerSession(
     }
 
     private var capsJob: Job? = null
+
+    /**
+     * Completed when the current region's capability fetch has settled
+     * (answered or failed — or immediately, when there is no seed to
+     * fetch). The offline-IM retrieval (U-19) waits on this: its
+     * cap-vs-legacy choice needs the region's capability set, the same
+     * gate the official viewer applies ("capabilitiesReceived").
+     * Recreated per [connect]; completing an already-completed one (a
+     * teleport's re-entry) is a no-op.
+     */
+    private var capsSettled = CompletableDeferred<Unit>()
+
     private fun startCaps(seed: String) {
         capsJob?.cancel()
-        if (seed.isBlank()) return
+        if (seed.isBlank()) {
+            capsSettled.complete(Unit)
+            return
+        }
         capsJob = scope.launch {
             try {
                 val caps = Caps.fetch(http, seed)
                 _capabilities.value = caps
+                capsSettled.complete(Unit)
                 // Voice gate: SimulatorFeatures are fetched per region
                 // entry; entering a region leaves the old region's voice.
                 launch { voice.onRegionEntered(seed) }
@@ -544,8 +562,10 @@ class ViewerSession(
                 val eq = caps["EventQueueGet"] ?: return@launch
                 EventQueue(http, eq).run(this, ::onEvent) { _notices.tryEmit(ViewerNotice.Error(it)) }
             } catch (e: CancellationException) {
+                capsSettled.complete(Unit)
                 throw e
             } catch (e: Exception) {
+                capsSettled.complete(Unit)
                 _notices.tryEmit(ViewerNotice.Error("Could not reach the region's capabilities: ${e.message}"))
             }
         }
@@ -882,6 +902,16 @@ class ViewerSession(
         muteStore.isMuted(objectId, null, app.linkpoint.core.mute.MuteFlags.OBJECT_SOUNDS) ||
             muteStore.isMuted(ownerId, null, app.linkpoint.core.mute.MuteFlags.OBJECT_SOUNDS)
 
+    /**
+     * The chat-model timestamp for an inbound IM (U-19): a message the
+     * grid held for offline delivery keeps the moment the sender sent
+     * it (the IM's Timestamp field, unix seconds) — the official viewer
+     * displays offline IMs under their original time, with a "saved
+     * message" decoration — while a live message is stamped on arrival.
+     */
+    private fun imTimestampMs(m: Incoming.InstantMessage): Long =
+        if (m.offline != 0 && m.timestamp > 0) m.timestamp * 1000 else clock()
+
     private fun onInstantMessage(m: Incoming.InstantMessage) {
         val from = m.fromAgentId
         val text = m.message
@@ -892,15 +922,15 @@ class ViewerSession(
             0 -> if (m.fromGroup) {
                 if (!imMuted(m)) {
                     groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
-                    addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+                    addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0))
                     noteConversationInbound(m)
                 }
             } else if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
-                addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+                addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0))
                 noteConversationInbound(m)
             }
             19 -> if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
-                addChat(ChatEntry(nextId(), ChatKind.OBJECT_IM, m.fromAgentId, m.fromName, text, 1, null, false, clock()))
+                addChat(ChatEntry(nextId(), ChatKind.OBJECT_IM, m.fromAgentId, m.fromName, text, 1, null, false, imTimestampMs(m), offline = m.offline != 0))
             }
             // Inventory offers (4 = from an agent, 9 = from a task/object):
             // a muted sender's offers are not surfaced at all — the
@@ -921,7 +951,7 @@ class ViewerSession(
             // by the session id (for a group, the group id).
             17 -> if (!imMuted(m)) {
                 groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
-                addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+                addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0))
                 noteConversationInbound(m)
             }
             // A session drop (18) about ourselves ends our side of it;
@@ -1237,6 +1267,56 @@ class ViewerSession(
         conversationStore.noteOutbound(sid, clock())
     }
 
+    // ---- offline IM (U-19) ----------------------------------------------------------------------------
+
+    /** Whether this connection has already asked for its offline IMs (the retrieval runs once per login). */
+    private var offlineMessagesRequested = false
+
+    /**
+     * Retrieve the instant messages the grid stored while we were
+     * offline, once per login — the official viewer's
+     * `requestOfflineMessages` shape: wait until the region's
+     * capabilities have settled (and the mute list request is out —
+     * cap-delivered offers from muted senders must be suppressible,
+     * which is why the viewer gates on the mute list too), then take
+     * exactly one path. When the region offers `ReadOfflineMsgs`
+     * together with `AcceptFriendship` and `AcceptGroupInvite`, a GET
+     * on the cap delivers the backlog as LLSD (see
+     * [app.linkpoint.core.im.OfflineMessagesProtocol]); an HTTP
+     * failure or an undecodable body falls back to the legacy path —
+     * the UDP `RetrieveInstantMessages` request — as does any region
+     * without the cap trio (OpenSim offers no such cap; its offline
+     * module answers the UDP request). The store drains on retrieval
+     * and only one path runs, so nothing can arrive twice. Delivered
+     * messages go through the ordinary IM dispatch, marked offline
+     * with their original timestamps, and count as unread like any
+     * other arrival — at login no conversation is active yet.
+     */
+    private suspend fun retrieveOfflineMessages() {
+        if (offlineMessagesRequested) return
+        offlineMessagesRequested = true
+        // Bounded wait: a region whose capability fetch never settles
+        // still gets its legacy retrieval rather than none.
+        withTimeoutOrNull(20_000) { capsSettled.await() }
+        val caps = _capabilities.value
+        val capUrl = caps["ReadOfflineMsgs"]
+        if (capUrl != null && caps.containsKey("AcceptFriendship") && caps.containsKey("AcceptGroupInvite")) {
+            val delivered = try {
+                val r = http.get(capUrl, emptyMap(), 30_000)
+                if (r.ok) app.linkpoint.core.im.OfflineMessagesProtocol.parseResponse(r.body) else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (delivered != null) {
+                delivered.forEach { onInstantMessage(it) }
+                return
+            }
+        }
+        circuit?.send(Messages.retrieveInstantMessages(agentId, sessionId))
+    }
+
     // ---- conversations (U-18) ------------------------------------------------------------------------
 
     /** The unread count of one conversation (its IM session id), 0 when nothing is pending. */
@@ -1261,27 +1341,32 @@ class ViewerSession(
 
     /**
      * Tell [toId] we started (or stopped) typing in our one-to-one
-     * conversation: an ImprovedInstantMessage with dialog 41/42 and no
-     * text, the shape LibreMetaverse's fully-specified send produces
-     * for typing. Fire-and-forget — the grid drops typing for offline
-     * recipients rather than storing it (OpenSim's offline filter), so
-     * there is nothing to confirm.
+     * conversation: an ImprovedInstantMessage with dialog 41/42 and
+     * the literal text "typing" — the official viewer's
+     * `LLIMModel::sendTypingState` (llimview.cpp) packs exactly that
+     * string for both dialogs; the dialog byte is the whole signal and
+     * the text is a fixed token, never shown. (F247.1: an earlier
+     * version sent empty text on a KDoc's say-so that LibreMetaverse's
+     * send shape was the model — LibreMetaverse has no typing send at
+     * all; the viewer source is the authority.) Fire-and-forget — the
+     * grid drops typing for offline recipients rather than storing it
+     * (OpenSim's offline filter), so there is nothing to confirm.
      */
     fun sendTyping(toId: Uuid, typing: Boolean) {
         requireConnected()
         val dialog = if (typing) ImDialog.START_TYPING else ImDialog.STOP_TYPING
-        circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, "", dialog = dialog))
+        circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, "typing", dialog = dialog))
     }
 
     /**
      * The session form of [sendTyping]: typing inside a group or
      * conference session, addressed to the session the way its other
-     * traffic is (see [groupChatIm]).
+     * traffic is (see [groupChatIm]), with the same "typing" text.
      */
     fun sendSessionTyping(sessionKey: Uuid, typing: Boolean) {
         requireConnected()
         val dialog = if (typing) ImDialog.START_TYPING else ImDialog.STOP_TYPING
-        circuit!!.send(groupChatIm(sessionKey, "", dialog, ByteArray(0)))
+        circuit!!.send(groupChatIm(sessionKey, "typing", dialog, ByteArray(0)))
     }
 
     // ---- groups (U-14) ----------------------------------------------------------------------------
