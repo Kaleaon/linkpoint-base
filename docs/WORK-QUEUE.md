@@ -811,6 +811,14 @@ order.*
   capable host. Shells consume `ViewerSession.nameStore` + the
   resolver surface on their next builds; no shell changes in this
   chunk.
+- **U-18 unread counts and typing indicators (design §14) — IN
+  PROGRESS 2026-11-29 (main session).** Per-conversation unread
+  counts and typing state for IM conversations in the core: typing
+  rides the ImprovedInstantMessage dialogs 41/42 (StartTyping /
+  StopTyping, LibreMetaverse's InstantMessageDialog), unread counts
+  accumulate per conversation key (the IM session id ChatEntry
+  already carries) for the conversations shells render. Claim pushed
+  ahead of the implementation, per the U-14…U-17 pattern.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
