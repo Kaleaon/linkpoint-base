@@ -1,5 +1,6 @@
 package app.linkpoint.core.env
 
+import app.linkpoint.core.io.readBundledResource
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdMap
 import kotlin.math.PI
@@ -47,8 +48,8 @@ object Windlight {
 
     private val presets: List<Preset> by lazy {
         FILES.map { name ->
-            val text = Windlight::class.java.getResourceAsStream("/windlight/$name.xml")?.use { it.readBytes().toString(Charsets.UTF_8) } ?: error("missing windlight preset $name")
-            parse(text)
+            val bytes = readBundledResource("windlight/$name.xml") ?: error("missing windlight preset $name")
+            parse(bytes.decodeToString())
         }
     }
 

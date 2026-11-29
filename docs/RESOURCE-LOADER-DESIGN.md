@@ -347,3 +347,91 @@ change — that is session 222's design, not this one.
 - Disk: 56 GB free at session start and end (above the 55 GB floor;
   no downloads made by this session — the 181 MB LLVM tarball went
   into `/root/.konan`, not `/home/hatch`).
+
+## Implementation landing (main session, 2026-11-28)
+
+Landed as designed, in the claim's chunk. The claim attribution in §4
+step 1 names the Apple goal (the draft's author); the actual claim and
+implementation are the main session's, at Joe's direction — the design
+is session 223's, landed faithfully (the status block at the top is
+the only editorial change).
+
+**What landed.** `core/io/BundledResource.kt` — the expect, verbatim
+per D1 (the tree's 4th expect). JVM actual per D4 (the identical
+`Windlight::class.java` classpath lookup, leading slash restored in
+the actual). Apple actual per D5 (mainBundle,
+`pathForResource:ofType:inDirectory:`, NSData bridge) —
+**UNVERIFIED-ON-APPLE**: no Apple toolchain exists on this VM, so the
+file has never been compiled; §7.1's framework-bundle question stays
+verify-at-landing, and the shell contract (preset XMLs copied into
+the app bundle under `windlight/`) stands. Linux actual per D6
+(`readlink("/proc/self/exe")` exe-dir, then `./resources/`), and
+mingw actual per D6 (`GetModuleFileNameW` exe-dir, then
+`.\resources\`; the read is the mingw CRT's `fopen`/`fread`, the
+`platform.posix` stdio the WinSock actual already builds on — the
+exe path round-trips through a Kotlin String into `fopen`'s
+ANSI-code-page path, exact for the ASCII install paths the shell
+ships to; recorded here as the landing's one simplification).
+`Windlight.kt` moved with exactly D2's two lines (plus the import);
+`RegionEnvironment.kt` moved byte-identical. No build-file change,
+no new dependency (D7/D9 held).
+
+**Native verification.** The Linux actual was compile-checked with
+the standalone kotlinc-native 2.4.21 and *executed*: a probe kexe
+read the bundled A-12AM through the actual — 3,983 bytes, head
+`<llsd>`, missing path null — twice: once resolving via the exe dir
+(run from `/`), once via the cwd fallback (exe in a resourceless
+directory). The mingw actual compile-checks clean for mingw_x64
+(probe.exe produced); it has never run — Windows execution stays
+Joe-verified or pending. Two landing fixes the checks caught: a
+`/*` sequence inside a KDoc comment (`windlight/*.xml`) starts a
+nested comment in Kotlin and broke both native files' first
+compile — reworded; and the `fseek`/`ftell` widths differ between
+the Linux and mingw `platform.posix` bindings — both read helpers
+normalise through `Long`, identically in both files.
+
+**Tests.** D8's split, with one placement refinement: V1's strict
+byte-parity half and V7 sit in jvmTest (`BundledResourceJvmTest`,
+3 tests) because they name the classpath read they pin against;
+commonTest carries V1's portable half + V2 (`BundledResourceTest`,
+3 tests: the 8 presets pinned by length — 3983/4091/4104/4105/
+4057/4088/3984/4090 — head `<llsd>`, missing path null) and the
+moved `windlightFallbackFollowsLumiyaRules` assertions as
+`WindlightTest` (V3–V6 verbatim, V8 as the repeat-call check, plus
+a `RegionEnvironment.FALLBACK.sample` noon check: estimated, sun
+up). EnvTest keeps only its env_ref.json tests. Preset parity is
+therefore pinned three ways: loader bytes == classpath bytes
+(jvmTest), bundled bytes == pinned lengths/head (commonTest), and
+parsed values == the Lumiya rules (commonTest, unchanged vectors).
+
+**Suite + live proof.** Common-source audit: commonMain compiled
+alone shows exactly the four by-design expect errors
+(`platformName`, `createHttp`, `createUdpSocket`,
+`readBundledResource`) — no moved file touches a JVM type, and the
+silent-cast sweep is clean (the cluster's only LLSD casts are on
+the common `Llsd` value model; the sole remaining
+`getResourceAsStream` in main code is the JVM actual itself).
+Non-socket suite, run once with the standing exclusions: **469
+tests** (462 baseline + 7 net new), one failure — the documented
+load-dependent `TextureTest.fetcherDownloadsDecodesAndRemembersFailures`
+flake (async poll budget; the same empty-request-log signature as
+recorded for seams #4/#9; 2 of 3 isolated reruns green, and this
+chunk's diff touches no texture-path code). Live-verified against
+the local OpenSim: production login (agent 602328bc…, 20 skeleton
+folders) + exactly the 10 expected caps, and the moved code
+exercised end-to-end — `Windlight.at(0.5).ambient[0]` =
+0.77565430 vs the pinned 0.77565432 (V3, within 1e-4) and
+`RegionEnvironment.FALLBACK.sample(7200)` estimated with the sun
+up. (Two harness notes: the live classpath must carry
+`commonMain/resources`, as the suite's does; and spaced retries
+dodge the grid's "already logged in" artefact, as before.)
+
+**What remains.** With this landing, every seam-queue item 1–9 has
+landed its surface and no unlanded seam stands in front of any
+remaining move. The remaining commonMain move work is the
+ViewerSession chunk and its dependency web (`Models`,
+`ObjectDecoder`, `SceneStore`, the `SoundScene` cluster incl.
+`SoundFetcher`'s move, `Circuit`, `Messages`, and the scene
+leftovers they gate) — in-file work in that chunk, per the
+datetime design's §7 statement. ViewerSession is the last move
+chunk in the queue.

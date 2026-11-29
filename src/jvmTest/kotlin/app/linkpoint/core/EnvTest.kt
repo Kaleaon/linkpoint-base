@@ -1,12 +1,10 @@
 package app.linkpoint.core
 
 import app.linkpoint.core.env.Env
-import app.linkpoint.core.env.Windlight
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.abs
-import kotlin.math.pow
 
 /**
  * env_ref.json holds the output of the TypeScript implementation (src/linkpoint/eep.ts and
@@ -75,27 +73,6 @@ class EnvTest {
         // Sun overhead by default: a day sky.
         assertTrue(Env.skyState(Env.DEFAULT_SKY).sunUp)
     }
-
-    @Test fun windlightFallbackFollowsLumiyaRules() {
-        val noon = Windlight.at(0.5)
-        // Ambient: the 12PM preset's 1.05 / 3, gamma 1/2.2, x1.25.
-        assertEquals((1.05 / 3).pow(1 / 2.2) * 1.25, noon.ambient[0], 1e-4)
-        // Between presets the values interpolate; at midnight and 3 AM the sun is below the horizon.
-        val (_, midnightSun) = Windlight.sky(0.0)
-        assertTrue("midnight sun should be down", midnightSun[2] < 0)
-        val (daySky, noonSun) = Windlight.sky(0.5)
-        assertTrue("noon sun should be up", noonSun[2] > 0.5)
-        val st = Env.skyState(daySky, noonSun, doubleArrayOf(-noonSun[0], -noonSun[1], -noonSun[2]))
-        assertTrue(st.sunUp && !st.moonUp)
-        // Periodic: the hour wraps.
-        assertEquals(Windlight.at(0.25).ambient[1], Windlight.at(1.25).ambient[1], 1e-9)
-        assertEquals(0.25, Windlight.estimatedSunHour(3600_000L), 1e-9)
-        // The sky is blue overhead by day and darker at night.
-        val dayBlue = Env.atmosphereColor(daySky, st, doubleArrayOf(0.0, 0.0, 1.0))
-        assertTrue(dayBlue[2] > dayBlue[0])
-        val (nightSky, nightSun) = Windlight.sky(0.0)
-        val ns = Env.skyState(nightSky, nightSun, doubleArrayOf(-nightSun[0], -nightSun[1], -nightSun[2]))
-        val night = Env.atmosphereColor(nightSky, ns, doubleArrayOf(0.0, 0.0, 1.0))
-        assertTrue("night sky ${night.toList()} should be darker than day ${dayBlue.toList()}", night.sum() < dayBlue.sum())
-    }
+    // windlightFallbackFollowsLumiyaRules moved to commonTest (WindlightTest)
+    // with Windlight itself — see docs/RESOURCE-LOADER-DESIGN.md D8.
 }
