@@ -1225,16 +1225,112 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
-- **U-27 Particle systems rendered (design §14) — IN PROGRESS
-  (main session, 2026-11-29).** The core side of §14's
-  particle entry: the PSBlock decode brought to viewer parity
-  (llpartdata), the LLPartSysData-equivalent model completed
-  (blend functions, the full data-flag set), the emission +
+- **U-27 Particle systems rendered (design §14) — LANDED 2026-11-29
+  (main session), CORE SIDE.** The scene surface the shells render from
+  is whole; the Filament draw itself stays shell-side (named below).
+  Reference behaviour, established from sources before design (official
+  viewer @ develop — llpartdata.h/.cpp, llviewerpartsource.cpp,
+  llviewerpartsim.cpp, llvovolume.cpp's processUpdateMessage and
+  llviewerobject.cpp, fetched 2026-11-29 — the
+  openmetaversefoundation/libopenmetaverse successor repo's
+  ParticleSystem.cs, and OpenSimulator 0.9.3's LLClientView.cs /
+  LSL_Api.cs; the viewer wins every disagreement): the wire has two
+  forms — legacy 68-byte system + 18-byte data blocks (86 bytes) and
+  the extended form with an S32 size prefix on each block (up to 98,
+  +2 for glow, +2 for blend); the viewer rejects any system size != 68
+  and any leftover byte in the data block; CRC == 0 is "no system"
+  (OpenSim's LSL builds systems with CRC 1, so the null rule is safe
+  to apply at decode); the compressed update's newer particle form
+  (HasParticlesNew, flag 0x400) follows the texture-animation block
+  and replaces the legacy form when both are sent, and OpenSim picks
+  the form by stored-blob length (>86 bytes → 0x400, else legacy).
+  Built: the PSBlock decode brought to viewer parity
+  (`ParticleParams` — the LLPartSysData-equivalent model, now with
+  CRC, the blend-function pair (defaults SOURCE_ALPHA /
+  ONE_MINUS_SOURCE_ALPHA; blend 6/8 are the viewer's UNSUPPORTED
+  values), the full data-flag set and accessors, `isNull`, and a
+  `pack()` that round-trips both forms byte-for-byte and sets
+  DATA_GLOW / DATA_BLEND from the values, as LibreMetaverse's
+  GetBytes does — the viewer declares LLPartData::pack but never
+  defines it, so there is no viewer packer to match); the emission +
   lifecycle simulation rewritten to LLViewerPartSource /
-  LLViewerPartGroup math, the compressed update's new-form
-  particle block (HasParticlesNew) decoded, and a scene
-  surface (`ParticleScene`) the shells tick — the Filament
-  draw itself stays shell-side, named below when landed.
+  LLViewerPartGroup math (`ParticleEmitter` — the burst loop with
+  its first-run burst and catch-up cap max(1 s, 10 x burstRate),
+  per-burst angular-velocity spin of the emission frame, DROP /
+  EXPLODE / ANGLE / ANGLE_CONE with the deprecated extra tilt only
+  without LL_PART_USE_NEW_ANGLE, ANGLE_CONE_EMPTY emitting at the
+  source with no velocity (the viewer has no branch for it), bounce
+  mirroring across the source height with vz x -0.75, wind blending
+  velocity 10% x dt toward the sampled wind, follow-src offset
+  recapture, target-position steering and target-linear
+  interpolation, glow always lerped, per-particle birth copies so
+  in-flight particles keep their birth data, a per-source live
+  cap); `ParticleScene` (global cap 8192, per-source 4096, sources
+  reconciled from `SceneStore.withParticles()`, a params swap
+  keeping birth data and restarting the clock only on a
+  max/start-age change with a non-zero new maxAge — the viewer's
+  unpackPSS rule — vanished systems orphaned and drained at their
+  last transform); `Quat.aroundAxis`; `ViewerSession.particleScene`
+  (cleared per login with the other stores); the decoder's full
+  path (null systems dropped) and compressed path (legacy 0x08,
+  then the 0x400 new form); the test fixture `Wire.particleBlock`
+  now writes CRC 1, as OpenSim's LSL does. Gaps the survey found
+  in the old code and closed: blend functions never decoded, CRC
+  discarded, the glow read using whole-array `remaining`, the
+  0x400 form ignored entirely, angular velocity / wind / follow /
+  target / glow ignored by the emitter, bounce as clamp+0.5, the
+  acceleration wrongly rotated when object-relative (OBJ_REL is
+  never applied anywhere in the viewer's particle code — only
+  LL_PART_USE_NEW_ANGLE is tested), and startAge wrongly delaying
+  emission (the viewer emits from t=0; the source dies when
+  startAge + elapsed > maxAge). Two defects caught before landing:
+  the 0x400 branch had a double off-by-four — the data-size offset
+  and the parse window both started four bytes late, so the new
+  form could never decode and one flag combination would have
+  overwritten the legacy system with shifted fields — found by
+  the new suite AND independently by the Apple loop's session 261
+  pre-landing audit (F261.3, same offsets); fixed, with the
+  sysSize guard tightened to exactly 68 per the audit's secondary
+  note, and a regression test added. The audit's doc findings
+  were folded in at the same time: F261.1 (flag names —
+  LL_PART_SRC_OBJ_REL_MASK, LL_PART_USE_NEW_ANGLE), F261.2 (the
+  viewer-packer attribution corrected above), O261.1 (the
+  LibreMetaverse successor repo named). Kept as the viewer does
+  it: O261.2 (extended validation stricter than libomv — bad
+  sysSize or leftover bytes rejected). Known unmodelled nuances,
+  recorded not hidden: O261.3 (a newborn particle's first dt is
+  reduced by its skipOffset in the viewer — sub-frame, the base
+  steps newborns with the full dt) and O261.4 (under overload the
+  viewer's burst loop breaks per source while the base caps at
+  collection, so later sources' sprites can be dropped wholesale
+  for a frame). Tests: 28 new (ParticleTest — extended-form
+  golden and rejection cases, CRC-0 null rule at decoder level,
+  pack() byte-exact round trips for both forms, the compressed
+  0x400 decode and new-wins-over-legacy, the bad-sysSize
+  regression, and the emitter / scene behaviours above);
+  suite 718 -> 746 from the on-disk junit log (zero failures).
+  Native linux_x64 compile clean (konanc over all 105 sources).
+  Live leg, honestly labelled: production login + caps fetch with
+  U-27 code PROVEN (the known 12 caps). A prim carrying a
+  production-encoded 98-byte extended particle system (glow +
+  non-default blend, built by the new pack()) was seeded into
+  the grid database: OpenSim loaded it ("Loaded 1 objects from
+  the datastore") and re-persisted the blob byte-for-byte
+  identical through a shutdown save cycle — the production
+  encoder's output survives the simulator's own store. The seed
+  was removed afterwards; the region is back to 0 prims and a
+  final login proves it healthy. The simulator-to-viewer reply
+  leg (an ObjectUpdate carrying the system reaching a viewer)
+  and the render itself rest on the scripted-socket tests, as
+  with U-15...U-26 — this VM's network policy never delivers
+  simulator -> viewer UDP. The avatarTexturesRequest missing-NUL
+  divergence recorded in U-26's note sits outside this chunk's
+  path and stays recorded for a future texture chunk.
+  Shell consumption (the actual Filament particle draw — the
+  Android view carries particles in its own core copy, compile-
+  verified only and never on a device; the PC bridge counts
+  particle-system objects and draws none) is the remaining half;
+  one behaviour proven on hardware is still the bar. Next: U-28.
 - **U-26 Profiles and picks (design §14) — LANDED 2026-11-29
   (main session).** The shared profile surface the shells
   render is whole. Reference behaviour, established from

@@ -307,6 +307,9 @@ class ViewerSession(
     /** Objects of the current region, kept up to date from the simulator's object messages. */
     val scene = SceneStore()
 
+    /** Live particle systems of the current region; shells tick it per frame against [scene] and draw the sprites. */
+    val particleScene = app.linkpoint.core.scene.ParticleScene()
+
     /** Terrain heights of the current region, filled in as LayerData arrives. */
     val heightmap = Heightmap()
 
@@ -329,7 +332,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); transactionHistory.clear(); profileStore.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
@@ -584,7 +587,7 @@ class ViewerSession(
         // Stop listening to the old simulator and forget its region *before* the new circuit starts: the new
         // simulator begins streaming terrain and objects as soon as it accepts us, and those must not be wiped.
         previousJobs.forEach { it.cancel() }
-        scene.clear(); heightmap.clear(); _nearby.value = emptyList()
+        scene.clear(); particleScene.clear(); heightmap.clear(); _nearby.value = emptyList()
         _parcel.value = null; _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
 
         if (initialPosition != null) {

@@ -18,6 +18,8 @@ class SceneStore {
     fun snapshot(): List<SimObject> = objects.valuesSnapshot()
     /** Objects that currently have a sound, without copying the whole scene (called several times a second). */
     fun withSound(): List<SimObject> = objects.valuesSnapshot().filter { it.sound != null }
+    /** Objects that currently carry a particle system, without copying the whole scene (called per frame by [ParticleScene]). */
+    fun withParticles(): List<SimObject> = objects.valuesSnapshot().filter { it.particles != null }
     /** The object with this full id (e.g. our own avatar), without copying the whole scene. */
     fun findByFullId(id: Uuid): SimObject? = objects.valuesSnapshot().firstOrNull { it.fullId == id }
 

@@ -37,5 +37,12 @@ data class Quat(val x: Float, val y: Float, val z: Float, val w: Float) {
         }
 
         fun aroundZ(angle: Float) = Quat(0f, 0f, kotlin.math.sin(angle / 2), kotlin.math.cos(angle / 2))
+
+        /** Rotation of [angle] radians about [axis] (the axis need not be unit length). */
+        fun aroundAxis(axis: Vec3, angle: Float): Quat {
+            val a = axis.normalized()
+            val s = kotlin.math.sin(angle / 2)
+            return Quat(a.x * s, a.y * s, a.z * s, kotlin.math.cos(angle / 2))
+        }
     }
 }

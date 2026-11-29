@@ -85,7 +85,7 @@ object ObjectDecoder {
                         profileBegin * CUT, (50000 - profileEnd) * CUT, hollow * CUT,
                     ),
                     textures = TextureEntry.parse(te), sculpt = ex.sculpt, hasFlexible = ex.flexible,
-                    text = text.ifEmpty { null }, particles = if (ps.isNotEmpty()) ParticleParams.parse(ps) else null,
+                    text = text.ifEmpty { null }, particles = if (ps.isNotEmpty()) ParticleParams.parse(ps)?.takeIf { !it.isNull } else null,
                     updateFlags = flags,
                     sound = sound(soundId, soundGain, soundFlags, soundRadius, soundOwner),
                 ),
@@ -148,8 +148,8 @@ object ObjectDecoder {
             if (flags and 0x200 != 0L) c.cstring()
             var particles: ParticleParams? = null
             if (flags and 0x08 != 0L) {
-                // The block is 86 bytes in the legacy layout; newer systems are larger. Try the legacy size first.
-                particles = ParticleParams.parse(d, c.pos, c.pos + ParticleParams.LEGACY_SIZE)
+                // The legacy particle form: always the bare 86-byte block.
+                particles = ParticleParams.parse(d, c.pos, c.pos + ParticleParams.LEGACY_SIZE)?.takeIf { !it.isNull }
                 c.skip(ParticleParams.LEGACY_SIZE)
             }
             val ex = parseExtraAt(c)
@@ -167,6 +167,25 @@ object ObjectDecoder {
             val pb = c.u16(); val pe = c.u16(); val ph = c.u16()
             val teLen = c.u32().toInt()
             val te = TextureEntry.parse(d, c.pos, minOf(teLen, d.size - c.pos))
+            c.skip(teLen)
+            // The texture-animation block (never decoded in this core) sits
+            // between the texture entry and the newer particle form.
+            if (flags and 0x40 != 0L) { val animLen = c.u32().toInt(); c.skip(animLen) }
+            if (flags and 0x400 != 0L) {
+                // The newer particle form: S32 system size, the system
+                // block, S32 data size, the data block — the extended
+                // PSBlock layout, sized by its own two size fields. It
+                // replaces the legacy form when both are sent.
+                val psStart = c.pos
+                val sysSize = c.u32().toInt()
+                if (sysSize == ParticleParams.SYS_SIZE && psStart + 4 + sysSize + 4 <= d.size) {
+                    val dataSize = c.s32At(psStart + 4 + sysSize)
+                    val total = 4 + sysSize + 4 + dataSize
+                    if (dataSize >= 0 && total <= ParticleParams.MAX_SIZE && psStart + total <= d.size) {
+                        ParticleParams.parse(d, psStart, psStart + total)?.takeIf { !it.isNull }?.let { particles = it }
+                    }
+                }
+            }
             return SimObject(
                 localId = localId, fullId = fullId, parentId = parent, pcode = pcode, scale = scale, position = pos, rotation = rot,
                 params = PrimParams(
@@ -236,6 +255,7 @@ object ObjectDecoder {
         fun byteAt(i: Int): Int = d[i].toInt() and 0xFF
         fun u16(): Int = u8() or (u8() shl 8)
         fun u32(): Long = u16().toLong() or (u16().toLong() shl 16)
+        fun s32At(p: Int): Int = (byteAt(p) or (byteAt(p + 1) shl 8) or (byteAt(p + 2) shl 16) or (byteAt(p + 3) shl 24))
         fun f32(): Float = Float.fromBits(u32().toInt())
         fun skip(n: Int) { if (n < 0 || pos + n > d.size) throw IndexOutOfBoundsException(); pos += n }
         fun u16f(lo: Float, hi: Float): Float = u16() / 65535f * (hi - lo) + lo

@@ -135,7 +135,9 @@ object Wire {
         startScale: Float = 0.2f, endScale: Float = 0.6f, textureId: Uuid = FaceAppearance.NULL_ID, emissive: Boolean = true,
     ): ByteArray {
         val w = WireWriter()
-        w.u32(0).u32(0).u8(pattern)
+        // CRC 1, as real grids send (OpenSim's LSL API sets CRC = 1
+        // explicitly): the viewer treats a CRC of 0 as "no system".
+        w.u32(1).u32(0).u8(pattern)
         w.u16(0).u16(0)
         w.u8(0).u8(0)
         w.u16((burstRate * 256).roundToInt()).u16(0)
