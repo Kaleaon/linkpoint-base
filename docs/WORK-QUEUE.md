@@ -1225,17 +1225,125 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
-- **U-29 PBR material overrides end-to-end (design §14) — IN PROGRESS
-  (main session, 2026-11-29).** The core side of §14's PBR entry:
-  port the Phase 4 end-to-end chain the Android trunk already
-  carries (design §6, steps 2–7) into the base — the glTF
-  material asset model + ViewerAsset fetch (AT_MATERIAL 57), the
+- **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
+  (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
+  tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
+  tests + 2 agentUpdate template-shape tests + 2 flush integer-success
+  tests); native konanc linux_x64 clean, 109 sources.** The core side
+  of §14's PBR entry: the Phase 4 end-to-end chain the Android trunk
+  already carries (design §6, steps 2–7) ported into the base — the
+  glTF material asset model + ViewerAsset fetch (AT_MATERIAL 57), the
   GenericStreamingMessage 0x4175 per-face override codec arm +
-  override store, the ExtraParams 0x80 per-face base material
-  ids, the override → base → sDefault resolve rule with the
-  effective-texture helpers, and the ModifyMaterialParams
-  outbound write path (MaterialWriter) — the Filament draw
-  itself stays shell-side, named below when landed.
+  override store, the ExtraParams 0x80 per-face base material ids,
+  the override → base → sDefault resolve rule with the
+  effective-texture helpers, and the ModifyMaterialParams outbound
+  write path (MaterialWriter) — the Filament draw itself stays
+  shell-side, named below.
+  Survey: the base had no material model, no 0x4175 arm, no 0x80
+  ExtraParams handling, no ModifyMaterialParams writer, no
+  ObjectExtraParams/ObjectDelete builders, and Caps.WANTED lacked
+  ModifyMaterialParams (it had RenderMaterials). The Android trunk
+  carries the full chain (its GltfMaterial/MaterialWriter/0x4175
+  dispatch/0x80 params/ModifyMaterialParams) and was the port source;
+  the PC bridge's interim shader applies none of it.
+  Built: new `scene/GltfMaterial.kt` (GltfMaterial model +
+  parseAsset/parseGltf/toGltfJson + MaterialOverride +
+  parseOverridePayload + renderMaterialPayload/
+  parseRenderMaterialParams + ResolvedPbr + effective texture fns +
+  MAX_TES 45 + PARAMS_RENDER_MATERIAL 0x80 +
+  MAX_RENDER_MATERIAL_IDS 14); new `scene/MaterialWriter.kt`
+  (queueModify/queueApply/clear/buildRequest/flush,
+  MAX_MATERIAL_UPDATES 255); `scene/AssetFetcher.kt` gained
+  MaterialFetcher (ViewerAsset `/?material_id=<uuid>`, AT_MATERIAL
+  57, cache + failure memory); `scene/Objects.kt` SimObject gained
+  `materialIds: Map<Int, Uuid>` + `mediaTextureIds: List<Uuid>`;
+  `scene/SceneStore.kt` gained overrides map + `applyOverride`
+  (wholesale replace — unlisted faces' overrides nulled, per
+  viewer) + `overridesFor` + `withMaterials` + clear/kill cleanup;
+  `scene/ObjectDecoder.kt` gained the 0x80 arm in `parseExtraAt`
+  (malformed block drops the block, not the object) wired into both
+  full() and parseCompressed(); `net/Wire.kt` gained
+  `GenericStreamingMessage = high(31)`, `ObjectDelete = low(89)`,
+  `ObjectExtraParams = low(99)`; `net/Messages.kt` gained
+  `Incoming.GenericStreaming` + parse arm + builders `objectAdd`/
+  `objectExtraParams`/`objectDelete` (field-verified against
+  message_template.msg); `net/Caps.kt` WANTED gained
+  `ModifyMaterialParams`; `ViewerSession.kt` gained
+  `materialFetcher`, `materialWriter`, `materialUpdatesPending`/
+  `materialFlushNeeded` StateFlows, `unknownStreamingMethodsSeen`,
+  `onGenericStreaming` (0x4175 → `scene.applyOverride`), 
+  `resolveFaceMaterial`/`requestFaceMaterial`/
+  `queueFaceMaterialModify`/`queueFaceMaterialClear`/
+  `queueFaceMaterialApply`/`flushMaterialUpdates`, per-login
+  clearing of fetcher + writer.
+  Audit findings folded in before landing: **F266.1** (functional —
+  the 0x80 wire form is U8 count + sparse (te_idx, UUID) pairs,
+  max 14, NOT "U32 count + dense UUIDs"; verified against the
+  official viewer @ cf58687; parser/encoder/tests/SimObject
+  rewritten to the sparse form); **F266.2** (writer now accepts
+  the empty-gltf_json clear form and side −1); **F267.2**
+  (parseGltf now records a transform for every slot, identity
+  when texture-less); **F267.3** (flush() catches
+  IllegalArgumentException from a non-XML 200 reply and returns
+  false). **F267.1 and F268.1 were WITHDRAWN (F269.1/F269.2)** —
+  both claimed a template LLQuaternion is 4 floats; the message
+  system packs it as 12 bytes (viewer
+  lltemplatemessagebuilder.cpp addQuat: packToVector3,
+  sizeof(LLVector3); libomv PacketSourceGenerator:
+  LLQuaternion => 12, Quaternion(bytes, i, true), i += 12 —
+  re-verified in the local libomv tree). The 4-float "fixes"
+  applied to agentUpdate and objectAdd were live regressions and
+  were reverted before landing; the two new template-shape tests
+  now pin the correct 114-byte AgentUpdate (camera centre 57,
+  ControlFlags 109) and the packed rotation. **Lesson recorded:
+  a template-field size claim needs the message-system
+  implementation (builder or generated packet code), not the
+  type name.** The Android trunk's 3-float agentUpdate/objectAdd
+  rotations were correct all along — no trunk action there.
+  Live leg (local OpenSim): production login + **13 caps**
+  (ModifyMaterialParams newly offered by this OpenSim);
+  in-process chain on production code (LLClientView-shaped
+  ObjectUpdate with sparse 0x80 block → decoder → store →
+  0x4175 override wins over base). A prim carrying the 42-byte
+  sparse 0x80 block was seeded into the grid DB: OpenSim loaded
+  it ("Loaded 1 objects") and re-persisted it **byte-for-byte
+  identical** through a shutdown save cycle. A real
+  ModifyMaterialParams POST for the seed prim was **accepted
+  (200, success as integer 1)** — the flush at first read that
+  as a refusal (boolean-only success check), fixed live:
+  flush() now accepts boolean true OR integer 1, with tests
+  pinning both. A real ViewerAsset material fetch for a missing
+  id returned HTTP 404 and the failure was recorded (the
+  request path works live; no prim.mat asset exists on this
+  grid, so the envelope form — XML vs binary/notation — stays
+  unpinned). **OpenSim does not persist the override**: after
+  the accepted POSTs and a shutdown save cycle MatOvrd stayed
+  NULL and the grid log is silent — its handler answers success
+  without writing the override to the database (in-memory-only
+  at best); the 0x4175 echo is unobservable in this VM. Seed
+  removed; region back to 0 prims; final login healthy.
+  Seed gotcha, again: the seed template's DynAttrs='' (empty
+  string) throws InvalidCastException in DAMap.ReadXml and the
+  prim fails to load — DynAttrs AND sopanims must be NULL in
+  the seeded row (the U-27/U-28 first attempts hit the same
+  failure; the file template still carries ''). Fix the template
+  or UPDATE the row before restarting. VM replacement during
+  this landing wiped /etc (opensim unit gone) and SIGTERM'd a
+  suite run mid-compile — recovered via ensure-running.sh and
+  a fresh suite run; the killed run's partial log proves nothing.
+  Shell-side remainder: the Filament material application —
+  `materialFetcher` + `resolveFaceMaterial` +
+  `queueFaceMaterialModify/Clear/Apply` + `flushMaterialUpdates`
+  — for Android's view and the PC bridge on their next builds.
+  Android-trunk follow-ups (NOT fixed here): the trunk's 0x80
+  parse/encode/tests/live probe still implement the dense form
+  (F266.1) and its MaterialWriter still rejects the clear form
+  and side −1 (F266.2). Open: the real 0x4175 od-element form
+  from a sim (O267.6) and the material-asset envelope form
+  (O267.7) — both need a grid that serves real PBR materials;
+  the agentUpdate movement proof on a capable host (F268.1's
+  sim-side consequence was never in doubt after the withdrawal,
+  but no live movement run has happened in this VM).
 - **U-28 Grass rendering (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE.** The scene surface the shells
   render from is whole; the Filament draw itself stays
