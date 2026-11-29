@@ -137,6 +137,20 @@ class ViewerSession(
     /** People searches in flight, by the query id the grid answers under. */
     private val peopleWaits = SynchronizedMap<Uuid, CompletableDeferred<List<app.linkpoint.core.names.PeopleHit>>>()
 
+    /**
+     * Per-conversation unread counts and typing state (U-18), keyed by
+     * the IM session id the chat entries carry; see
+     * [app.linkpoint.core.im.ConversationStore] for the counting and
+     * typing rules. Shells read [app.linkpoint.core.im.ConversationStore.conversations]
+     * (or [unreadCount] / [totalUnreadCount]) and drive the read side
+     * through [setActiveConversation] and [markConversationRead].
+     */
+    val conversationStore = app.linkpoint.core.im.ConversationStore()
+
+    /** The conversation the shell currently has on screen, if it named one. */
+    private val _activeConversation = MutableStateFlow<Uuid?>(null)
+    val activeConversation: StateFlow<Uuid?> = _activeConversation
+
     /** Xfer file downloads (the mute list's transport today). */
     private val xfer = XferDownloader(send = { circuit?.send(it) })
 
@@ -212,7 +226,7 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); ownAppearance.onDisconnected()
-        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
+        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); conversationStore.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
             login = result
@@ -601,6 +615,7 @@ class ViewerSession(
                 val sessionId = e.body["session_id"] as? Uuid
                 if (sessionId != null) {
                     groupStore.forgetSession(sessionId)
+                    conversationStore.clearTyping(sessionId)
                     val reason = e.body["reason"]?.toString().orEmpty()
                     system(if (reason.isBlank()) "The chat session was closed" else "The chat session was closed: $reason")
                 }
@@ -878,9 +893,11 @@ class ViewerSession(
                 if (!imMuted(m)) {
                     groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
                     addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+                    noteConversationInbound(m)
                 }
             } else if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
                 addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+                noteConversationInbound(m)
             }
             19 -> if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
                 addChat(ChatEntry(nextId(), ChatKind.OBJECT_IM, m.fromAgentId, m.fromName, text, 1, null, false, clock()))
@@ -905,9 +922,14 @@ class ViewerSession(
             17 -> if (!imMuted(m)) {
                 groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
                 addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, clock()))
+                noteConversationInbound(m)
             }
-            // A session drop (18) about ourselves ends our side of it.
-            18 -> if (from == selfId) groupStore.forgetSession(m.sessionId)
+            // A session drop (18) about ourselves ends our side of it;
+            // nobody is typing in a session we have left.
+            18 -> if (from == selfId) {
+                groupStore.forgetSession(m.sessionId)
+                conversationStore.clearTyping(m.sessionId)
+            }
             22 -> { system("${m.fromName} offered you a teleport: $text"); _offers.update { it + PendingOffer.Lure(m.sessionId, m.fromName, text) } }
             // Group notices: 32 is a fresh push (announce it), 37 answers
             // our GroupNoticeRequest. Both feed the one notice store.
@@ -930,8 +952,18 @@ class ViewerSession(
                 nameStore.put(app.linkpoint.core.names.AgentName.fromFullName(from, m.fromName))
             }
             40 -> system("${m.fromName} declined your friendship offer")
-            38, 41 -> { system("${m.fromName} sent a friendship offer: $text"); _offers.update { it + PendingOffer.Friend(m.sessionId, m.fromName, text) } }
-            else -> Unit // typing indicators and the notice-attachment receipts (33/34) are not shown
+            38 -> { system("${m.fromName} sent a friendship offer: $text"); _offers.update { it + PendingOffer.Friend(m.sessionId, m.fromName, text) } }
+            // Typing indications (41 start / 42 stop, U-18): state for
+            // the conversation store, never chat text. (Dialog 41 was
+            // previously grouped with the friendship offer above —
+            // LibreMetaverse's InstantMessageDialog pins 41 as
+            // StartTyping and 38 alone as FriendshipOffered.) Our own
+            // indications, echoed back inside group sessions, are not
+            // shown either.
+            41, 42 -> if (from != selfId) {
+                conversationStore.noteTyping(m.sessionId, from, m.dialog == ImDialog.START_TYPING, clock())
+            }
+            else -> Unit // the notice-attachment receipts (33/34) and unhandled dialogs are not shown
         }
     }
 
@@ -944,6 +976,18 @@ class ViewerSession(
     private fun imMuted(m: Incoming.InstantMessage): Boolean =
         muteStore.isMuted(m.sessionId, null, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT) ||
             muteStore.isMuted(m.fromAgentId, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)
+
+    /**
+     * Feed an inbound conversation message to the conversation store
+     * (U-18): it counts as unread unless its conversation is the one
+     * the shell has on screen, and it clears the sender's typing
+     * indication in that conversation. Our own redistributed session
+     * copies never count.
+     */
+    private fun noteConversationInbound(m: Incoming.InstantMessage) {
+        if (m.fromAgentId == selfId) return
+        conversationStore.noteInbound(m.sessionId, m.fromAgentId, m.sessionId == _activeConversation.value, clock())
+    }
 
     /**
      * Apply a ChangeUserRights report (U-16), LibreMetaverse's rule: a
@@ -1190,6 +1234,54 @@ class ViewerSession(
         val sid = Messages.imSessionId(agentId, toId)
         circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, t))
         addChat(ChatEntry(nextId(), ChatKind.IM, toId, login!!.fullName, t, 1, sid, true, clock()))
+        conversationStore.noteOutbound(sid, clock())
+    }
+
+    // ---- conversations (U-18) ------------------------------------------------------------------------
+
+    /** The unread count of one conversation (its IM session id), 0 when nothing is pending. */
+    fun unreadCount(conversationKey: Uuid): Int = conversationStore.unreadIn(conversationKey)
+
+    /** The unread count across every conversation — the shell's total badge. */
+    val totalUnreadCount: Int get() = conversationStore.totalUnread
+
+    /**
+     * Name the conversation the shell has on screen (null when none).
+     * Naming one marks it read — opening a conversation is reading it —
+     * and while it stays active its incoming messages do not count as
+     * unread. Switching away re-arms counting for it.
+     */
+    fun setActiveConversation(key: Uuid?) {
+        _activeConversation.value = key
+        if (key != null) conversationStore.markRead(key)
+    }
+
+    /** Mark a conversation read without changing which one is active. */
+    fun markConversationRead(key: Uuid) = conversationStore.markRead(key)
+
+    /**
+     * Tell [toId] we started (or stopped) typing in our one-to-one
+     * conversation: an ImprovedInstantMessage with dialog 41/42 and no
+     * text, the shape LibreMetaverse's fully-specified send produces
+     * for typing. Fire-and-forget — the grid drops typing for offline
+     * recipients rather than storing it (OpenSim's offline filter), so
+     * there is nothing to confirm.
+     */
+    fun sendTyping(toId: Uuid, typing: Boolean) {
+        requireConnected()
+        val dialog = if (typing) ImDialog.START_TYPING else ImDialog.STOP_TYPING
+        circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, "", dialog = dialog))
+    }
+
+    /**
+     * The session form of [sendTyping]: typing inside a group or
+     * conference session, addressed to the session the way its other
+     * traffic is (see [groupChatIm]).
+     */
+    fun sendSessionTyping(sessionKey: Uuid, typing: Boolean) {
+        requireConnected()
+        val dialog = if (typing) ImDialog.START_TYPING else ImDialog.STOP_TYPING
+        circuit!!.send(groupChatIm(sessionKey, "", dialog, ByteArray(0)))
     }
 
     // ---- groups (U-14) ----------------------------------------------------------------------------
@@ -1221,6 +1313,7 @@ class ViewerSession(
         if (t.isEmpty()) return
         circuit!!.send(groupChatIm(groupId, t, ImDialog.SESSION_SEND, byteArrayOf(0)))
         addChat(ChatEntry(nextId(), ChatKind.IM, agentId, login!!.fullName, t, 1, groupId, true, clock()))
+        conversationStore.noteOutbound(groupId, clock())
     }
 
     /** Leave a group's chat session. */
@@ -1630,6 +1723,8 @@ class ViewerSession(
     private suspend fun watchdog() {
         while (currentCoroutineContext().isActive) {
             delay(watchdogIntervalMs)
+            // Expire stale typing indications (U-18) even while idle.
+            conversationStore.sweepTyping(clock())
             val c = circuit ?: continue
             if (_state.value == ConnectionState.CONNECTED && clock() - c.lastReceivedAt > silenceTimeoutMs) {
                 _notices.tryEmit(ViewerNotice.Disconnected("The simulator stopped responding"))

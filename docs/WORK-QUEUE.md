@@ -811,14 +811,56 @@ order.*
   capable host. Shells consume `ViewerSession.nameStore` + the
   resolver surface on their next builds; no shell changes in this
   chunk.
-- **U-18 unread counts and typing indicators (design §14) — IN
-  PROGRESS 2026-11-29 (main session).** Per-conversation unread
-  counts and typing state for IM conversations in the core: typing
-  rides the ImprovedInstantMessage dialogs 41/42 (StartTyping /
-  StopTyping, LibreMetaverse's InstantMessageDialog), unread counts
-  accumulate per conversation key (the IM session id ChatEntry
-  already carries) for the conversations shells render. Claim pushed
-  ahead of the implementation, per the U-14…U-17 pattern.
+- **U-18 unread counts and typing indicators (design §14) — LANDED
+  2026-11-29 (main session).** Typing rides the existing IM channel —
+  no new wire format: ImprovedInstantMessage dialogs 41
+  (StartTyping) / 42 (StopTyping) with empty text and bucket,
+  verified against message_template.msg, LibreMetaverse's
+  InstantMessageDialog and its send shape (session id = target XOR
+  agent for one-to-one, the session id for group sessions), and
+  OpenSim's InstantMessageModule (forwards 41/42; generates NO busy
+  response for a failed typing send — typing to an offline resident
+  is dropped, never stored; the offline store only keeps dialogs
+  0/4/9/32/37). New `core/im/ConversationStore.kt` (commonMain):
+  per-conversation unread counts + typing sets keyed by conversation
+  (one-to-one keyed by the IM session id, group sessions by their
+  session id — the key the chat model already carries); a message
+  counts unread unless the shell has that conversation active
+  (`setActiveConversation`, which also marks read);
+  `markConversationRead` clears a count; typing indications expire
+  after 10 s without refresh (a local choice — no source pins a
+  value; stops are authoritative) and a real message from a resident
+  clears their indication. ViewerSession exposes
+  `conversationStore`, `unreadCount(key)`, `totalUnreadCount`,
+  `setActiveConversation(key)`, `markConversationRead(key)`,
+  `sendTyping(toId, typing)` and `sendSessionTyping(sessionKey,
+  typing)`; the 10-second watchdog sweeps expired indications. BUG
+  FIXED on the way in: the inbound dispatch lumped dialog 41 into
+  the friendship-offer arm (`38, 41 ->`), so a typing start surfaced
+  as a phantom friendship offer; 41/42 now route to the store and 38
+  stands alone. Counts only accrue for messages that reach the chat
+  model — muted senders count for nothing; a session close clears
+  typing state. ChatterBoxSessionAgentListUpdates carries
+  participant and voice state, not typing (its real body is
+  `agent_updates` / `info` maps) — participant lists stay
+  U-14/GroupStore domain. Tests: ConversationStoreTest (8),
+  TypingCodecTest (5 — dialog values pinned, builder readback
+  field-by-field), ConversationSessionTest (scripted socket end to
+  end: unread accrual, active suppression, typing without chat/offer
+  side effects, message-clears-typer, group session counting, muted
+  sender counts nothing, outbound typing packet fields). Suite 576
+  (562 baseline + 14). Full commonMain linux_x64 native compile
+  clean. Live (local OpenSim): production login + the standing 12
+  caps; from the tester's real circuit the native helper sent
+  production-built StartTyping / plain IM / StopTyping to the
+  logged-out friend over the core's POSIX UDP actual (the U-15
+  transport pattern) — the simulator's answers cannot return in this
+  sandbox (standing VM policy), so the inbound legs rest on the
+  scripted-socket test and stay pending a capable host, as with
+  U-15…U-17. Shell follow-ups: IM surfaces show `conversationStore`
+  unread badges + typing lines, call `setActiveConversation` on
+  open/close and `sendTyping` from the composer; the PC app's IM tab
+  and the Android shell are list-only here today.
 - First native builds on a real toolchain machine (macOS for the Apple
   targets; Windows for mingwX64) — until then every native claim in
   this repo stays labelled unverified.
