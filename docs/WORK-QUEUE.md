@@ -158,6 +158,24 @@ order.*
    flake, re-run green alone). Remaining: step 5 first Apple
    compile; linuxArm64 libcurl bindings + compile (konan's
    aarch64 toolchain extraction fails in this sandbox).
+   **Native-compile verification + HTTP follow-ups CLAIMED
+   (main session at Joe's direction, 2026-11-29) — IN
+   PROGRESS:** the steps 5–7 landing compiled commonMain only;
+   the WinHTTP probe session (its BUILD-LOG.md) found konanc
+   2.4.21 rejects the `alloc<T> { value = ... }` idiom under
+   explicit imports, and the posixMain/mingwMain actuals
+   (UDP seam step 3) were never in a complete target compile.
+   This chunk runs full linux_x64 + mingw_x64 compiles over
+   every native source set (commonMain + nativeMain +
+   posixMain + linuxMain / mingwMain), fixes what surfaces,
+   executes the POSIX UDP actual on linux_x64, and lands
+   session 234's D1 (JVM scheme-check prefix require), D2
+   (redirect-downgrade contract KDoc), D3 (WinHTTP bare-host
+   path) and F233.1 (`toNSData()` KDoc). Session 234's O233.4
+   JVM-differential downgrade is NOT acted on: the probe
+   session's re-run (with `-Djava.net.preferIPv4Stack=true`)
+   passed 7/7 byte-identical, resolving it against the
+   downgrade (see the probe's jvm-conflict-note.txt).
 4. **XML seam** — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development, 2026-11-28) — `org.w3c.dom` parsing (XML-RPC login, LLSD XML) to a
    common parser or expect/actual. Design landed as docs/XML-SEAM-DESIGN.md (session 210): hand-rolled common `XmlLite` parser, no library, no expect/actual DOMs; Base64 moves with this seam. Implementation of the design's enabling chunk (migration-plan step 1) claimed by the main session at Joe's direction, 2026-11-28. Enabling chunk LANDED (main session, 2026-11-28): `XmlLite` + common `Base64` in commonMain; `Llsd` + `XmlRpc` + `LlsdDate` moved to commonMain (writers verbatim; readers on `XmlLite`; `Uuid` type swap, `NIL_UUID` = `Uuid.ZERO`). The design's open point 4 under-counted the value-model ripple — the jvmMain readers of LLSD uuid values convert at the boundary via `UuidBridge`: `ViewerSession.fetchInventoryFolder` (both directions), its event-body casts (GroupID / parcel OwnerID / MediaID — `SimEvent` bodies are EventQueue LLSD), `CentralBake.requestBake`, and the `MockGrid` inventory + `CentralBakeTest` fixtures. Tests: `llsdRoundTrip` / `llsdRejectsDoctype` ported to commonTest with a seam-level methodCall-identity test and a direct `parseResponse` fault test (the end-to-end originals stay in `LoginTest` — `LoginClient` is still jvmMain, so commonTest cannot call it), the design's Double vectors (1.0e-7, 1e20), RFC 4648 Base64 vectors, and a JVM parity test pinning the common codec against `java.util.Base64` (its MIME semantics probed against the JDK first). Lenient-UUID re-check (open point 3): no non-canonical UUID reaches `Llsd.parseXml` in tests or vectors. Live-verified against the local OpenSim (production login + caps seed fetch, 10 caps). Non-socket suite 417 tests — every seam test green; the single failure was `TextureTest.fetcherDownloadsDecodesAndRemembersFailures`, an intermittent load-dependent flake in code this seam does not touch (passed 3/3 in isolation immediately after). Recorded delta: `Llsd.parseXml(ByteArray)` decodes UTF-8 (the DOM path honoured the declaration's encoding; LLSD is UTF-8 and the String overload always forced it). Remaining (design steps 3–5): Login → commonMain, Windlight / CentralBake / VoiceSignaling moves, ViewerSession last; `LlsdBinary` separately on seams #1 + #6. (Step 2 — Caps + EventQueue → commonMain — LANDED with seam #3's step 3, main session, 2026-11-28; see that item's landing note.) Step 3 LANDED (main session, 2026-11-28 — the same chunk as seam #3's step 4): Login → commonMain (see item 3's landing note and the step-3 landing section in docs/XML-SEAM-DESIGN.md). Remaining (design steps 4–5): Windlight / CentralBake / VoiceSignaling moves, ViewerSession last; `LlsdBinary` separately on seams #1 + #6. Step 4 claimed by the main session at Joe's direction, 2026-11-28 (the same chunk as seam #3's step-4 remainder). Step 4 LANDED
    (main session, 2026-11-28): per-file gate audit — `Environment.kt`
