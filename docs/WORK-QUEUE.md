@@ -2043,6 +2043,7 @@ order.*
   (control-avatar draw, animesh bounds culling, settings enforcement,
   animesh UI, U-57 warning bar's animesh line) is follow-up, never
   faked. Next §14 entry: U-59 (in rank order after U-58).
+- **U-59 Lua scripting / automation (design §14) — IN PROGRESS 2026-11-30 (main session, U-59 builder).** Core side only, per Apple session 331 survey: Kotlin-native macro DSL in common code (full Lua cannot live in KMP common code; the DSL engine implements the macro API with a Lua-actual migration path) + macro settings + trusted/unsafe command sources (LSL channel OFF by default) + RLVa enforcement gate hooks (U-42). Shell side (automation script file, /lua console UI) stays shell-side.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
