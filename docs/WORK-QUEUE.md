@@ -1652,17 +1652,39 @@ order.*
   inventory, and the shell floater/editor/set picker are out of this core
   chunk's scope. Next §14 entry: U-53 Photo studio/poser — per
   Joe (DM msg 2458), U-53–U-67 in rank order after U-52.
-- **U-53 Photo studio: poser + photo tools (design §14) — IN PROGRESS (main
-  session, 2026-11-30).** Survey verdict (Apple loop session 293, full
-  Firestorm poser read — six files, 2,094 lines @ 4c731f55, refs saved in
-  the Apple goal): implementable — U-13 core DONE, U-30 landed; BONE_TABLE
-  has all 133 bones incl. the 30 finger bones; `AnimationPlayer.pose()` is
-  the hook; `SkinningBounds` takes the pose map, so an override applied at
-  the pose-map level flows to rigged-attachment skinning with no further
-  plumbing. Design decisions for this chunk (from the survey's findings):
-  F293.1 — the poser is an override map over `pose()` output (base-vs-delta
-  per joint, Firestorm's `FSJointPose` shape: target rotation = delta *
-  base, target position = delta + base, target scale = delta + baseScale),
+- **U-53 Photo studio: poser + photo tools (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `64bf57bc` (local `708c227`,
+  tree `38d3b852`), claim `f3e4882c`. Suite 955 → 986 (+31: 20
+  PoserTest + 6 PhotoToolsTest + 5 PoserSessionTest); native konanc
+  linux_x64 clean, 116 sources; live legs A+C green against the local
+  OpenSim.** The core side of §14's photo-studio entry: a pose model
+  over the AV-2 skeleton (bone-by-bone overrides incl. fingers, applied
+  at the AnimationPlayer pose-map level so rigged-attachment skinning
+  flows through SkinningBounds with no further plumbing), pose save/load
+  in a serial form (LLSD, per the survey), and the session surface
+  (ViewerSession poser verbs: set/clear bone overrides, save/load pose,
+  pose presets, legacy pose animation). Photo tools that are core-side:
+  the settings model for DoF / lens flare / vignette / motion blur /
+  B&W / shadow-distance-decoupled-from-draw-distance as typed values the
+  shell's Filament post-processing consumes (no rendering in core —
+  Filament is shell-side). Built: `scene/Poser.kt` (override map +
+  interpolation + mirror/clone/swap + undo/redo + T-pose + motion-state
+  capture + LLSD save/load), `scene/PhotoTools.kt` (settings model),
+  `Quat.conjugated()`/`inversed()` in `scene/Math.kt`,
+  `AnimationPlayer.playingStartedAt()`, `ViewerSession` poser surface
+  (`poser`, `posedPose()`, poser verbs, `photoSettings` StateFlow,
+  presets, `setLegacyPoseAnimation`). U-31 bounds verbs now read
+  `posedPose`.
+  Survey (Apple loop session 293, full Firestorm poser read — six files,
+  2,094 lines @ 4c731f55, refs saved in the Apple goal): implementable —
+  U-13 core DONE, U-30 landed; BONE_TABLE has all 133 bones incl. the
+  30 finger bones; `AnimationPlayer.pose()` is the hook; `SkinningBounds`
+  takes the pose map, so an override applied at the pose-map level flows
+  to rigged-attachment skinning with no further plumbing. Design
+  decisions for this chunk (from the survey's findings): F293.1 — the
+  poser is an override map over `pose()` output (base-vs-delta per joint,
+  Firestorm's `FSJointPose` shape: target rotation = delta * base,
+  target position = delta + base, target scale = delta + baseScale),
   NOT an additive-motion blender extension (the base has no additive
   concept); F293.2 — pose save is an LLSD record (per-joint deltas +
   motion states, versioned; no `.anim` encoder needed); F293.3 — motion
@@ -1674,7 +1696,35 @@ order.*
   U-61/U-66); BVH export is a follow-up (O293.5 — LLSD save first); the
   legacy pose-as-animation-UUID path (Firestorm `FSPose`) rides the
   existing AgentAnimation send. Wire: none — the poser sends only
-  ordinary AgentAnimation START/STOP.
+  ordinary AgentAnimation START/STOP. Survey corrections established in
+  this chunk and recorded in KDoc: scale overrides are saved but not
+  rendered (`JointPose` has no scale channel — stated, not hidden);
+  interpolation is exponential (time constant 0.25 s, snap at residual
+  < 1e-6 — a 300 ms wait is only ~70% converged, so live probes must
+  settle ~4 s); undo = whole-map snapshots bounded to 64; T-pose clears
+  undo; presets are named saved poses in-session (no invented joint
+  angles). Targeted run 31/31 green after three fixes found by it
+  (loadPose treated absent optional channels as malformed; posedPose
+  built its base joint without the rest-position fallback; a test
+  asserted -0.0 == 0.0 through data-class equals). Full suite 986:
+  run 1 and run 2 both 971 passing with 15 failures, all the known
+  scripted-handshake 30 s timeout flake under full-suite load (run 1
+  also had the known Offline unread-count race once); all five
+  affected classes pass in isolation (22/22). Live leg A (JVM, real
+  login + scripted socket): login ok, 13 caps; shoulder 90-degree
+  override moves the posed map and the spatial extents (max z 2.061 →
+  2.414); T-pose returns the avatar to its rest extents exactly;
+  save → clear → load round-trips the chest override; preset
+  save/load/delete; legacy pose animation START then STOP on the wire;
+  photo settings held (DoF focus 3.5 m, shadowFar 200 m). Live leg C
+  (native, same credentials): a real AgentAnimation START then STOP of
+  the pose animation (SIT_GENERIC) from the tester's live circuit, then
+  the restore. Honest limits: the sim's AvatarAnimation echo is unproven
+  live here (simulator→viewer UDP never arrives in this sandbox); the
+  Filament post-processing and the poser UI are shell-side; snapshot/
+  readback seam, BVH export, and orbit camera are follow-ups (U-61/
+  U-66 for the camera). Next §14 entry: U-54 Cross-device chat history
+  — per Joe (DM msg 2458), U-54–U-67 in rank order after U-53.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
