@@ -1225,7 +1225,80 @@ order.*
     `orphanedFolders` as a recovered-into-Lost-and-Found
     note; the recovered entries themselves already render
     from `inventory` under Lost and Found.
-- **U-30 Avatar attachments, incl. rigged (design §14) — IN PROGRESS (main session, 2026-11-29).** Core side: attachment-point table (0–55, HUD 31–38), attach/detach/rez verbs, per-avatar attachment store fed by AvatarAppearance + ObjectUpdate, rigged-mesh joint binding against the AV-2 skeleton. Shell-side Filament draw stays a follow-up.
+- **U-30 Avatar attachments, incl. rigged (design §14) — LANDED 2026-11-29
+  (main session), CORE SIDE. Remote main `e1176d30` (local `e84e29d`,
+  tree `863627d3`), claim `08d6262d`. Suite 823 → 851 (+28 attachment
+  tests: 12 codec + 11 store + 5 session); native konanc linux_x64
+  clean, 110 sources.** The core side of §14's attachments entry: the
+  attachment-point table 0–55 (LAD names, joints, groups; HUD 31–38),
+  attach/detach/rez verbs, per-avatar attachment store fed by
+  AvatarAppearance + ObjectUpdate, rigged-mesh joint binding against
+  the AV-2 skeleton — the Filament draw itself stays shell-side, named
+  below.
+  Survey: template ObjectAttach 112 / ObjectDetach 113 / ObjectDrop 114 /
+  RezSingleAttachmentFromInv 395 / RezMultipleAttachmentsFromInv 396 /
+  DetachAttachmentIntoInv 397 / CreateNewOutfitAttachments 398 (all
+  field-for-field from message_template.msg; Rotation is the 12-byte
+  packed LLQuaternion — the U-29 template-size lesson held); points
+  0–55 verified identical in the official viewer avatar_lad.xml @
+  cc3888cf and libomv's AttachmentPoint enum; attachments reach the
+  viewer via AvatarAppearance's AttachmentBlock (already parsed) and
+  ObjectUpdate (parentId = avatar local id, State byte = point, high
+  nibble); UpdateAttachment 331 / RemoveAttachment 332 are
+  sim→dataserver and never sent. Rigged mesh: LlMesh already decoded
+  skin + per-face weights; the core holds the resolved RigBinding, the
+  shell skins per frame.
+  Built: new `scene/Attachments.kt` (AttachmentPoint enum 0–55 +
+  `isHud` + `fromId`; AvatarAttachment record with the `rigResolved`
+  settled/never flag — O277.1: the shell calls requestAttachmentRig
+  only while it is false, then draws skinned when rig is non-null and
+  unrigged otherwise; RigBinding with `resolve(skin)` via
+  AvatarSkeleton.boneResolvingAlias; AttachmentStore with
+  applyAppearance wholesale + pending self-rez item-id matching,
+  applyObject merge, setRig/markRigResolved, removeObject/removeAgent/
+  clear, hudAttachments/worldAttachments); `net/Wire.kt` gained the
+  eight message ids (331/332 as never-send constants); `net/Messages.kt`
+  gained the seven builders + RezAttachment; `scene/SceneStore.kt`
+  gained applyAndReport + withAttachments + isAttachment;
+  `ViewerSession.kt` gained the attachments store, meshFetcher over
+  GetMesh2/GetMesh, the ObjectUpdate + AvatarAppearance hooks, per-login
+  clearing, verbs rezAttachment/rezAttachments/detachAttachment/
+  attachObject/detachObject/dropObject/createNewOutfitAttachments, and
+  requestAttachmentRig (returns false once settled; a failed fetch or a
+  skinless mesh settles the record with rig null).
+  Live (local OpenSim): login + 13 caps; in-process chain on production
+  code; native-helper ObjectAttach on a seeded prim proven grid-side
+  (prim left the world into inventory at point 6, assetType 6; sim log
+  "Updating asset for attachment 30e30e30..., attachpoint 6";
+  attachment ObjectUpdate parent=avatar, State 96 = point 6) and
+  ObjectDrop proven (in-scene update parent=0/state=0; prim back in the
+  world at 128,128,25 with LastAttachPoint 6 after a graceful-shutdown
+  save). Seed removed (prim rows + 7 U30 assets), region back to 0
+  prims, tester back to 12 items / 20 folders, final login healthy.
+  Live-leg findings now in the U-30 scratch record: local ids are
+  random-based per region start and re-allocated every login (a re-rez
+  mints a fresh group UUID too) — observe the id from the current
+  login's own ObjectUpdate stream, never reuse one; the LD_PRELOAD
+  shim is the observation route (strace/ptrace blocked); one process
+  per circuit; send within ~30 s of registering (the sim's 60 s
+  no-packets watchdog drops idle circuits); `systemctl stop` (SIGTERM)
+  kills dotnet without a region save — graceful shutdown is SIGINT to
+  the dotnet pid, not the sh wrapper. RezSingleAttachmentFromInv rests
+  on codec + session tests (no type-6 Object assets on this grid).
+  Suite notes: first full run 851 with 2 failures (known teleport
+  flake + an OfflineSessionTest unread-count race, passed 3/3
+  standalone); second run 851 with only the known teleport flake.
+  Shell-side remainder: Filament attachment draw — world attachments in
+  Pass 1 (skinned via RigBinding + AnimationPlayer poses), HUD points
+  31–38 in Pass 2 (orthographic, HudSafeRect, face/UV hit results);
+  rez/detach verbs + attachment store for the inventory/worn UI;
+  requestAttachmentRig for rigged draws. Open follow-ups: (1) the real
+  ObjectUpdate echo of an attach from a sim (undeliverable here);
+  (2) RezSingleAttachmentFromInv live rez needs a grid with real
+  type-6 Object assets; (3) HUD hit-testing is shell-side; (4) the
+  `avatarTexturesRequest` missing-trailing-NUL divergence (standing,
+  since U-26) is untouched. Next §14 entry: U-31 Pose-aware skinning
+  bounds (ABSENT).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
