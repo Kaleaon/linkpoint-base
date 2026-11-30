@@ -58,5 +58,13 @@ class SynchronizedMap<K, V> {
     /** Snapshots only — there is no live iterator (see D1). */
     fun keysSnapshot(): List<K> = synchronized(lock) { map.keys.toList() }
     fun valuesSnapshot(): List<V> = synchronized(lock) { map.values.toList() }
-    fun entriesSnapshot(): List<Map.Entry<K, V>> = synchronized(lock) { map.entries.toList() }
+    // Detached pairs, not live entries: on Kotlin/Native a HashMap entry
+    // is an EntryRef whose key/value access checks the map's modCount, so
+    // destructuring an entry after the lock is released throws
+    // ConcurrentModificationException under concurrent structural mutation
+    // (U-55 native live leg, kexe exit 134 in Circuit.maintenanceLoop).
+    // Materializing the key/value pairs under the lock keeps the snapshot
+    // detached on every target; Pair destructuring works identically at
+    // all call sites, and JVM behaviour is unchanged.
+    fun entriesSnapshot(): List<Pair<K, V>> = synchronized(lock) { map.entries.map { it.key to it.value } }
 }

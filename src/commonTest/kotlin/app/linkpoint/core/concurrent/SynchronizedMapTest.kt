@@ -67,7 +67,7 @@ class SynchronizedMapTest {
         map.clear()
         assertEquals(setOf("a", "b"), keys.toSet())
         assertEquals(setOf(1, 2), values.toSet())
-        assertEquals(mapOf("a" to 1, "b" to 2), entries.associate { it.key to it.value })
+        assertEquals(mapOf("a" to 1, "b" to 2), entries.associate { it.first to it.second })
         assertEquals(0, map.size)
     }
 

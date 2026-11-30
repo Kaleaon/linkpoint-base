@@ -744,7 +744,7 @@ class ViewerSession(
 
     private fun processPendingChildren() {
         if (teleportInFlight) return
-        val pending = pendingChildren.entriesSnapshot().associate { it.key to it.value }
+        val pending = pendingChildren.entriesSnapshot().associate { it.first to it.second }
         for ((key, code) in pending) {
             val ip = key.substringBeforeLast(":")
             val portStr = key.substringAfterLast(":")
