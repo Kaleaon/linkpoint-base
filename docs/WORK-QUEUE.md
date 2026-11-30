@@ -1781,6 +1781,44 @@ order.*
   Game controller — per Joe (DM msg 2458), U-55–U-67 in rank order
   after U-54.
 - **U-55 Game controller / joystick support (design §14) — IN PROGRESS (main
+  session, 2026-11-30).** Readiness read (main session, official viewer
+  @ cf586871, release 26.5): the capability PINS CLEANLY — the wire contract
+  and the viewer model are pinned from the Apple-loop session-295 survey
+  plus my own re-read of its refs (`llgamecontrol.h/.cpp`,
+  `message_template-26.5.msg`, `indra_constants.h`,
+  `llappviewer-gamecontrol.txt`). `GameControlData` High 33 (NotTrusted,
+  Zerocoded, unreliable) replaces deprecated `GameControlInput` High 32:
+  AgentData (AgentID, SessionID, Packet U8 seq wrapping 255→0, ActionMode
+  0 Avatar / 1 Mouselook / 2 Flycam / 3 Captive / 4 Cursor) + canonical Axes
+  (S16, ≤6: LEFTX/LEFTY/RIGHTX/RIGHTY/L_TRIG/R_TRIG) + Buttons (U32 mask,
+  SDL names SOUTH=0 … TOUCHPAD=20 … BUTTON_31=31) + ModeAxes (S16, per-mode
+  slot count: Avatar/Mouselook/Captive 5, Flycam 7, Cursor 6) + ModeButtons
+  (U32, bit = the canonical index the action is mapped to BY DEFAULT).
+  Device Options: per-axis multiplier (default 1), deadZone (default 2048,
+  max 16384), offset (default 0, max 16384); trigger-pair fan-out
+  (negative half → LEFT_TRIGGER, positive → RIGHT_TRIGGER). Default mode
+  mappings verbatim from `buildDefaultModeMappings` (Avatar Strafe LEFTX /
+  Advance LEFTY / Turn RIGHTX / Look RIGHTY / Fly TRIGGERS, invert Strafe /
+  Advance / Turn; Jump SOUTH, Crouch EAST, Toggle sit WEST, Toggle
+  mouselook START, Toggle flycam R_STICK; Mouselook + mouse clicks on the
+  shoulders; Cursor left stick drives the cursor; Flycam Truck/Dolly/Pan/
+  Tilt/Boom + Zoom out SOUTH / Zoom in NORTH / Orbit R_SHOULDER). Run
+  hysteresis 0.9 engage / 0.7 release; control-flag threshold 4096
+  (32768/8); keyboard translated at half (walk) / full (run) magnitude.
+  Send gating: only on change or resend, throttled to the server frame rate
+  (default 45 Hz, clamp [1,45]), only when the region advertises
+  SimulatorFeatures `GameControlEnabled`; resend backoff 100 ms ×4. LSL
+  `game_control` event + `PERMISSION_GAME_CONTROL` are server-side — the
+  core's half is the GameControlData send + mode state that drives them.
+  Scope (core side): input abstraction in commonMain (canonical model,
+  default mappings, semantic re-encoding, actions translation, wire
+  builder, gate, session verbs incl. run/crouch/sit) — per-platform
+  adapters (iOS GameController / Android gamepad / PC XInput-or-SDL) are
+  shell-side; no camera model in core (turn/look amplitudes exposed for
+  shells, U-61 follow-up); the base's `AgentControl.ALWAYS_RUN` (0x80000)
+  is a nudge bit, not a run flag — dropped as part of this chunk, run is
+  FAST_AT. Design + vectors: `~/workspace/linkpoint-u55/DESIGN.md`.
+- **U-55 Game controller / joystick support (design §14) — IN PROGRESS (main
   session, 2026-11-30).** Readiness survey: Apple session 295 (official viewer
   @ cf586871, release 26.5.1) pins the wire contract and the viewer model.
   `GameControlData` (High 33, NotTrusted, Zerocoded, unreliable) replaces
