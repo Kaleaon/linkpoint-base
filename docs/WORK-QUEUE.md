@@ -1650,8 +1650,31 @@ order.*
   sandbox); the AO richness proof is Joe on a real grid + a second
   viewer. ZHAO-II notecard import, reading Firestorm sets in place from
   inventory, and the shell floater/editor/set picker are out of this core
-  chunk's scope. Next §14 entry: U-53 Photo studio/poser (ABSENT) — per
+  chunk's scope. Next §14 entry: U-53 Photo studio/poser — per
   Joe (DM msg 2458), U-53–U-67 in rank order after U-52.
+- **U-53 Photo studio: poser + photo tools (design §14) — IN PROGRESS (main
+  session, 2026-11-30).** Survey verdict (Apple loop session 293, full
+  Firestorm poser read — six files, 2,094 lines @ 4c731f55, refs saved in
+  the Apple goal): implementable — U-13 core DONE, U-30 landed; BONE_TABLE
+  has all 133 bones incl. the 30 finger bones; `AnimationPlayer.pose()` is
+  the hook; `SkinningBounds` takes the pose map, so an override applied at
+  the pose-map level flows to rigged-attachment skinning with no further
+  plumbing. Design decisions for this chunk (from the survey's findings):
+  F293.1 — the poser is an override map over `pose()` output (base-vs-delta
+  per joint, Firestorm's `FSJointPose` shape: target rotation = delta *
+  base, target position = delta + base, target scale = delta + baseScale),
+  NOT an additive-motion blender extension (the base has no additive
+  concept); F293.2 — pose save is an LLSD record (per-joint deltas +
+  motion states, versioned; no `.anim` encoder needed); F293.3 — motion
+  blur has NO Filament built-in, so the core carries it as a setting the
+  shell implements with a custom post-process material, default off;
+  F293.4 — shadow distance maps cleanly (`shadowFar` + cascade splits,
+  independent of draw distance). Scope: the orbit-camera half is NOT in
+  this chunk (O293.3 — no orbit camera exists in the base; it overlaps
+  U-61/U-66); BVH export is a follow-up (O293.5 — LLSD save first); the
+  legacy pose-as-animation-UUID path (Firestorm `FSPose`) rides the
+  existing AgentAnimation send. Wire: none — the poser sends only
+  ordinary AgentAnimation START/STOP.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
