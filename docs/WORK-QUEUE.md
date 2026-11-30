@@ -1920,7 +1920,66 @@ order.*
   replacement; restored via ensure-running.sh). Next §14 entry: U-57
   (in rank order after U-56).
 - **FIX: `SynchronizedMap.entriesSnapshot()` native CME (follow-up to U-55) — LANDED 2026-11-30 (main session). Remote main `b836723c` (local `dd5db92`, tree `55111901`), claim `e3db712d` (local `097b369`).** U-55's native live leg found the native session crashing in `Circuit.maintenanceLoop` with `ConcurrentModificationException` at `HashMap.EntryRef.checkForComodification` (kexe exit 134, SIGABRT); the minimal native repro proved the mechanism — `entriesSnapshot()` returned live `EntryRef` views, destructured after the lock, so a concurrent structural mutation trips the native modCount check (88,031 CMEs in 10 s; keys/values 0). Fix: `entriesSnapshot()` now materializes detached `Pair`s under the lock (`Concurrent.kt:61`); the 5 `for ((k, v) in …)` call sites need no edit (Pair destructuring is identical), `ViewerSession.processPendingChildren` and the `SynchronizedMapTest` snapshot test change `.key`/`.value` → `.first`/`.second`. Verification: repro re-run **0 CMEs** (88,031 → 0); native live leg stayed alive through real traffic (login + 13 caps + the full 30 s handshake window with the resend loop running throughout — the grid log shows the resends arriving) with 0 CMEs in two runs, and an A/B run of the pre-fix klib reproduced the CME in the same window; full suite **1043 run, 28 failures — all the known scripted-handshake 30 s timeout flake** (byte-identical list to U-56); JVM live leg LIVE-LEG-OK on the fixed tree (real login, 13 caps, mode flips 64→128→64 m); konanc linux_x64 clean (120 sources). Honest limit: no native leg can complete `enterSimulator` in this VM — the handshake needs a simulator→viewer UDP packet (`AgentMovementComplete`) that this VM's network policy never delivers, so the native leg times out at 30 s after proving the fix; the U-55 leg never reached LEG-OK either (it died with the CME first). Next §14 entry: U-57 (in rank order after U-56).
-- **U-57 Render-others-as / avatar-complexity management (design §14) — IN PROGRESS 2026-11-30 (main session, U-57 builder).** Core side only, per Apple session 298 survey: ARC complexity calculator (official viewer formula verbatim) + per-avatar render-mode model + AvatarRenderInfo cap loop. Shell side (imposter billboards, jelly tint, texture-download suppression, banner) stays shell-side.
+- **U-57 Render-others-as / avatar-complexity management (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `484ee96d` (local `80e2b6c`,
+  tree `f1cf16d1`), claim `4e4d1e9d` (local `81cb583`). Suite 1043 → 1111
+  (+68: AvatarComplexity/RenderMode/AvatarRenderInfo + session/flags/mesh-cost);
+  konanc linux_x64 clean on the final tree (124 sources).** Readiness
+  survey Apple session 298 (F298.1–F298.6, O298.1–O298.6): Catznip's
+  per-avatar render modes; core owns the complexity value, the
+  per-avatar mode/exception model, and the pure render-mode decision;
+  shell owns the imposter draw, jelly tint, texture-download
+  suppression, and the warning bar. Built: `core/render/AvatarComplexity.kt`
+  (ARC calculator verbatim from llvoavatar/llvovolume — body parts 200/slot,
+  per-attachment clamp, mesh streaming-cost form, `LlMesh.costData` from the
+  header alone), `core/render/RenderMode.kt` (isTooComplex/isTooSlow/
+  isVisuallyMuted/shouldImpostor/computeUpdatePeriod/decideRender,
+  jellyColor, the five Catznip modes, `linkpoint-render-exceptions v1`
+  format, shouldNotifyRegion), `core/render/AvatarRenderInfo.kt` (GET
+  every 15 s, POST every 60 + 2/av, strict per-entry validation, S32_MAX
+  clamp), `core/render/AvatarComplexityGatherer.kt` (scene + appearance +
+  attachments, HUD excluded from the total); `Caps.WANTED` +=
+  `AvatarRenderInfo` (27); `TextureEntry` retains bump/shiny/media/texGen
+  (the media byte was parsed and discarded); `ObjectDecoder` 0x20 light
+  extra param → `SimObject.hasLight`; session surface
+  (`renderSettings`/`renderExceptions`/`avatarComplexity`/
+  `renderInfoRegion` flows, `renderDecisionFor`, `setAvatarRenderTime`,
+  `recomputeAvatarComplexity`, cap loop starts only when the cap is
+  offered). Decisions pinned in `~/workspace/linkpoint-u57/DESIGN.md`:
+  D57.1 per-avatar setting beats the mode switch, mute list beats
+  everything; D57.2 ONLY_SELF absolute for non-self, control avatars
+  exempt from both hiding modes; D57.3 POST eligibility proxied by
+  presence in the complexity map; D57.4 friendsAlwaysFull defaults ON;
+  D57.5 event-driven recompute (no frame clock in core); D57.6 skirt
+  proxied by the skirt local texture; D57.10 region notification is
+  shell-side via pure `shouldNotifyRegion`. Gaps F57.1–F57.10 recorded
+  in code (prim triangles, texture sizes, alpha pool, animated-object
+  flag, surface area, media face count, skirt proxy, visibility rank
+  needs U-61 camera, ART feed shell-side, header-only mesh costs).
+  Real catches before landing: the particle ARC term uses the PARTICLE
+  max age (`partMaxAge`, llvovolume.cpp:4329), not the system max age;
+  the weighted-mesh ×1.2 applies to animated rigged meshes too
+  (llvovolume.cpp:4179/4313 — golden corrected 1550 → 1610); a control
+  avatar over the limit IS too complex (llvoavatar.cpp:8817 — the
+  control-only-tooSlow rule lives in isVisuallyMuted, not isTooComplex).
+  Verification: targeted 68/68 green; full suite **1111 run, 28 failures
+  — all the known scripted-handshake 30 s timeout flake** (Offer 4,
+  Offline 3, Orphan 2, Poser 7, Profile 7, SkinningBounds 3,
+  TransactionHistory 2; zero U-57 failures; the 7 affected classes pass
+  in isolation, 35/35); JVM live leg LIVE-LEG-OK on the local OpenSim
+  (real login, 13 caps — no AvatarRenderInfo — official render defaults,
+  **zero render-info requests in a 20 s window past the GET interval**,
+  self stays FULL under a 99 ms ART feed and DO_NOT_RENDER, non-self
+  DO_NOT_RENDER → SILHOUETTE, ALWAYS_RENDER beats maxComplexity 1,
+  self tracked at complexity 0 with no POST entries). Honest limits:
+  the sim→viewer UDP replies never arrive in this VM, so no ObjectUpdate
+  ever reaches the live scene — the gatherer over real object/appearance
+  traffic is proven by the scripted-socket session test (2496 total:
+  2200 body parts + 296 attachment), not by the live leg; shell-side
+  remainder (imposter draw, jelly tint, download suppression, warning
+  bar, mode UI, settings persistence, exceptions floater, ART feed,
+  visibility rank) is follow-up, never faked. Next §14 entry: U-58
+  (in rank order after U-57).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
