@@ -1980,7 +1980,69 @@ order.*
   bar, mode UI, settings persistence, exceptions floater, ART feed,
   visibility rank) is follow-up, never faked. Next §14 entry: U-58
   (in rank order after U-57).
-- **U-58 Animesh (design §14) — IN PROGRESS 2026-11-30 (main session, U-58 builder).** Core side only, per Apple sessions 323/326 surveys: ObjectAnimation wire (High 30) + 0x70 extended-mesh detection (root flag, single-U32 LE payload, verified against llprimitive.cpp @ cf586871) + per-object animesh record (rig + pose) + ViewerSession surface. Shell side (control-avatar draw, animesh UI) stays shell-side.
+- **U-58 Animesh (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `2fe32317` (local `9942442`,
+  tree `6799cbda`), claim `ea66c2d6` (local `ab373ee`). Suite 1111 → 1136
+  (+25: Animesh store/settings + ObjectAnimation decode + 0x70 codec +
+  gatherer goldens + session feed); konanc linux_x64 clean on the final
+  tree (125 sources).** Independent animated objects attached to avatars
+  (Catznip's performance-budget concern is the ARC half): the linkset
+  root's 0x70 extended-mesh flag is the detector (single LE U32,
+  `LLExtendedMeshParams`, official viewer llprimitive.cpp @ cf586871
+  :2273–2285, re-verified live — see F328.5 note below); ObjectAnimation
+  (High 30) feeds the subject-generic AnimationPlayer keyed by the
+  object id; attached roots cost as control avatars (ARC +1250 base
+  term + 1000 surcharge, goldens 2770) and join the owner's total, never
+  the attachment list; in-world animeshes carry their own control cost
+  with no avatar total; the U-57 only-myself filter exempts them.
+  Built: `core/scene/Animesh.kt` (`ExtendedMeshParams`,
+  `AnimeshSettings` — viewer defaults, `AnimeshObject` with the
+  rigResolved settled/never signal, `AnimeshStore` flip-only on the
+  root flag); `net/Wire.kt` (`ObjectAnimation = high(30)`) +
+  `net/Messages.kt` (decode arm, Sender + AnimationList); `scene/Objects.kt`
+  (`SimObject.extendedMeshFlags`, `isAnimeshRoot`); `scene/ObjectDecoder.kt`
+  (0x70 branch in `parseExtraAt`, LE U32 via new `Bytes.u32At`, both Full
+  and Compressed paths, short/lying payload drops the block); `scene/SceneStore.kt`
+  (`linkRoot` — walks the linkset, stops at an avatar parent);
+  `render/AvatarComplexityGatherer.kt` (control-avatar bucketing,
+  `controlAvatarCost`); `ViewerSession.kt` (animesh store + settings
+  flow, `onMessage` detection hook — animesh parts skip the attachment
+  store — ObjectAnimation arm, `clear()`, `requestAnimeshRig`,
+  `animeshPose`, `animeshBounds`, `renderDecisionInputs` isControlAvatar
+  + complexity via `complexityFor`, control-avatar complexity map).
+  Apple companion session 328 deep-verified the in-progress code:
+  F328.3 applied (`renderDecisionInputs` reads complexity via
+  `complexityFor`, so a control avatar's own cap can fire);
+  F328.4 fixed (goldens were 1520/1500, omitting the +1250 base term —
+  correct 2770, and the attached test was internally inconsistent);
+  F328.5 REJECTED on verification (the 2273–2285 citation is correct:
+  live re-fetch byte-identical, blob 70026 bytes per the GitHub API;
+  lldatapacker.cpp lives at `indra/llmessage/`, packU32 at 446,
+  unpackU32 at 462 — both citations re-verified, not changed).
+  Targeted run caught three more before landing (all fixed): the store's
+  settle guard (setRig/markRigResolved returned true after settling),
+  the decoder's skip clamp (a lying entry length threw out of
+  `Bytes.skip` and dropped the whole object), and a session-test pose
+  assertion (the minimal .anim's joint has no keys, so the sampler
+  correctly yields no pose — the test now awaits the animation reaching
+  Entry). Verification: targeted 105/105; full suite 1136 run, 32
+  failures — all the known scripted-handshake 30 s timeout flake
+  (Offer 8, Offline 3, Orphan 2, Poser 7, Profile 7, SkinningBounds 3,
+  TransactionHistory 2), 35/35 in isolation, zero U-58 failures.
+  Live leg LIVE-LEG-OK vs local OpenSim: login ok, 13 caps, animesh
+  settings at defaults, store empty after login (grid sends no 0x70 —
+  the negative); scripted object traffic through the live session
+  proves detection, the ObjectAnimation feed (subject registered),
+  control cost 1020 (= 1000 surcharge + 0 unknown-mesh volume + 20
+  child — the viewer drops an unknown mesh's cost before the +1250
+  term), and ONLY_SELF exempting the animesh. Honest limits: detection
+  over real grid traffic rests on the scripted tests (OpenSim sends no
+  0x70); the control avatar has no avatar record; settings enforcement
+  is shell-side; a killed linkset child does not recompute (same
+  staleness class as U-57's attachment kills). Shell-side remainder
+  (control-avatar draw, animesh bounds culling, settings enforcement,
+  animesh UI, U-57 warning bar's animesh line) is follow-up, never
+  faked. Next §14 entry: U-59 (in rank order after U-58).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
