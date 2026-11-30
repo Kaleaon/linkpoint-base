@@ -22,6 +22,7 @@ import app.linkpoint.core.im.parseGotoUrlBucket
 import app.linkpoint.core.im.parseGroupInviteBucket
 import app.linkpoint.core.im.parseTaskOfferBucket
 import app.linkpoint.core.im.toRawBytes
+import app.linkpoint.core.input.*
 import app.linkpoint.core.model.*
 import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.money.MoneyTransactionType
@@ -412,6 +413,26 @@ class ViewerSession(
     private val _photoSettings = MutableStateFlow(PhotoSettings.DEFAULT)
     val photoSettings: StateFlow<PhotoSettings> get() = _photoSettings
 
+    /**
+     * Game controller / joystick support (U-55): the core input abstraction
+     * (see [app.linkpoint.core.input.GameControlEngine]). Shells feed
+     * canonical controller input through [feedGameControlInput]; the engine
+     * translates it into AgentUpdate control flags (merged with the keyboard
+     * flags in [setMovement]) and into GameControlData for scripts. The
+     * per-platform adapters (iOS GameController, Android gamepad APIs, PC
+     * XInput-or-SDL) are shell-side; the mode is shell-set
+     * ([setGameControlMode]). Cleared on connect / disconnect.
+     */
+    val gameControl: GameControlEngine = GameControlEngine(clock = clock)
+
+    /** Whether the current region advertises SimulatorFeatures `GameControlEnabled` (U-55 gate — fails closed). */
+    private val _gameControlEnabled = MutableStateFlow(false)
+    val gameControlEnabled: StateFlow<Boolean> get() = _gameControlEnabled
+
+    /** The latest controller-derived local-avatar actions (turn/look amplitudes, mouse/zoom/scroll, flycam channels) for shells (U-55). */
+    private val _gameControlActions = MutableStateFlow(GameControlActions())
+    val gameControlActions: StateFlow<GameControlActions> get() = _gameControlActions
+
     /** Named saved poses in this session (name → LLSD record); the shell owns the per-account file. */
     private val poserPresets = HashMap<String, Map<String, Any?>>()
 
@@ -481,7 +502,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
@@ -813,6 +834,14 @@ class ViewerSession(
                 // Voice gate: SimulatorFeatures are fetched per region
                 // entry; entering a region leaves the old region's voice.
                 launch { voice.onRegionEntered(seed) }
+                // Game-control gate (U-55): SimulatorFeatures are fetched
+                // per region entry; entering a region re-reads
+                // GameControlEnabled. Fails closed — a region that never
+                // answers leaves the gate shut and no GameControlData is
+                // ever sent (the engine's send deadline is left untouched
+                // while closed, so the first frame after the feature
+                // appears sends immediately).
+                launch { _gameControlEnabled.value = GameControlGate.fetch(http, seed) }
                 caps["ExtEnvironment"]?.let { url ->
                     launch {
                         try {
@@ -4090,6 +4119,7 @@ class ViewerSession(
         centralBake.onDisconnected()
         ownAppearance.onDisconnected()
         voice.onDisconnected()
+        gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
         jobs.forEach { it.cancel() }; jobs.clear()
         chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear()
         capsJob?.cancel()
@@ -4103,13 +4133,38 @@ class ViewerSession(
     }
 
     @Volatile private var controlFlags = 0L
+    /** The keyboard's share of [controlFlags] (setMovement); the controller's share is [controllerControlFlags]. */
+    @Volatile private var keyboardControlFlags = 0L
+    /** Whether the keyboard is running (fast + forward) — the keyboard's share of the run state. */
+    @Volatile private var keyboardRunning = false
+    /** The game controller's share of [controlFlags] (from [GameControlEngine.lastActions]). */
+    @Volatile private var controllerControlFlags = 0L
     @Volatile private var bodyYaw = 0f
     /** The way the avatar faces, in radians (0 faces east); the audio listener faces the same way. */
     val bodyYawRadians: Float get() = bodyYaw
 
     /**
+     * Merges the keyboard flags, the controller flags and the run state into
+     * [controlFlags]. Run is FAST_AT only (there is no ALWAYS_RUN flag —
+     * U-55, F295.1): it is set when the keyboard is running, or when the
+     * controller's analog run hysteresis is engaged, and only while a
+     * movement flag (forward/back/strafe) is present — the viewer's keyboard
+     * rule (fast only with forward != 0) generalised to strafe.
+     */
+    private fun recomputeControlFlags() {
+        var f = keyboardControlFlags or controllerControlFlags
+        val moving = f and (AgentControl.AT_POS or AgentControl.AT_NEG or AgentControl.LEFT_POS or AgentControl.LEFT_NEG) != 0L
+        if (moving && (keyboardRunning || gameControl.lastActions.isRunning)) f = f or AgentControl.FAST_AT
+        controlFlags = f
+    }
+
+    /**
      * Walk the avatar. [forward] and [strafe] are -1, 0 or 1 (strafe positive = left), [up] is 1 to
      * rise or -1 to descend when flying, and [yaw] is the heading in radians (0 faces +X, east).
+     * The keyboard flags are also fed to the game-control engine, so keyboard
+     * movement is mirrored into outgoing GameControlData exactly as the
+     * viewer's setExternalInput does (U-55) — a keyboard-only user still
+     * produces meaningful ModeAxes for scripts.
      */
     fun setMovement(forward: Int, strafe: Int, up: Int = 0, yaw: Float = bodyYaw, fly: Boolean = false, fast: Boolean = true) {
         var f = 0L
@@ -4117,17 +4172,98 @@ class ViewerSession(
         if (strafe > 0) f = f or AgentControl.LEFT_POS else if (strafe < 0) f = f or AgentControl.LEFT_NEG
         if (up > 0) f = f or AgentControl.UP_POS else if (up < 0) f = f or AgentControl.UP_NEG
         if (fly) f = f or AgentControl.FLY
-        if (fast && forward != 0) f = f or AgentControl.FAST_AT or AgentControl.ALWAYS_RUN
-        controlFlags = f
+        keyboardControlFlags = f
+        keyboardRunning = fast && forward != 0
+        gameControl.feedKeyboard(f, keyboardRunning)
+        recomputeControlFlags()
         bodyYaw = yaw
         if (_state.value == ConnectionState.CONNECTED) sendAgentUpdate()
     }
 
+    /**
+     * Game controller input (U-55). [axes] are the six normalised canonical
+     * axes in [-1, 1], SDL convention (stick up/left negative, triggers
+     * one-sided [0, 1]), in LEFTX/LEFTY/RIGHTX/RIGHTY/L_TRIG/R_TRIG order;
+     * [buttons] the pressed canonical buttons. The engine calibrates
+     * (multiplier / dead zone / offset), translates the input into
+     * AgentUpdate flags (merged with the keyboard flags) and GameControlData
+     * for scripts, and publishes the amplitudes on [gameControlActions] for
+     * shells. Sends an AgentUpdate immediately when connected, plus a
+     * GameControlData when one is due and the region gate is open.
+     */
+    fun feedGameControlInput(axes: List<Float>, buttons: Set<GameControlButton>) {
+        gameControl.feedNormalized(axes, buttons)
+        controllerControlFlags = gameControl.lastActions.controlFlags
+        _gameControlActions.value = gameControl.lastActions
+        recomputeControlFlags()
+        if (_state.value == ConnectionState.CONNECTED) {
+            sendAgentUpdate()
+            maybeSendGameControlData()
+        }
+    }
+
+    /** Sets the game-control mode (U-55). The mode is shell-set; the core never auto-derives CAPTIVE. */
+    fun setGameControlMode(mode: GameControlMode) {
+        gameControl.setMode(mode)
+        maybeSendGameControlData()
+    }
+
+    /** Feeds the shell's on-screen cursor position for Cursor mode (U-55). */
+    fun setGameControlCursorPosition(pixelX: Int, pixelY: Int, rectWidth: Int, rectHeight: Int) {
+        gameControl.setCursorPosition(pixelX, pixelY, rectWidth, rectHeight)
+        maybeSendGameControlData()
+    }
+
+    /** Feeds the hardware mouse buttons for Cursor mode (U-55). */
+    fun setGameControlCursorButtons(leftDown: Boolean, rightDown: Boolean) {
+        gameControl.setCursorButtons(leftDown, rightDown)
+        maybeSendGameControlData()
+    }
+
+    /**
+     * Sits the avatar on the ground (U-55): one AgentUpdate carrying
+     * SIT_ON_GROUND. The simulator latches the state transition on receipt;
+     * the bit rides exactly one AgentUpdate (a lost unreliable packet means
+     * the sit did not happen — the shell retries). Standing is [standUp].
+     */
+    fun sitOnGround() {
+        requireConnected()
+        sendAgentUpdate(AgentControl.SIT_ON_GROUND)
+    }
+
+    /** Stands the avatar up (U-55): one AgentUpdate carrying STAND_UP — same one-pulse rule as [sitOnGround]. */
+    fun standUp() {
+        requireConnected()
+        sendAgentUpdate(AgentControl.STAND_UP)
+    }
+
+    /** Asks to sit on a specific object (U-55, AgentRequestSit High 6). [offset] is the sit offset from the object's position. */
+    fun requestSitOnObject(targetId: Uuid, offset: FloatArray? = null) {
+        requireConnected()
+        val o = offset ?: floatArrayOf(0f, 0f, 0f)
+        circuit?.send(Messages.agentRequestSit(agentId, sessionId, targetId, o.getOrElse(0) { 0f }, o.getOrElse(1) { 0f }, o.getOrElse(2) { 0f }))
+    }
+
+    /**
+     * Sends a GameControlData when one is due (U-55): only when connected,
+     * only when the region gate ([gameControlEnabled]) is open — the gate
+     * check happens BEFORE the engine's send poll, so while unsupported the
+     * resend deadline is left untouched and the first frame after the feature
+     * appears sends immediately (the viewer's doFrame rule).
+     */
+    private fun maybeSendGameControlData() {
+        if (_state.value != ConnectionState.CONNECTED) return
+        if (!_gameControlEnabled.value) return
+        val state = gameControl.pollSend(clock()) ?: return
+        val packet = gameControl.nextPacket()
+        circuit?.send(Messages.gameControlData(agentId, sessionId, packet, state.mode.wire, state.axes, state.buttons, state.semanticAxes, state.semanticButtons))
+    }
+
     /** Keep the camera at our avatar so the simulator streams the objects around us. */
-    private fun sendAgentUpdate() {
+    private fun sendAgentUpdate(extraFlags: Long = 0L) {
         val p = _region.value?.position
         val x = p?.get(0) ?: 128f; val y = p?.get(1) ?: 128f; val z = p?.get(2) ?: 30f
-        circuit?.send(Messages.agentUpdate(agentId, sessionId, x, y, z, controlFlags = controlFlags, bodyYaw = bodyYaw))
+        circuit?.send(Messages.agentUpdate(agentId, sessionId, x, y, z, controlFlags = controlFlags or extraFlags, bodyYaw = bodyYaw))
     }
 
     /** The simulator tells us where our avatar is through ordinary object updates; follow it (not while seated on something). */
@@ -4143,6 +4279,10 @@ class ViewerSession(
         while (currentCoroutineContext().isActive) {
             followOwnAvatar()
             sendAgentUpdate()
+            // GameControlData resend backstop (U-55): the feed path sends on
+            // change; the loop covers the engine's resend schedule while the
+            // sticks are held still.
+            maybeSendGameControlData()
             delay(if (controlFlags != 0L) 100 else 1_000)
         }
     }

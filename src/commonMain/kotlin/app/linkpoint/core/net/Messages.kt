@@ -460,6 +460,63 @@ object Messages {
         return Outgoing(Msg.AgentUpdate, w.toByteArray(), false)
     }
 
+    /**
+     * Game controller state for scripts (GameControlData, High 33 — U-55).
+     * The packing is the official viewer's `sendGameControlData`
+     * (llappviewer.cpp @ cf586871): every value packed every message, no
+     * per-field diffing; trailing zero axes truncated; the Buttons block
+     * skipped entirely when zero; ModeAxes truncated per the mode's slot
+     * count (the server computes its own expected count from the mode);
+     * ModeButtons skipped when zero; the server zeroes anything not packed.
+     * [packet] is the per-message U8 sequence (wraps after 255) the server
+     * uses to ignore late/out-of-order arrivals; [mode] is the ActionMode
+     * (0 Avatar, 1 Mouselook, 2 Flycam, 3 Captive, 4 Cursor); [axes] the
+     * canonical S16 values (≤6, LEFTX/LEFTY/RIGHTX/RIGHTY/L_TRIG/R_TRIG);
+     * [modeAxes] the semantic S16 values in the mode's slot order.
+     * Unreliable, like the viewer's send (it resends on its own schedule).
+     * Send-only: there is no parse arm — the simulator never sends this.
+     * Zerocoded in the template, but like every other zerocoded-template
+     * builder here (e.g. AvatarAppearance) it goes out through
+     * [Circuit.send]'s plain encode — the base never zero-encodes outbound
+     * packets, and the live legs pass (F55.3).
+     */
+    fun gameControlData(
+        agentId: Uuid, sessionId: Uuid, packet: Int, mode: Int,
+        axes: List<Int>, buttons: Long, modeAxes: List<Int>, modeButtons: Long,
+    ): Outgoing {
+        val w = agentData(agentId, sessionId).u8(packet and 0xFF).u8(mode and 0xFF)
+        var n = axes.size
+        while (n > 0 && axes[n - 1] == 0) n--
+        w.u8(n)
+        for (i in 0 until n) w.s16(axes[i])
+        if (buttons != 0L) {
+            w.u8(1).u32(buttons)
+        } else {
+            w.u8(0)
+        }
+        var m = modeAxes.size
+        while (m > 0 && modeAxes[m - 1] == 0) m--
+        w.u8(m)
+        for (i in 0 until m) w.s16(modeAxes[i])
+        if (modeButtons != 0L) {
+            w.u8(1).u32(modeButtons)
+        } else {
+            w.u8(0)
+        }
+        return Outgoing(Msg.GameControlData, w.toByteArray(), false)
+    }
+
+    /**
+     * Ask to sit on an object (AgentRequestSit, High 6 — U-55): AgentData +
+     * TargetObject (TargetID + Offset). The sit-on-ground and stand-up
+     * verbs are AgentUpdate control flags (SIT_ON_GROUND / STAND_UP), not
+     * messages; this one is for sitting on a specific object.
+     */
+    fun agentRequestSit(agentId: Uuid, sessionId: Uuid, targetId: Uuid, offsetX: Float = 0f, offsetY: Float = 0f, offsetZ: Float = 0f): Outgoing {
+        val w = agentData(agentId, sessionId).uuid(targetId).vec3(offsetX, offsetY, offsetZ)
+        return Outgoing(Msg.AgentRequestSit, w.toByteArray(), true)
+    }
+
     /** chatType: 0 whisper, 1 normal, 2 shout. */
     fun chatFromViewer(agentId: Uuid, sessionId: Uuid, text: String, chatType: Int, channel: Int) =
         Outgoing(Msg.ChatFromViewer, agentData(agentId, sessionId).str2(text).u8(chatType).s32(channel).toByteArray(), true)

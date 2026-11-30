@@ -43,6 +43,10 @@ object Msg {
     val SoundTrigger = high(29)
     /** Per-face material overrides (GenericStreamingMessage, High 31): Method U16 + Data Variable 2; method 0x4175 carries the overrides. */
     val GenericStreamingMessage = high(31)
+    /** Game controller state for scripts (GameControlData, High 33, NotTrusted, Zerocoded, unreliable — U-55). Send-only: no parse arm. */
+    val GameControlData = high(33)
+    /** The deprecated predecessor (GameControlInput, High 32): the template says "remove once all simulators support GameControlData". Never sent — kept so the wire table is complete. */
+    val GameControlInput = high(32)
     val ObjectAdd = medium(1)
     val MultipleObjectUpdate = medium(2)
     val RequestMultipleObjects = medium(3)
@@ -329,6 +333,8 @@ class WireWriter {
     fun u8(v: Int) = apply { out.writeByte(v and 0xFF) }
     fun bool(v: Boolean) = u8(if (v) 1 else 0)
     fun u16(v: Int) = apply { out.writeByte(v and 0xFF); out.writeByte((v ushr 8) and 0xFF) }
+    /** A signed 16-bit field, little-endian (GameControlData axis values). */
+    fun s16(v: Int) = u16(v and 0xFFFF)
     fun u32(v: Long) = apply { for (s in 0..24 step 8) out.writeByte(((v ushr s) and 0xFF).toInt()) }
     fun s32(v: Int) = u32(v.toLong() and 0xFFFFFFFFL)
     fun u64(v: Long) = apply { for (s in 0..56 step 8) out.writeByte(((v ushr s) and 0xFF).toInt()) }
@@ -400,7 +406,17 @@ class WireReader(bytes: ByteArray) {
     }
 }
 
-/** Bits of AgentUpdate.ControlFlags. */
+/**
+ * The 32 AGENT_CONTROL_* bits, verbatim from the official viewer's
+ * indra_constants.h:290–357 (@ cf586871, post-26.5-release). The base used
+ * to carry only 9 of them — and its tenth, ALWAYS_RUN = 0x80000L, was not a
+ * viewer flag at all: bit 19 is AGENT_CONTROL_NUDGE_AT_POS, and there is no
+ * ALWAYS_RUN anywhere in the viewer (F295.1). "Always run" is a client-side
+ * setting; run on the wire is just FAST_AT, driven by the game-control
+ * 0.9/0.7 stick-magnitude hysteresis (U-55). ALWAYS_RUN is deleted here,
+ * not deprecated: every fast AgentUpdate the base sent before this carried a
+ * spurious nudge impulse bit alongside FAST_AT.
+ */
 object AgentControl {
     const val AT_POS = 0x1L
     const val AT_NEG = 0x2L
@@ -408,7 +424,30 @@ object AgentControl {
     const val LEFT_NEG = 0x8L
     const val UP_POS = 0x10L
     const val UP_NEG = 0x20L
+    const val PITCH_POS = 0x40L
+    const val PITCH_NEG = 0x80L
+    const val YAW_POS = 0x100L
+    const val YAW_NEG = 0x200L
     const val FAST_AT = 0x400L
+    const val FAST_LEFT = 0x800L
+    const val FAST_UP = 0x1000L
     const val FLY = 0x2000L
-    const val ALWAYS_RUN = 0x80000L
+    const val STOP = 0x4000L
+    const val FINISH_ANIM = 0x8000L
+    const val STAND_UP = 0x10000L
+    const val SIT_ON_GROUND = 0x20000L
+    const val MOUSELOOK = 0x40000L
+    const val NUDGE_AT_POS = 0x80000L
+    const val NUDGE_AT_NEG = 0x100000L
+    const val NUDGE_LEFT_POS = 0x200000L
+    const val NUDGE_LEFT_NEG = 0x400000L
+    const val NUDGE_UP_POS = 0x800000L
+    const val NUDGE_UP_NEG = 0x1000000L
+    const val TURN_LEFT = 0x2000000L
+    const val TURN_RIGHT = 0x4000000L
+    const val AWAY = 0x8000000L
+    const val LBUTTON_DOWN = 0x10000000L
+    const val LBUTTON_UP = 0x20000000L
+    const val ML_LBUTTON_DOWN = 0x40000000L
+    const val ML_LBUTTON_UP = 0x80000000L
 }
