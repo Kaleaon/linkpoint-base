@@ -1919,6 +1919,7 @@ order.*
   re-ran clean) and took OpenSim down (unit gone after a VM
   replacement; restored via ensure-running.sh). Next §14 entry: U-57
   (in rank order after U-56).
+- **FIX: `SynchronizedMap.entriesSnapshot()` native CME (follow-up to U-55) — IN PROGRESS 2026-11-30 (main session).** U-55's native live leg found the native session crashing in `Circuit.maintenanceLoop` with `ConcurrentModificationException` at `HashMap.EntryRef.checkForComodification` (kexe exit 134, SIGABRT); minimal native repro (`~/workspace/linkpoint-u55/ReproEntries.kt`) proves the mechanism — `entriesSnapshot()` returns live `EntryRef` views, destructured after the lock is released, so a concurrent structural mutation trips the native modCount check (88,031 CMEs in 10 s; keys/values 0). JVM is unaffected (`HashMap.Node` has no check-on-access), which is why the JVM suite and all JVM live legs stay green. Fix: materialize detached `Pair`s under the lock in `entriesSnapshot()` and update the 6 call sites (`Circuit.resend`, `Xfer.clear`, `ParticleScene` ×2, `ConversationStore.sweepTyping`, `ViewerSession.processPendingChildren`) + `SynchronizedMapTest.kt:64`. Verification owed: repro 0 CMEs, native live leg alive through real traffic, full suite once, konanc linux_x64 clean.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
