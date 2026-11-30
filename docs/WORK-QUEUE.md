@@ -1780,6 +1780,47 @@ order.*
   archive file + history UI are still to come. Next §14 entry: U-55
   Game controller — per Joe (DM msg 2458), U-55–U-67 in rank order
   after U-54.
+- **U-55 Game controller / joystick support (design §14) — IN PROGRESS (main
+  session, 2026-11-30).** Readiness survey: Apple session 295 (official viewer
+  @ cf586871, release 26.5.1) pins the wire contract and the viewer model.
+  `GameControlData` (High 33, NotTrusted, Zerocoded, unreliable) replaces
+  deprecated `GameControlInput` (High 32): AgentData (AgentID, SessionID,
+  Packet U8 sequence wrapping after 255, ActionMode U8: 0 Avatar, 1 Mouselook,
+  2 Flycam, 3 Captive, 4 Cursor) + Axes Variable (S16, canonical 6: LEFTX,
+  LEFTY, RIGHTX, RIGHTY, LEFT_TRIGGER, RIGHT_TRIGGER) + Buttons Variable
+  (U32 mask, SDL naming: 0 SOUTH … 20 TOUCHPAD … 31) + ModeAxes Variable
+  (S16, semantic slots: Avatar/Mouselook/Captive 5 STRAFE/ADVANCE/TURN/LOOK/
+  RISE, Flycam 7 TRUCK/DOLLY/PAN/TILT/BOOM/ROLL/ZOOM, Cursor 6
+  CURSOR_DX/DY/PX/PY/NX/NY with [0,1] → [0,32767]) + ModeButtons Variable
+  (U32, bit index = default-mapped canonical button index). Packing
+  (sendGameControlData): every value every message, trailing zero axes
+  truncated, Buttons block skipped when zero, ModeAxes truncated per the
+  mode's slot count, server zeroes unpacked values. Send gating: only on
+  change or resend, throttled to the server frame rate (default 45 Hz),
+  and only when the region advertises `GameControlEnabled` in
+  SimulatorFeatures. Viewer model (`llgamecontrol.h/.cpp`): per-device
+  Options (multiplier default 1, dead zone default 2048 of 32767, max
+  16384, offset max 16384), trigger-pair fan-out, per-mode ModeMappings
+  with invert flags (Avatar/Mouselook/Flycam invert Strafe, Advance,
+  Turn by default), speed factor [0.5, 2.0] default 1.0; translation
+  (`computeAgentActions`): AXIS_THRESHOLD 32768/8, run hysteresis engage
+  > 0.9 / release < 0.7 of full deflection, walking = half deflection,
+  running = full; Jump = AGENT_CONTROL_UP_POS, Crouch = UP_NEG, Stand up
+  = STAND_UP, one-shot toggles fire on press edges only; keyboard input
+  is translated too (`setExternalInput`: half magnitude walk, full run).
+  Fixes owed first: F295.1 `AgentControl.ALWAYS_RUN = 0x80000L` is NOT a
+  viewer flag — bit 19 is AGENT_CONTROL_NUDGE_AT_POS, so `setMovement`
+  fast currently sends FAST_AT | NUDGE_AT_POS; F295.2 the base's
+  AgentControl covers 9 of 32 bits (YAW/PITCH, MOUSELOOK, STAND_UP,
+  SIT_ON_GROUND, STOP, LBUTTON_DOWN/UP, ML_LBUTTON_DOWN/UP missing).
+  Scope: core input abstraction + session surface in commonMain (one
+  canonical input model feeding BOTH the AgentUpdate flags and
+  GameControlData, F295.4); shells own the platform adapters (Android
+  gamepad APIs, PC XInput, iOS GameController framework). Live-proof
+  limit (F295.5): local OpenSim 0.9.3.0 has no GameControlData, so the
+  server half rests on protocol tests; the local grid proves the client
+  half (analog input driving AgentUpdate + the gate reading
+  GameControlEnabled absent).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
