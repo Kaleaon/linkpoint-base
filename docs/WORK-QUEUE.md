@@ -1725,12 +1725,16 @@ order.*
   readback seam, BVH export, and orbit camera are follow-ups (U-61/
   U-66 for the camera). Next §14 entry: U-54 Cross-device chat history
   — per Joe (DM msg 2458), U-54–U-67 in rank order after U-53.
-- **U-54 Cross-device chat history (design §14) — IN PROGRESS (main
-  session, 2026-11-30).** Readiness read (main session, official viewer
-  @ cf586871, release 26.5.1): the capability PINS CLEANLY — the §14
-  entry's "no capability is known yet" is stale. `llchatservicehistory`
-  + `llchatservicehistorycore` (ChatService direct-IM history sync and
-  stitched reads): caps `PersistentChatConversationsRequest` (GET — LLSD
+- **U-54 Cross-device chat history (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `e014f7cc` (local `c11e560`,
+  tree `750c1fd5`), claim `ef0f5a12`. Suite 986 → 1004 (+18: 15
+  ChatHistoryTest + 3 ChatHistorySessionTest); native konanc
+  linux_x64 clean, 118 sources; live leg green against the local
+  OpenSim.** The core side of §14's cross-device-chat-history entry:
+  the official viewer 26.5 ChatService (llchatservicehistory +
+  llchatservicehistorycore @ cf586871, release 26.5.1) — the §14
+  entry's "no capability is known yet" was stale; the capability
+  PINS CLEANLY. Caps `PersistentChatConversationsRequest` (GET — LLSD
   array of conversation rows: conversation_type direct/group/adhoc,
   conversation_id, other_participant_id, last_msg_id) and
   `PersistentChatHistoryRequest` (POST {conversation_id, limit 100,
@@ -1738,14 +1742,44 @@ order.*
   array ≤ 100, strictly descending UUIDv1 keys). Conversation id =
   min-UUID + "_" + max-UUID; rows carry msg_id (UUIDv1), from_id,
   from_name ≤ 256, message ≤ 1024, dialog in {0,3,4,20,22,26,38},
-  created_at ISO (offset-less = UTC). Dedup by service ID + plaintext
-  occurrence with receipt/local clock windows (lead 5 s, delay 60 s,
-  skew 59 s); merge = union by service ID, interleave by timestamp.
-  Pacing 2.1 s, timeout 30 s, no HTTP retries, 429 → 120 s, list
-  refresh hourly; per-resident CSV archive `chat_service_<uuid>.csv`
-  is the durable form (shell owns the file, core the model + format).
-  Scope: 1:1 direct messages only (group/adhoc validated and ignored);
-  muted residents never sync; transcript consent gates presentation.
+  created_at ISO (offset-less = UTC). Whole page invalidates on any
+  bad row; rows at/below the deletion cutoff are suppressed, not
+  flagged. Dedup by service ID + plaintext occurrence with
+  receipt/local/sent clock windows (lead 5 s, delay 60 s, skew 59 s);
+  merge = union by service ID, interleave by timestamp, service first
+  on ties. Pacing 2.1 s, timeout 30 s, no HTTP retries, 429 → 120 s,
+  list refresh hourly; per-resident CSV archive
+  `chat_service_<uuid>.csv` is the durable form (shell owns the file,
+  core the model + format). Scope: 1:1 direct messages only
+  (group/adhoc validated and ignored); muted residents never sync;
+  transcript consent gates presentation.
+  Built: new `im/ChatHistory.kt` (TimeUuidKey parse/format/order,
+  directConversationId, created_at normalization, list/page LLSD
+  validation, CSV format + incremental reader, sameOccurrence /
+  filterDuplicates / mergeHistoryRows / interleaveHistory,
+  ChatHistoryStore), new `im/ChatHistoryClient.kt` (fetchList /
+  fetchPage, 2.1 s pacing, one retry after 5 s, 429 gate), Caps
+  gained both caps, `ChatEntry.history`, `ViewerSession` history
+  surface (`chatHistoryStore` / `chatHistoryClient`,
+  `syncChatHistoryAtLogin` / `syncChatHistoryResident` /
+  `requestChatHistory` / `chatHistoryEntries` /
+  `recordChatHistoryLive`, live recording in the dialog-0 1:1 arm
+  and in `sendInstantMessage`). Deliberate divergences from the
+  viewer, in KDoc: no plaintext log (so the legacy minute-window
+  match is out of scope by design), UUID-only sender identity, the
+  full local-echo DP instead of the viewer's band-limited one, the
+  store cleared per login with the shell owning the on-disk archive.
+  Live leg (local OpenSim, `linkpoint-u54/live-run.log`): production
+  login as Linkpoint Tester, 13 caps fetched — the grid offers
+  neither history cap — session connected, caps settled; after 25 s
+  the store is empty, the stitched view is empty, an explicit
+  `requestChatHistory` is a no-op, and 0 `PersistentChat` URLs were
+  requested. Honest limit: the server half rests on the protocol
+  tests + the scripted-socket session test; a live fetch against a
+  grid that offers the caps is unproven here, and the shell-side
+  archive file + history UI are still to come. Next §14 entry: U-55
+  Game controller — per Joe (DM msg 2458), U-55–U-67 in rank order
+  after U-54.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
