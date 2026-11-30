@@ -85,6 +85,7 @@ object ObjectDecoder {
                         profileBegin * CUT, (50000 - profileEnd) * CUT, hollow * CUT,
                     ),
                     textures = TextureEntry.parse(te), materialIds = ex.materialIds, sculpt = ex.sculpt, hasFlexible = ex.flexible,
+                    hasLight = ex.hasLight,
                     text = text.ifEmpty { null }, particles = if (ps.isNotEmpty()) ParticleParams.parse(ps)?.takeIf { !it.isNull } else null,
                     updateFlags = flags,
                     sound = sound(soundId, soundGain, soundFlags, soundRadius, soundOwner),
@@ -194,6 +195,7 @@ object ObjectDecoder {
                     tx * 0.01f, ty * 0.01f, rev * 0.015f + 1f, sk * 0.01f, pb * CUT, (50000 - pe) * CUT, ph * CUT,
                 ),
                 textures = te, materialIds = ex.materialIds, sculpt = ex.sculpt, hasFlexible = ex.flexible, text = text?.ifEmpty { null },
+                hasLight = ex.hasLight,
                 particles = particles, updateFlags = updateFlags, sound = sound,
             )
         } catch (_: IndexOutOfBoundsException) {
@@ -206,13 +208,20 @@ object ObjectDecoder {
         if (id.mostSignificantBits == 0L && id.leastSignificantBits == 0L) null
         else ObjectSound(id, gain.coerceIn(0f, 1f), flags, radius.coerceAtLeast(0f), owner)
 
-    private class Extra(val sculpt: SculptInfo?, val flexible: Boolean, val materialIds: Map<Int, Uuid> = emptyMap())
+    private class Extra(
+        val sculpt: SculptInfo?,
+        val flexible: Boolean,
+        val materialIds: Map<Int, Uuid> = emptyMap(),
+        /** The object carries a light extra param (0x20); the light adds 500 to its render cost. */
+        val hasLight: Boolean = false,
+    )
 
     private fun parseExtra(b: ByteArray): Extra = if (b.isEmpty()) Extra(null, false) else parseExtraAt(Bytes(b))
 
     private fun parseExtraAt(c: Bytes): Extra {
         var sculpt: SculptInfo? = null
         var flexible = false
+        var hasLight = false
         var materialIds: Map<Int, Uuid> = emptyMap()
         val count = c.u8()
         repeat(count) {
@@ -220,6 +229,11 @@ object ObjectDecoder {
             val len = c.u32().toInt()
             when (type) {
                 0x10 -> flexible = true
+                // ExtraParamType.Light (LibreMetaverse EnumsPrimitive.cs):
+                // a light block is present; its contents are not decoded
+                // (the light's parameters live in the block), only the
+                // presence, which is what the render-cost path needs.
+                0x20 -> hasLight = true
                 0x30, 0x60 -> if (len >= 17) { val at = c.pos; sculpt = SculptInfo(c.uuidAt(at), c.byteAt(at + 16)) }
                 // Per-face base material ids (LLRenderMaterialParams:
                 // U8 count + sparse (U8 te_idx, UUID) pairs, max 14).
@@ -230,7 +244,7 @@ object ObjectDecoder {
             }
             c.skip(len)
         }
-        return Extra(sculpt, flexible, materialIds)
+        return Extra(sculpt, flexible, materialIds, hasLight)
     }
 
     private fun motionBlock(m: ByteArray): Pair<Vec3?, Quat?> {

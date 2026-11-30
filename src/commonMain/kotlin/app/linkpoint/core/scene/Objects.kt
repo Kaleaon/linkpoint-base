@@ -70,6 +70,8 @@ data class SimObject(
     val mediaTextureIds: List<Uuid> = emptyList(),
     val sculpt: SculptInfo? = null,
     val hasFlexible: Boolean = false,
+    /** The object carries a light extra param (ExtraParamType.Light, 0x20); the light adds 500 to its render cost. */
+    val hasLight: Boolean = false,
     val text: String? = null,
     val particles: ParticleParams? = null,
     val updateFlags: Long = 0,

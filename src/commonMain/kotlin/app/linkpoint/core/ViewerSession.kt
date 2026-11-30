@@ -29,6 +29,7 @@ import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.money.MoneyTransactionType
 import app.linkpoint.core.money.TransactionFlags
 import app.linkpoint.core.net.*
+import app.linkpoint.core.render.*
 import app.linkpoint.core.scene.ObjectDecoder
 import app.linkpoint.core.scene.AoEngine
 import app.linkpoint.core.scene.AoSet
@@ -457,6 +458,50 @@ class ViewerSession(
     private val _loginFirstLogin = MutableStateFlow<Boolean?>(null)
     val loginFirstLogin: StateFlow<Boolean?> get() = _loginFirstLogin
 
+    /**
+     * Render-others-as / avatar-complexity management (U-57, Catznip —
+     * see [app.linkpoint.core.render]). The settings and the exceptions
+     * are per-account preferences: the shell loads them from its
+     * per-account files before login ([loadRenderExceptions]) and saves
+     * them when they change ([renderExceptionsText]); they are NOT
+     * cleared on connect/disconnect (like the U-56 mode and the U-51
+     * asset blacklist). The complexity values, the reported weights and
+     * the region report are per-region state, cleared on connect and on
+     * teardown.
+     */
+    private val _renderSettings = MutableStateFlow(RenderSettings.DEFAULT)
+    val renderSettings: StateFlow<RenderSettings> get() = _renderSettings
+
+    private val _renderExceptions = MutableStateFlow(RenderExceptions.EMPTY)
+    val renderExceptions: StateFlow<RenderExceptions> get() = _renderExceptions
+
+    /** This region's per-avatar ARC totals ([AvatarComplexityBreakdown.total]), keyed by agent id. */
+    private val _avatarComplexity = MutableStateFlow<Map<Uuid, Long>>(emptyMap())
+    val avatarComplexity: StateFlow<Map<Uuid, Long>> get() = _avatarComplexity
+
+    /** The region's reported complexity per avatar id (AvatarRenderInfo GET). */
+    private val _reportedComplexity = MutableStateFlow<Map<Uuid, Int>>(emptyMap())
+    val reportedComplexity: StateFlow<Map<Uuid, Int>> get() = _reportedComplexity
+
+    /** The region's reporting-limit / over-limit counts (AvatarRenderInfo GET), when the region reports them. */
+    private val _renderInfoRegion = MutableStateFlow<RenderInfoRegionReport?>(null)
+    val renderInfoRegion: StateFlow<RenderInfoRegionReport?> get() = _renderInfoRegion
+
+    /** Per-avatar GPU render times in ms, from the shell's renderer (O298.4 — the ART feed); absent means not slow. */
+    private val avatarRenderTimes = SynchronizedMap<Uuid, Float>()
+
+    private val complexityGatherer by lazy { AvatarComplexityGatherer(scene, appearances, attachments) }
+    private var renderInfoLoop: AvatarRenderInfoLoop? = null
+
+    /**
+     * The mesh/texture providers the complexity gatherer reads from;
+     * the shell sets its caches here (mesh cost data via
+     * [LlMesh.costData], texture sizes via its texture cache). The
+     * defaults are "unknown" (see [ComplexityProviders] and the
+     * gatherer's F57 gaps).
+     */
+    var complexityProviders: ComplexityProviders = ComplexityProviders()
+
     /** Named saved poses in this session (name → LLSD record); the shell owns the per-account file. */
     private val poserPresets = HashMap<String, Map<String, Any?>>()
 
@@ -527,6 +572,7 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
+        _avatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
@@ -874,6 +920,23 @@ class ViewerSession(
                 // while closed, so the first frame after the feature
                 // appears sends immediately).
                 launch { _gameControlEnabled.value = GameControlGate.fetch(http, seed) }
+                // AvatarRenderInfo loop (U-57): the region reports avatar
+                // weights (GET every 15 s) and this viewer reports its
+                // own (POST every 60 s + 2 s per avatar). Only when the
+                // region offers the cap — OpenSim 0.9.3.0 does not, so
+                // the loop never starts there. A region change cancels
+                // the caps job, which cancels the loop with it.
+                caps["AvatarRenderInfo"]?.let { url ->
+                    val client = AvatarRenderInfoClient(http, url)
+                    val loop = AvatarRenderInfoLoop(client, ::renderInfoEntries) { result ->
+                        _reportedComplexity.value = result.reported
+                        val reporting = result.reportingLimit
+                        val over = result.overlimit
+                        if (reporting != null && over != null) _renderInfoRegion.value = RenderInfoRegionReport(reporting, over)
+                    }
+                    renderInfoLoop = loop
+                    loop.start(this)
+                }
                 caps["ExtEnvironment"]?.let { url ->
                     launch {
                         try {
@@ -1052,6 +1115,10 @@ class ViewerSession(
                 attachments.applyObject(obj, parentAgent)
             }
             for (localId in result.killed) attachments.removeObject(localId)
+            // U-57: an avatar or attachment-tree object arriving in full
+            // changes the ARC inputs (appearance, attachments, scale,
+            // sculpt, faces) — recompute the region's complexity values.
+            if (result.full.any { it.isAvatar || it.parentId != 0L }) recomputeAvatarComplexity()
             return
         }
         when (val m = Messages.parse(rx.id, rx.body)) {
@@ -1229,6 +1296,9 @@ class ViewerSession(
             is Incoming.AvatarAppearance -> {
                 appearances.apply(m)
                 attachments.applyAppearance(m.agentId, m.attachments)
+                // U-57: a new appearance changes the body-parts cost and
+                // the worn-attachment list — recompute this avatar.
+                recomputeAvatarComplexity()
             }
             is Incoming.AgentWearablesUpdate -> ownAppearance.applyWearablesUpdate(m)
             is Incoming.AvatarAnimation -> {
@@ -4152,6 +4222,8 @@ class ViewerSession(
         ownAppearance.onDisconnected()
         voice.onDisconnected()
         gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
+        renderInfoLoop?.stop(); renderInfoLoop = null
+        _avatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _loginFirstLogin.value = null // U-56: per-login; the mode state itself survives (per-account preference).
         jobs.forEach { it.cancel() }; jobs.clear()
         chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear()
@@ -4266,6 +4338,110 @@ class ViewerSession(
 
     /** Serializes the current mode state for the shell's per-account file (U-56). */
     fun viewerModeText(): String = _viewerMode.value.serialize()
+
+    // ---- U-57 render-others-as ----
+
+    /** Replace the render settings (the shell persists them; the core owns the shape and the defaults). */
+    fun setRenderSettings(settings: RenderSettings) {
+        _renderSettings.value = settings
+    }
+
+    /** Set one avatar's per-avatar render setting (DO_NOT_RENDER / ALWAYS_RENDER; NORMALLY clears it). */
+    fun setAvatarRenderSetting(id: Uuid, setting: VisualMuteSettings) {
+        _renderExceptions.value = _renderExceptions.value.with(id, setting)
+    }
+
+    /** Clear one avatar's per-avatar render setting. */
+    fun clearAvatarRenderSetting(id: Uuid) {
+        _renderExceptions.value = _renderExceptions.value.without(id)
+    }
+
+    /** Load the per-avatar render settings from the shell's per-account file text (null/blank = none). */
+    fun loadRenderExceptions(text: String?) {
+        _renderExceptions.value = RenderExceptions.parse(text)
+    }
+
+    /** The per-avatar render settings as the shell's per-account file text. */
+    fun renderExceptionsText(): String = _renderExceptions.value.serialize()
+
+    /**
+     * Feed one avatar's GPU render time in ms from the shell's
+     * renderer (O298.4 — the ART feed); null clears it. The feed
+     * drives the too-slow half of the render decision.
+     */
+    fun setAvatarRenderTime(id: Uuid, ms: Float?) {
+        if (ms == null) avatarRenderTimes.remove(id) else avatarRenderTimes[id] = ms
+    }
+
+    /** This avatar's ARC total, or null when it has not been computed yet. */
+    fun complexityFor(id: Uuid): Long? = _avatarComplexity.value[id]
+
+    /** The region's reported complexity for this avatar, or null when the region has not reported it. */
+    fun reportedComplexityFor(id: Uuid): Int? = _reportedComplexity.value[id]
+
+    /**
+     * Recompute every avatar's ARC total from the scene + appearance
+     * stores. Triggered on appearance/attachment change (below) — the
+     * viewer's trigger is `mVisualComplexityStale` with a recompute at
+     * most once per 200 frames; the core has no frame clock, so the
+     * session recomputes event-driven on the same triggers instead
+     * (documented divergence, same inputs, same formula).
+     */
+    fun recomputeAvatarComplexity() {
+        val ids = LinkedHashSet<Uuid>()
+        for (obj in scene.snapshot()) if (obj.isAvatar) obj.fullId?.let { ids += it }
+        if (::agentId.isInitialized) ids += agentId
+        _avatarComplexity.value = complexityGatherer.gatherAll(ids, complexityProviders)
+            .mapValues { it.value.total }
+    }
+
+    /** The pure render decision for one avatar at a shell-supplied visibility rank (self = 1; see [decideRender]). */
+    fun renderDecisionFor(id: Uuid, visibilityRank: Int): RenderDecision =
+        decideRender(renderDecisionInputs(id), _renderSettings.value, visibilityRank)
+
+    /** The AvatarRenderInfo POST entries for this region (D57.3 — see [renderInfoEntries]). */
+    fun renderInfoEntries(): List<RenderInfoEntry> {
+        val settings = _renderSettings.value
+        return _avatarComplexity.value.entries.mapNotNull { (id, weight) ->
+            if (weight <= 0) return@mapNotNull null
+            RenderInfoEntry(id, weight, isTooComplex(renderDecisionInputs(id), settings))
+        }
+    }
+
+    private fun renderDecisionInputs(id: Uuid): RenderDecisionInputs {
+        val settings = _renderSettings.value
+        val isSelf = ::agentId.isInitialized && id == agentId
+        val setting = _renderExceptions.value.settingFor(id)
+        val isFriend = _friends.value.any { it.id == id }
+        val base = RenderDecisionInputs(
+            isSelf = isSelf,
+            setting = setting,
+            isMuted = muteStore.isMutedAny(id, null),
+            isFriend = isFriend,
+            isException = setting == VisualMuteSettings.ALWAYS_RENDER ||
+                (settings.friendsAlwaysFull && isFriend) ||
+                (settings.nearbyExceptions && isNearbyAvatar(id, settings.nearbyRangeMeters)),
+            // Control avatars (animesh) do not exist in the base yet (U-58).
+            isControlAvatar = false,
+            complexity = _avatarComplexity.value[id] ?: 0,
+            tooSlow = false,
+        )
+        val renderTime = avatarRenderTimes[id]
+        val tooSlow = if (renderTime != null) computeTooSlow(renderTime, settings, base).first else false
+        return base.copy(tooSlow = tooSlow)
+    }
+
+    /** True when the avatar is within [rangeMeters] of self (Catznip "nearby avatars" exception); false when either avatar object is absent. */
+    private fun isNearbyAvatar(id: Uuid, rangeMeters: Float): Boolean {
+        if (!::agentId.isInitialized) return false
+        val snapshot = scene.snapshot()
+        val selfObj = snapshot.firstOrNull { it.isAvatar && it.fullId == agentId } ?: return false
+        val other = snapshot.firstOrNull { it.isAvatar && it.fullId == id } ?: return false
+        val dx = selfObj.position.x - other.position.x
+        val dy = selfObj.position.y - other.position.y
+        val dz = selfObj.position.z - other.position.z
+        return dx * dx + dy * dy + dz * dz <= rangeMeters * rangeMeters
+    }
 
     private fun applyViewerMode(state: ViewerModeState) {
         val changed = state.mode != _viewerMode.value.mode

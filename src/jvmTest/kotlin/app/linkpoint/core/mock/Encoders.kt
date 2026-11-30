@@ -80,6 +80,14 @@ class FaceSpec(
     val repeatU: Float = 1f, val repeatV: Float = 1f,
     val offsetU: Float = 0f, val offsetV: Float = 0f, val rotation: Float = 0f,
     val glow: Float = 0f, val fullbright: Boolean = false,
+    /** The texture-entry bump value (material byte, low 5 bits); U-57. */
+    val bump: Int = 0,
+    /** The texture-entry shiny value (material byte, top 2 bits); U-57. */
+    val shiny: Int = 0,
+    /** The face carries media (media byte, bit 0x01); U-57. */
+    val hasMedia: Boolean = false,
+    /** The texture-entry texgen value (media byte, bits 1-2); U-57. */
+    val texGen: Int = 0,
 )
 
 object Wire {
@@ -121,8 +129,8 @@ object Wire {
         out.write(sec { s16((it.offsetU * 32767f).roundToInt()) })
         out.write(sec { s16((it.offsetV * 32767f).roundToInt()) })
         out.write(sec { s16((it.rotation / (2f * PI.toFloat()) * 32768f).roundToInt()) })
-        out.write(sec { byteArrayOf(if (it.fullbright) 0x20 else 0) })
-        out.write(sec { byteArrayOf(0) })
+        out.write(sec { byteArrayOf(((it.bump and 0x1F) or ((it.shiny and 0x03) shl 6) or (if (it.fullbright) 0x20 else 0)).toByte()) })
+        out.write(sec { byteArrayOf(((if (it.hasMedia) 0x01 else 0) or ((it.texGen and 0x03) shl 1)).toByte()) })
         out.write(sec { byteArrayOf((it.glow * 255f).roundToInt().toByte()) })
         return out.toByteArray()
     }
@@ -293,6 +301,8 @@ class ObjectSpec(
     val sound: app.linkpoint.core.scene.ObjectSound? = null,
     /** Sparse per-face base material ids (ExtraParams 0x80): face index → material asset id. */
     val materialIds: Map<Int, Uuid> = emptyMap(),
+    /** The object carries a light extra param (ExtraParams 0x20); U-57. */
+    val hasLight: Boolean = false,
 )
 
 object ObjectPackets {
@@ -306,6 +316,11 @@ object ObjectPackets {
         if (o.materialIds.isNotEmpty()) {
             entries += WireWriter().u16(0x80).u32((1 + o.materialIds.size * 17).toLong())
                 .bytes(renderMaterialPayload(o.materialIds)).toByteArray()
+        }
+        if (o.hasLight) {
+            // A light block (ExtraParamType.Light, 0x20): the core only
+            // reads the presence, so the payload is 16 zero bytes.
+            entries += WireWriter().u16(0x20).u32(16).bytes(ByteArray(16)).toByteArray()
         }
         if (entries.isEmpty()) return byteArrayOf(0)
         val w = WireWriter().u8(entries.size)

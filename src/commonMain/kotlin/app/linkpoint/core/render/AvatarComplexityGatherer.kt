@@ -1,0 +1,195 @@
+package app.linkpoint.core.render
+
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.scene.AttachmentPoint
+import app.linkpoint.core.scene.AttachmentStore
+import app.linkpoint.core.scene.AvatarAppearanceStore
+import app.linkpoint.core.scene.SceneStore
+import app.linkpoint.core.scene.SculptKind
+import app.linkpoint.core.scene.SimObject
+import app.linkpoint.core.scene.TextureIndex
+
+/**
+ * The ARC gatherer (design §14 U-57) — turns the scene + appearance
+ * stores into per-avatar complexity values, feeding the scene store
+ * the way the design doc's core half asks ("per-avatar complexity
+ * values feeding the scene store", adjacent to U-27/U-28).
+ *
+ * The calculator ([volumeRenderCost], [attachmentCost]) is the
+ * official formula verbatim; this class is the honest bridge from the
+ * base's decoded state to that formula's inputs. Where the base cannot
+ * feed an input, the gatherer passes the viewer's own fallback and the
+ * gap is named here — the calculator never guesses:
+ *
+ * - F57.1 (prim triangles): a non-mesh volume has no mesh cost data in
+ *   the base (prim triangle counts need the generated volume mesh's
+ *   LOD sizes — a volume-geometry chunk), so it costs the viewer's
+ *   4-triangle fallback plus its multipliers. The core's totals are a
+ *   lower bound until that chunk lands; the gates still function.
+ * - F57.2 (texture sizes): the fetcher knows sizes but the cost path
+ *   does not — [ComplexityProviders.textureSizes] defaults to unknown
+ *   (256 per texture, the formula's 0×0 value); the shell passes its
+ *   texture cache when it has one.
+ * - F57.3 (alpha pool / primary-alpha / animtex): not tracked by the
+ *   base (the alpha pool needs the draw-pool assignment, animtex the
+ *   texture-animation block, primary-alpha the fetched texture's
+ *   format) — the face flags pass false, so the alpha/invisi/animtex
+ *   multipliers never fire from core data.
+ * - F57.4 (animated objects): `SimObject` carries no animated-object
+ *   flag (U-58 detection is unpinned), so the animated-object terms
+ *   never fire; the calculator is ready for them.
+ * - F57.5 (surface area): the attachment surface area is not computed
+ *   (it needs prim surface areas) — the gatherer passes 0, so the
+ *   area gate never fires; the complexity gate is the live one.
+ * - F57.6 (media face count): the core does not know a prim's face
+ *   count, so the media term counts each explicit media face plus the
+ *   default face once; a prim whose every face carries media
+ *   under-counts by (faces − 1) × 1500. Media is normally set on one
+ *   face explicitly, where the count is exact.
+ * - F57.7 (skirt): "wearing a skirt wearable" is proxied by the
+ *   skirt local texture being defined in the appearance textures — a
+ *   skirt wearable's texture is only sent when one is worn.
+ */
+
+/** The providers the gatherer reads mesh/texture facts from; the shell passes its caches, the defaults are "unknown". */
+data class ComplexityProviders(
+    /** Mesh cost data by mesh asset id (the shell's mesh cache, via [LlMesh.costData]); null = unknown. */
+    val meshCosts: (Uuid) -> MeshCostData? = { null },
+    /** Texture dimensions by texture id (the shell's texture cache); null = unknown (256 per texture). */
+    val textureSizes: (Uuid) -> Pair<Int, Int>? = { null },
+    /** Whether a mesh asset is rigged (has a skin); false = unknown / not rigged. */
+    val meshRigged: (Uuid) -> Boolean = { false },
+)
+
+/** One world attachment's cost (joins the avatar total). */
+data class AttachmentComplexity(
+    val objectId: Uuid,
+    val point: Int,
+    val isHud: Boolean,
+    val cost: AttachmentCost,
+)
+
+/** One HUD attachment's cost (never joins the avatar total; the shell's notifier data). */
+data class HudComplexity(
+    val objectId: Uuid,
+    val point: Int,
+    val cost: HudCost,
+)
+
+/** One avatar's full ARC breakdown. */
+data class AvatarComplexityBreakdown(
+    val agentId: Uuid,
+    val bodyPartsCost: Int,
+    val attachments: List<AttachmentComplexity>,
+    val hud: List<HudComplexity>,
+    val total: Long,
+)
+
+class AvatarComplexityGatherer(
+    private val scene: SceneStore,
+    private val appearances: AvatarAppearanceStore,
+    private val attachments: AttachmentStore,
+) {
+
+    /** Gather one avatar's breakdown (body parts + world attachments + HUD). Never null — an avatar with no appearance record costs 0 body parts. */
+    fun gather(agentId: Uuid, providers: ComplexityProviders = ComplexityProviders()): AvatarComplexityBreakdown {
+        val appearance = appearances.appearance(agentId)
+        val defined = appearance?.textures?.bakedTextures?.entries
+            ?.filter { (_, id) -> id != Uuid.ZERO && id != IMG_INVISIBLE_ID }
+            ?.map { it.key }
+            ?.toSet() ?: emptySet()
+        val wearingSkirt = appearance?.textures?.explicitTextures?.get(TextureIndex.TEX_SKIRT)
+            ?.let { it != IMG_INVISIBLE_ID } ?: false
+        val bodyParts = bodyPartsCost(defined, wearingSkirt)
+
+        val all = scene.snapshot()
+        val roots = attachmentRoots(agentId, all)
+        val world = ArrayList<AttachmentComplexity>()
+        val hud = ArrayList<HudComplexity>()
+        for (root in roots) {
+            val point = AttachmentPoint.fromId(root.state)?.id
+                ?: root.fullId?.let { attachments.attachmentByObjectId(it)?.point?.id }
+                ?: -1
+            val isHud = AttachmentPoint.fromId(point)?.isHud ?: false
+            val children = descendants(root, all)
+            val textures = LinkedHashSet<Uuid>()
+            val rootInputs = volumeInputs(root, providers, isRigged(root, providers))
+            val childInputs = children.map { volumeInputs(it, providers, isRigged(it, providers)) }
+            if (isHud) {
+                val cost = hudAttachmentCost(rootInputs, childInputs, textures, providers.textureSizes)
+                hud += HudComplexity(root.fullId ?: Uuid.ZERO, point, cost)
+            } else {
+                val cost = attachmentCost(rootInputs, childInputs, textures, providers.textureSizes)
+                world += AttachmentComplexity(root.fullId ?: Uuid.ZERO, point, isHud, cost)
+            }
+        }
+        val total = avatarComplexity(bodyParts, world.map { it.cost.cost })
+        return AvatarComplexityBreakdown(agentId, bodyParts, world, hud, total)
+    }
+
+    /** Gather every listed avatar's breakdown (the session's recompute). */
+    fun gatherAll(agentIds: Collection<Uuid>, providers: ComplexityProviders = ComplexityProviders()): Map<Uuid, AvatarComplexityBreakdown> =
+        agentIds.associateWith { gather(it, providers) }
+
+    /** Attachment roots for one avatar: scene objects whose parent is that avatar. */
+    private fun attachmentRoots(agentId: Uuid, all: List<SimObject>): List<SimObject> {
+        val byLocalId = all.associateBy { it.localId }
+        return all.filter { obj ->
+            if (obj.parentId == 0L) return@filter false
+            val parent = byLocalId[obj.parentId] ?: return@filter false
+            parent.isAvatar && parent.fullId == agentId
+        }
+    }
+
+    /** All descendants of a root, breadth-first by parent link. */
+    private fun descendants(root: SimObject, all: List<SimObject>): List<SimObject> {
+        val byParent = all.groupBy { it.parentId }
+        val out = ArrayList<SimObject>()
+        val queue = ArrayDeque<Long>()
+        queue.add(root.localId)
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            for (child in byParent[id] ?: emptyList()) {
+                out += child
+                queue.add(child.localId)
+            }
+        }
+        return out
+    }
+
+    /** Whether a volume's mesh is rigged: the attachment store's flag, or the mesh provider's skin knowledge. */
+    private fun isRigged(obj: SimObject, providers: ComplexityProviders): Boolean {
+        val stored = obj.fullId?.let { attachments.attachmentByObjectId(it)?.isRigged } ?: false
+        if (stored) return true
+        val meshId = obj.sculpt?.assetId ?: return false
+        return obj.sculpt?.kind == SculptKind.MESH && providers.meshRigged(meshId)
+    }
+
+    /** One [SimObject] as the calculator's volume inputs. */
+    private fun volumeInputs(obj: SimObject, providers: ComplexityProviders, isRigged: Boolean): VolumeCostInputs {
+        val sculptKind = obj.sculpt?.kind ?: SculptKind.NONE
+        val meshId = obj.sculpt?.assetId
+        val costs = if (sculptKind != SculptKind.NONE && meshId != null) providers.meshCosts(meshId) else null
+        val faces = obj.textures?.let { te ->
+            val explicit = te.explicitFaces.sorted().map { te.face(it) }
+            explicit + te.default
+        } ?: emptyList()
+        return VolumeCostInputs(
+            scale = obj.scale,
+            sculptKind = sculptKind,
+            sculptTextureId = if (sculptKind == SculptKind.SCULPT) meshId else null,
+            meshCostData = costs,
+            // The early return only fires for a mesh sculpt with no
+            // mesh size; a non-mesh sculpt with unknown cost data
+            // falls back to the 4-triangle minimum, as the viewer does.
+            meshKnown = sculptKind != SculptKind.MESH || costs != null,
+            isRiggedMesh = isRigged && sculptKind == SculptKind.MESH,
+            isAnimatedObject = false,
+            isAnimatedObjectRoot = false,
+            isFlexible = obj.hasFlexible,
+            particles = obj.particles,
+            producesLight = obj.hasLight,
+            faces = faces.map { VolumeFace(it.textureId, it.glow, it.bump, it.shiny, it.hasMedia, it.texGen) },
+        )
+    }
+}
