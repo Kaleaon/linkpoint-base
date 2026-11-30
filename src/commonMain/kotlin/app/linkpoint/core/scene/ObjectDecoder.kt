@@ -85,7 +85,7 @@ object ObjectDecoder {
                         profileBegin * CUT, (50000 - profileEnd) * CUT, hollow * CUT,
                     ),
                     textures = TextureEntry.parse(te), materialIds = ex.materialIds, sculpt = ex.sculpt, hasFlexible = ex.flexible,
-                    hasLight = ex.hasLight,
+                    hasLight = ex.hasLight, extendedMeshFlags = ex.extendedMeshFlags,
                     text = text.ifEmpty { null }, particles = if (ps.isNotEmpty()) ParticleParams.parse(ps)?.takeIf { !it.isNull } else null,
                     updateFlags = flags,
                     sound = sound(soundId, soundGain, soundFlags, soundRadius, soundOwner),
@@ -195,7 +195,7 @@ object ObjectDecoder {
                     tx * 0.01f, ty * 0.01f, rev * 0.015f + 1f, sk * 0.01f, pb * CUT, (50000 - pe) * CUT, ph * CUT,
                 ),
                 textures = te, materialIds = ex.materialIds, sculpt = ex.sculpt, hasFlexible = ex.flexible, text = text?.ifEmpty { null },
-                hasLight = ex.hasLight,
+                hasLight = ex.hasLight, extendedMeshFlags = ex.extendedMeshFlags,
                 particles = particles, updateFlags = updateFlags, sound = sound,
             )
         } catch (_: IndexOutOfBoundsException) {
@@ -214,6 +214,8 @@ object ObjectDecoder {
         val materialIds: Map<Int, Uuid> = emptyMap(),
         /** The object carries a light extra param (0x20); the light adds 500 to its render cost. */
         val hasLight: Boolean = false,
+        /** The object's extended-mesh flags (ExtraParams 0x70, U-58); 0 when no 0x70 block arrived. */
+        val extendedMeshFlags: Long = 0,
     )
 
     private fun parseExtra(b: ByteArray): Extra = if (b.isEmpty()) Extra(null, false) else parseExtraAt(Bytes(b))
@@ -222,6 +224,7 @@ object ObjectDecoder {
         var sculpt: SculptInfo? = null
         var flexible = false
         var hasLight = false
+        var extendedMeshFlags = 0L
         var materialIds: Map<Int, Uuid> = emptyMap()
         val count = c.u8()
         repeat(count) {
@@ -235,6 +238,12 @@ object ObjectDecoder {
                 // presence, which is what the render-cost path needs.
                 0x20 -> hasLight = true
                 0x30, 0x60 -> if (len >= 17) { val at = c.pos; sculpt = SculptInfo(c.uuidAt(at), c.byteAt(at + 16)) }
+                // Extended-mesh params (U-58, `LLExtendedMeshParams`,
+                // llprimitive.cpp @ cf586871:2273-2285): a single U32
+                // "flags", packed little-endian (`htolememcpy`,
+                // lldatapacker.cpp:446-469). Bit 0 is the animesh flag.
+                // A short or lying payload drops the block, not the object.
+                0x70 -> if (len >= 4 && c.pos + len <= c.d.size) { extendedMeshFlags = c.u32At(c.pos) }
                 // Per-face base material ids (LLRenderMaterialParams:
                 // U8 count + sparse (U8 te_idx, UUID) pairs, max 14).
                 // A short or lying payload drops the block, not the object.
@@ -242,9 +251,14 @@ object ObjectDecoder {
                     materialIds = runCatching { parseRenderMaterialParams(c.d.copyOfRange(c.pos, c.pos + len)) }.getOrElse { emptyMap() }
                 }
             }
-            c.skip(len)
+            // A lying length must drop the block, not the object:
+            // clamp the skip to the section's remaining bytes (a
+            // short length skips exactly its payload; a lying or
+            // negative one abandons the rest of the section).
+            val remaining = c.d.size - c.pos
+            c.skip(if (len < 0 || len > remaining) remaining else len)
         }
-        return Extra(sculpt, flexible, materialIds, hasLight)
+        return Extra(sculpt, flexible, materialIds, hasLight, extendedMeshFlags)
     }
 
     private fun motionBlock(m: ByteArray): Pair<Vec3?, Quat?> {
@@ -276,6 +290,8 @@ object ObjectDecoder {
         fun byteAt(i: Int): Int = d[i].toInt() and 0xFF
         fun u16(): Int = u8() or (u8() shl 8)
         fun u32(): Long = u16().toLong() or (u16().toLong() shl 16)
+        /** Little-endian U32 at an absolute position (the 0x70 branch reads without moving the cursor). */
+        fun u32At(p: Int): Long = (byteAt(p).toLong() or (byteAt(p + 1).toLong() shl 8) or (byteAt(p + 2).toLong() shl 16) or (byteAt(p + 3).toLong() shl 24))
         fun s32At(p: Int): Int = (byteAt(p) or (byteAt(p + 1) shl 8) or (byteAt(p + 2) shl 16) or (byteAt(p + 3) shl 24))
         fun f32(): Float = Float.fromBits(u32().toInt())
         fun skip(n: Int) { if (n < 0 || pos + n > d.size) throw IndexOutOfBoundsException(); pos += n }

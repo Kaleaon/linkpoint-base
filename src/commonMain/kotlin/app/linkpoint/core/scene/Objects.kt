@@ -72,12 +72,28 @@ data class SimObject(
     val hasFlexible: Boolean = false,
     /** The object carries a light extra param (ExtraParamType.Light, 0x20); the light adds 500 to its render cost. */
     val hasLight: Boolean = false,
+    /**
+     * The object's extended-mesh flags (ExtraParams type 0x70,
+     * `LLExtendedMeshParams`, a single little-endian U32 — U-58): bit 0
+     * (`ANIMATED_MESH_ENABLED_FLAG`) marks an animesh root. 0 when the
+     * simulator sent no 0x70 block.
+     */
+    val extendedMeshFlags: Long = 0,
     val text: String? = null,
     val particles: ParticleParams? = null,
     val updateFlags: Long = 0,
     val sound: ObjectSound? = null,
 ) {
     val isAvatar get() = pcode == PCode.AVATAR
+    /**
+     * This object itself carries the animesh flag (U-58): the official
+     * viewer's `LLVOVolume::isAnimatedObject` reads the ROOT volume's
+     * extended-mesh flags, so a child prim is an animesh part iff its
+     * linkset root has this set — resolve that through
+     * [SceneStore.linkRoot] (avatar parenting is not a linkset link),
+     * not through this flag alone.
+     */
+    val isAnimeshRoot get() = extendedMeshFlags and ExtendedMeshParams.ANIMATED_MESH_ENABLED_FLAG != 0L
     /** Linden grass: a clump whose species is [state] and whose blades [GrassScene] generates. */
     val isGrass get() = pcode == PCode.GRASS
 }

@@ -303,12 +303,17 @@ class ObjectSpec(
     val materialIds: Map<Int, Uuid> = emptyMap(),
     /** The object carries a light extra param (ExtraParams 0x20); U-57. */
     val hasLight: Boolean = false,
+    /** The object's extended-mesh flags (ExtraParams 0x70); U-58. 0 = no 0x70 block. */
+    val extendedMeshFlags: Long = 0,
+    /** Raw extra-params section (count byte + entries) replacing the built one; for lying-payload tests. */
+    val extraParams: ByteArray? = null,
 )
 
 object ObjectPackets {
     private fun packRot(q: Quat): Triple<Float, Float, Float> { val s = if (q.w < 0) -1f else 1f; return Triple(q.x * s, q.y * s, q.z * s) }
 
     private fun extra(o: ObjectSpec): ByteArray {
+        o.extraParams?.let { return it }
         val entries = ArrayList<ByteArray>()
         o.sculpt?.let { s ->
             entries += WireWriter().u16(0x30).u32(17).uuid((s.first)).u8(s.second).toByteArray()
@@ -321,6 +326,11 @@ object ObjectPackets {
             // A light block (ExtraParamType.Light, 0x20): the core only
             // reads the presence, so the payload is 16 zero bytes.
             entries += WireWriter().u16(0x20).u32(16).bytes(ByteArray(16)).toByteArray()
+        }
+        if (o.extendedMeshFlags != 0L) {
+            // Extended-mesh params (ExtraParams 0x70, U-58): a single
+            // little-endian U32 of flags; bit 0 is the animesh flag.
+            entries += WireWriter().u16(0x70).u32(4).u32(o.extendedMeshFlags).toByteArray()
         }
         if (entries.isEmpty()) return byteArrayOf(0)
         val w = WireWriter().u8(entries.size)

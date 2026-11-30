@@ -35,9 +35,11 @@ import app.linkpoint.core.scene.TextureIndex
  *   texture-animation block, primary-alpha the fetched texture's
  *   format) — the face flags pass false, so the alpha/invisi/animtex
  *   multipliers never fire from core data.
- * - F57.4 (animated objects): `SimObject` carries no animated-object
- *   flag (U-58 detection is unpinned), so the animated-object terms
- *   never fire; the calculator is ready for them.
+ * - F57.4 (animated objects, RETIRED by U-58): `SimObject` now carries
+ *   the 0x70 extended-mesh flags and the gatherer feeds the
+ *   animated-object terms from the linkset root (see [gather]);
+ *   attached animesh roots join the owning avatar's total as the
+ *   control-avatar component, unattached ones via [controlAvatarCost].
  * - F57.5 (surface area): the attachment surface area is not computed
  *   (it needs prim surface areas) — the gatherer passes 0, so the
  *   area gate never fires; the complexity gate is the live one.
@@ -82,6 +84,8 @@ data class AvatarComplexityBreakdown(
     val bodyPartsCost: Int,
     val attachments: List<AttachmentComplexity>,
     val hud: List<HudComplexity>,
+    /** Attached animesh roots, costed as control avatars (U-58): their cost joins the total via the control-avatar component, not the attachment list. */
+    val controlAvatars: List<AttachmentComplexity> = emptyList(),
     val total: Long,
 )
 
@@ -106,6 +110,7 @@ class AvatarComplexityGatherer(
         val roots = attachmentRoots(agentId, all)
         val world = ArrayList<AttachmentComplexity>()
         val hud = ArrayList<HudComplexity>()
+        val control = ArrayList<AttachmentComplexity>()
         for (root in roots) {
             val point = AttachmentPoint.fromId(root.state)?.id
                 ?: root.fullId?.let { attachments.attachmentByObjectId(it)?.point?.id }
@@ -115,7 +120,15 @@ class AvatarComplexityGatherer(
             val textures = LinkedHashSet<Uuid>()
             val rootInputs = volumeInputs(root, providers, isRigged(root, providers))
             val childInputs = children.map { volumeInputs(it, providers, isRigged(it, providers)) }
-            if (isHud) {
+            if (root.isAnimeshRoot) {
+                // An attached animesh root is a control avatar, not an
+                // attachment (U-58, D58.5): the viewer accounts its ARC
+                // with the avatar it is attached to, via the
+                // control-avatar component — never as a plain attachment,
+                // and never on a HUD point.
+                val cost = attachmentCost(rootInputs, childInputs, textures, providers.textureSizes)
+                control += AttachmentComplexity(root.fullId ?: Uuid.ZERO, point, false, cost)
+            } else if (isHud) {
                 val cost = hudAttachmentCost(rootInputs, childInputs, textures, providers.textureSizes)
                 hud += HudComplexity(root.fullId ?: Uuid.ZERO, point, cost)
             } else {
@@ -123,13 +136,30 @@ class AvatarComplexityGatherer(
                 world += AttachmentComplexity(root.fullId ?: Uuid.ZERO, point, isHud, cost)
             }
         }
-        val total = avatarComplexity(bodyParts, world.map { it.cost.cost })
-        return AvatarComplexityBreakdown(agentId, bodyParts, world, hud, total)
+        val total = avatarComplexity(bodyParts, world.map { it.cost.cost }, control.sumOf { it.cost.cost })
+        return AvatarComplexityBreakdown(agentId, bodyParts, world, hud, control, total)
     }
 
     /** Gather every listed avatar's breakdown (the session's recompute). */
     fun gatherAll(agentIds: Collection<Uuid>, providers: ComplexityProviders = ComplexityProviders()): Map<Uuid, AvatarComplexityBreakdown> =
         agentIds.associateWith { gather(it, providers) }
+
+    /**
+     * One animesh root's own cost (U-58): the viewer's
+     * `calculateControlAvatarComplexity` — `accountRenderComplexityForObject`
+     * on the root volume. The session keeps one of these per known animesh
+     * root (attached or in-world) so the control avatar's own render
+     * decision reads its own complexity; attached roots additionally join
+     * their owner's total through [gather]'s control-avatar component.
+     */
+    fun controlAvatarCost(root: SimObject, providers: ComplexityProviders = ComplexityProviders()): Int {
+        val all = scene.snapshot()
+        val children = descendants(root, all)
+        val textures = LinkedHashSet<Uuid>()
+        val rootInputs = volumeInputs(root, providers, isRigged(root, providers))
+        val childInputs = children.map { volumeInputs(it, providers, isRigged(it, providers)) }
+        return attachmentCost(rootInputs, childInputs, textures, providers.textureSizes).cost
+    }
 
     /** Attachment roots for one avatar: scene objects whose parent is that avatar. */
     private fun attachmentRoots(agentId: Uuid, all: List<SimObject>): List<SimObject> {
@@ -174,6 +204,12 @@ class AvatarComplexityGatherer(
             val explicit = te.explicitFaces.sorted().map { te.face(it) }
             explicit + te.default
         } ?: emptyList()
+        // An animesh volume reads the flag from its linkset root (U-58):
+        // the root's own flag for the root volume, the root's flag for any
+        // child of the linkset — the viewer's `isAnimatedObject()` is a
+        // property of the root, consulted per volume.
+        val linkRoot = if (obj.parentId == 0L) obj else scene.linkRoot(obj)
+        val isAnimated = linkRoot?.isAnimeshRoot == true
         return VolumeCostInputs(
             scale = obj.scale,
             sculptKind = sculptKind,
@@ -184,8 +220,8 @@ class AvatarComplexityGatherer(
             // falls back to the 4-triangle minimum, as the viewer does.
             meshKnown = sculptKind != SculptKind.MESH || costs != null,
             isRiggedMesh = isRigged && sculptKind == SculptKind.MESH,
-            isAnimatedObject = false,
-            isAnimatedObjectRoot = false,
+            isAnimatedObject = isAnimated,
+            isAnimatedObjectRoot = obj.isAnimeshRoot,
             isFlexible = obj.hasFlexible,
             particles = obj.particles,
             producesLight = obj.hasLight,

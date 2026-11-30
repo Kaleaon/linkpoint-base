@@ -207,6 +207,18 @@ sealed class Incoming {
         val physicalEvents: List<ByteArray>,
     ) : Incoming()
     /**
+     * An animesh object's running animations (ObjectAnimation, High 30,
+     * unencoded): the signaled animations with their sequence ids — the
+     * same list shape as [AvatarAnimation] minus its source/event blocks
+     * (the template: "basically identical to AvatarAnimation"). The
+     * sender is the object's full id; the pose feed, never the detector
+     * (detection is the 0x70 extended-mesh flag — U-58).
+     */
+    data class ObjectAnimation(
+        val objectId: Uuid,
+        val animations: List<AnimationRef>,
+    ) : Incoming()
+    /**
      * What the dataserver says our own avatar is wearing (AgentWearablesUpdate,
      * Low 382, zerocoded): the full worn set, with a serial that increases
      * every time the wearables change so out-of-order copies can be dropped.
@@ -1660,6 +1672,11 @@ object Messages {
                 // TypeData payloads are carried raw: their shape is not yet captured.
                 val events = List(r.u8()) { r.bin1() }
                 Incoming.AvatarAnimation(sender, animations, sources, events)
+            }
+            Msg.ObjectAnimation -> {
+                val sender = r.uuid()
+                val animations = List(r.u8()) { AnimationRef(r.uuid(), r.s32()) }
+                Incoming.ObjectAnimation(sender, animations)
             }
             Msg.AgentWearablesUpdate -> {
                 val agent = r.uuid(); r.uuid() // AgentData: the agent id, then the session id (not carried)

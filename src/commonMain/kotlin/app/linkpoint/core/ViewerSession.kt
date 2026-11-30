@@ -32,6 +32,8 @@ import app.linkpoint.core.net.*
 import app.linkpoint.core.render.*
 import app.linkpoint.core.scene.ObjectDecoder
 import app.linkpoint.core.scene.AoEngine
+import app.linkpoint.core.scene.AnimeshSettings
+import app.linkpoint.core.scene.AnimeshStore
 import app.linkpoint.core.scene.AoSet
 import app.linkpoint.core.scene.AoSignaled
 import app.linkpoint.core.scene.AoState
@@ -225,6 +227,16 @@ class ViewerSession(
      * for the Pass-2 HUD draw.
      */
     val attachments = app.linkpoint.core.scene.AttachmentStore { selfId }
+
+    /**
+     * Animeshes of the current region (U-58, design §14), fed by
+     * ObjectUpdate's 0x70 extended-mesh flag on the linkset root; the
+     * control avatar's identity is the root's full id. Shells read the
+     * set for the control-avatar draw and sample [animeshPose] for the
+     * joint poses. An animesh root is NOT also an attachment (the
+     * viewer skips the attachment path for animeshes).
+     */
+    val animesh = app.linkpoint.core.scene.AnimeshStore()
 
     /**
      * Group state beyond the membership list (U-14): notices, profiles,
@@ -479,6 +491,14 @@ class ViewerSession(
     private val _avatarComplexity = MutableStateFlow<Map<Uuid, Long>>(emptyMap())
     val avatarComplexity: StateFlow<Map<Uuid, Long>> get() = _avatarComplexity
 
+    /** This region's per-animesh ARC totals (U-58 — the viewer's `calculateControlAvatarComplexity`), keyed by the animesh root's full id. Attached roots also join their owner's total; in-world roots live only here. */
+    private val _controlAvatarComplexity = MutableStateFlow<Map<Uuid, Long>>(emptyMap())
+    val controlAvatarComplexity: StateFlow<Map<Uuid, Long>> get() = _controlAvatarComplexity
+
+    /** The animesh settings (U-58 — the official `AnimatedObjects*` settings); per-account preference, NOT cleared on connect/disconnect. */
+    private val _animeshSettings = MutableStateFlow(AnimeshSettings.DEFAULT)
+    val animeshSettings: StateFlow<AnimeshSettings> get() = _animeshSettings
+
     /** The region's reported complexity per avatar id (AvatarRenderInfo GET). */
     private val _reportedComplexity = MutableStateFlow<Map<Uuid, Int>>(emptyMap())
     val reportedComplexity: StateFlow<Map<Uuid, Int>> get() = _reportedComplexity
@@ -571,8 +591,8 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
-        _avatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
+        _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
@@ -1110,15 +1130,26 @@ class ViewerSession(
             for (chunk in result.need.chunked(255)) circuit?.send(Messages.requestMultipleObjects(agentId, sessionId, chunk))
             // Attachment bookkeeping (U-30): a full object parented to an avatar is a worn
             // attachment (its State byte is the point); a killed one stops being worn.
+            // Animesh detection (U-58): the linkset root's 0x70 flag is re-evaluated on
+            // every Full object (root or child, whichever arrives last fixes the record).
+            // An animesh part is NOT also an attachment (the viewer skips the attachment
+            // path for animeshes), so it is kept out of the attachment store.
+            var animeshChanged = false
             for (obj in result.full) {
+                if (animesh.noteObject(obj, scene)) animeshChanged = true
+                if (animesh.isAnimeshPart(obj, scene)) continue
                 val parentAgent = if (obj.parentId != 0L) scene.get(obj.parentId)?.takeIf { it.isAvatar }?.fullId else null
                 attachments.applyObject(obj, parentAgent)
             }
-            for (localId in result.killed) attachments.removeObject(localId)
+            for (localId in result.killed) { attachments.removeObject(localId); if (animesh.removeObject(localId)) animeshChanged = true }
             // U-57: an avatar or attachment-tree object arriving in full
             // changes the ARC inputs (appearance, attachments, scale,
             // sculpt, faces) — recompute the region's complexity values.
-            if (result.full.any { it.isAvatar || it.parentId != 0L }) recomputeAvatarComplexity()
+            // U-58: an animesh root/child arriving, or a record flipping,
+            // changes the control-avatar costs too. (A killed linkset child
+            // does not recompute — the same staleness class as U-57's
+            // attachment kills; the next Full update recomputes.)
+            if (result.full.any { it.isAvatar || it.parentId != 0L || animesh.isAnimeshPart(it, scene) } || animeshChanged) recomputeAvatarComplexity()
             return
         }
         when (val m = Messages.parse(rx.id, rx.body)) {
@@ -1305,6 +1336,17 @@ class ViewerSession(
                 appearances.apply(m)
                 if (m.agentId == agentId) applyOwnAnimations(m) else animationPlayer.setAnimations(
                     m.agentId,
+                    m.animations.map { app.linkpoint.core.scene.AnimationPlayer.Request(it.animId, it.sequenceId) },
+                )
+            }
+            is Incoming.ObjectAnimation -> {
+                // Animesh pose feed (U-58): the same subject-generic player as
+                // avatars, keyed by the object's full id. Detection is the 0x70
+                // flag, never this message — an animation for an unknown object
+                // still feeds the player; the pose is only meaningful once the
+                // rig resolves.
+                animationPlayer.setAnimations(
+                    m.objectId,
                     m.animations.map { app.linkpoint.core.scene.AnimationPlayer.Request(it.animId, it.sequenceId) },
                 )
             }
@@ -4373,8 +4415,11 @@ class ViewerSession(
         if (ms == null) avatarRenderTimes.remove(id) else avatarRenderTimes[id] = ms
     }
 
-    /** This avatar's ARC total, or null when it has not been computed yet. */
-    fun complexityFor(id: Uuid): Long? = _avatarComplexity.value[id]
+    /** This avatar's ARC total, or null when it has not been computed yet. An animesh root's own total answers here too (U-58 — the control-avatar map is the fallback). */
+    fun complexityFor(id: Uuid): Long? = _avatarComplexity.value[id] ?: _controlAvatarComplexity.value[id]
+
+    /** This animesh root's own ARC total (U-58), or null when it has not been computed yet. */
+    fun controlAvatarComplexityFor(id: Uuid): Long? = _controlAvatarComplexity.value[id]
 
     /** The region's reported complexity for this avatar, or null when the region has not reported it. */
     fun reportedComplexityFor(id: Uuid): Int? = _reportedComplexity.value[id]
@@ -4393,6 +4438,14 @@ class ViewerSession(
         if (::agentId.isInitialized) ids += agentId
         _avatarComplexity.value = complexityGatherer.gatherAll(ids, complexityProviders)
             .mapValues { it.value.total }
+        // U-58: one cost per known animesh root (attached or in-world),
+        // so the control avatar's own render decision reads its own
+        // complexity; attached roots additionally join their owner's
+        // total through the gatherer's control-avatar component.
+        _controlAvatarComplexity.value = animesh.snapshot().associate { record ->
+            val root = scene.get(record.rootLocalId)
+            record.objectId to (root?.let { complexityGatherer.controlAvatarCost(it, complexityProviders).toLong() } ?: 0L)
+        }
     }
 
     /** The pure render decision for one avatar at a shell-supplied visibility rank (self = 1; see [decideRender]). */
@@ -4421,9 +4474,13 @@ class ViewerSession(
             isException = setting == VisualMuteSettings.ALWAYS_RENDER ||
                 (settings.friendsAlwaysFull && isFriend) ||
                 (settings.nearbyExceptions && isNearbyAvatar(id, settings.nearbyRangeMeters)),
-            // Control avatars (animesh) do not exist in the base yet (U-58).
-            isControlAvatar = false,
-            complexity = _avatarComplexity.value[id] ?: 0,
+            // Control avatars (U-58): the id is the animesh root's full id, and the
+            // U-57 hiding modes exempt it (RenderAvatarFriendsOnly "does not affect
+            // inworld control avatars (animeshes), nor self").
+            isControlAvatar = animesh.isAnimesh(id),
+            // An animesh reads its own control-avatar cost here (U-58):
+            // complexityFor falls back to the control map.
+            complexity = complexityFor(id) ?: 0,
             tooSlow = false,
         )
         val renderTime = avatarRenderTimes[id]
@@ -4441,6 +4498,81 @@ class ViewerSession(
         val dy = selfObj.position.y - other.position.y
         val dz = selfObj.position.z - other.position.z
         return dx * dx + dy * dy + dz * dz <= rangeMeters * rangeMeters
+    }
+
+    // ---- U-58 animesh ----
+
+    /** Replace the animesh settings (the shell persists them; the core owns the shape and the defaults). */
+    fun setAnimeshSettings(settings: AnimeshSettings) {
+        _animeshSettings.value = settings
+    }
+
+    /**
+     * The blended joint pose of one animesh root (U-58): the subject-generic
+     * [posedPose] with the root's full id as the subject — the ObjectAnimation
+     * feed drives it, the poser overrides apply to it like any avatar's.
+     */
+    fun animeshPose(rootId: Uuid, now: Double = animationNow()): Map<String, JointPose> =
+        posedPose(rootId, now)
+
+    /**
+     * The exact pose-aware bound of an animesh root's rigged mesh (U-58):
+     * the root's decoded mesh deformed by the current pose, in the
+     * animesh's local space — the U-31 `riggedAttachmentBounds` shape,
+     * with the animesh record in place of the attachment record. Null
+     * while the mesh has not arrived or the rig is unresolved: the shell
+     * draws the animesh unculled until then.
+     */
+    fun animeshBounds(rootId: Uuid, now: Double = animationNow()): app.linkpoint.core.scene.Aabb? {
+        val record = animesh.objectFor(rootId) ?: return null
+        val rig = record.rig ?: return null
+        val rootObj = scene.get(record.rootLocalId) ?: return null
+        val meshId = rootObj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return null
+        val decoded = meshFetcher.peek(meshId) ?: return null
+        val skin = decoded.skin ?: return null
+        val world = app.linkpoint.core.scene.SkeletonPose.worldMatrices(
+            posedPose(rootId, now),
+            app.linkpoint.core.scene.SkeletonPose.jointPositionOverrides(skin),
+            app.linkpoint.core.scene.Vec3(0f, 0f, rig.pelvisOffset ?: 0f),
+        )
+        val matrices = app.linkpoint.core.scene.SkinningBounds.skinMatrices(rig, world)
+        return app.linkpoint.core.scene.SkinningBounds.skinnedBounds(decoded.faces, matrices)
+    }
+
+    /**
+     * Resolve one animesh root's rig (U-58): fetch the root mesh asset and
+     * resolve its skin against the avatar skeleton, mirroring
+     * [requestAttachmentRig]. [localId] may name the root or any of its
+     * children — the linkset root is resolved first. Returns false when
+     * the object is unknown, not part of a known animesh, not a mesh, or
+     * its rig is already resolved. A skinless mesh or a failed fetch
+     * settles the record without a binding (see
+     * [app.linkpoint.core.scene.AnimeshStore.markRigResolved]).
+     */
+    fun requestAnimeshRig(localId: Long): Boolean {
+        val obj = scene.get(localId) ?: return false
+        val rootObj = scene.linkRoot(obj) ?: return false
+        val objectId = rootObj.fullId ?: return false
+        if (animesh.objectFor(objectId) == null) return false
+        val meshId = rootObj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return false
+        if (animesh.objectFor(objectId)?.rigResolved == true) return false
+        val deferred = meshFetcher.request(meshId) ?: return false
+        scope.launch {
+            val decoded = runCatching { deferred.await().getOrNull() }.getOrNull()
+            if (decoded == null) {
+                animesh.markRigResolved(objectId)
+                return@launch
+            }
+            val rig = app.linkpoint.core.scene.RigBinding.resolve(decoded.skin)
+            if (rig == null) {
+                animesh.markRigResolved(objectId)
+                return@launch
+            }
+            // The root's full id is stable while the object lives; use the
+            // captured id, not a re-read (a child id would miss the record).
+            animesh.setRig(objectId, rig)
+        }
+        return true
     }
 
     private fun applyViewerMode(state: ViewerModeState) {

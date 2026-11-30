@@ -106,4 +106,23 @@ class SceneStore {
         while (cur.parentId != 0L) { cur = objects[cur.parentId] ?: return null; if (++depth > 8) return null }
         return cur
     }
+
+    /**
+     * The root of the LINKSET an object belongs to (U-58): itself when
+     * unlinked, or when attached to an avatar — avatar parenting is not a
+     * linkset link (the viewer's `getRootEdit` stops there), so an
+     * attached animesh root resolves to itself, never to the avatar.
+     * Null if the chain is broken.
+     */
+    fun linkRoot(o: SimObject): SimObject? {
+        var cur = o
+        var depth = 0
+        while (cur.parentId != 0L) {
+            val p = objects[cur.parentId] ?: return null
+            if (p.isAvatar) return cur
+            cur = p
+            if (++depth > 8) return null
+        }
+        return cur
+    }
 }

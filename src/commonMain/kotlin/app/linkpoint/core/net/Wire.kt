@@ -41,6 +41,8 @@ object Msg {
     val AvatarAnimation = high(20)
     val ParcelProperties = high(23)
     val SoundTrigger = high(29)
+    /** An animesh object's running animations (ObjectAnimation, High 30, Trusted, Unencoded, sim → viewer — U-58): the signaled animations with their sequence ids, a strict subset of AvatarAnimation (no source/event blocks). */
+    val ObjectAnimation = high(30)
     /** Per-face material overrides (GenericStreamingMessage, High 31): Method U16 + Data Variable 2; method 0x4175 carries the overrides. */
     val GenericStreamingMessage = high(31)
     /** Game controller state for scripts (GameControlData, High 33, NotTrusted, Zerocoded, unreliable — U-55). Send-only: no parse arm. */
