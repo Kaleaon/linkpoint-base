@@ -1582,7 +1582,31 @@ order.*
   CreatorID in the reply. The survey's test list was cut off
   mid-sentence; the tests written here are the chunk's own list. The
   standing `avatarTexturesRequest` missing-trailing-NUL divergence is
-  untouched since U-26.
+  untouched since U-26. Next §14 entry: U-52 Built-in multi-track
+  Animation Override (ABSENT) — per Joe (DM msg 2458), U-52–U-67 in
+  rank order after U-51.
+- **U-52 Built-in multi-track Animation Override (design §14) — IN PROGRESS (main
+  session, 2026-11-30).** Survey verdict (Apple loop session 292):
+  implementable — the animation state machine (AV-5/U-13) is DONE and
+  in-tree, so the AO is a state machine driving AnimationPlayer; what
+  is NOT in-tree is the AO itself (no state model, no motion→state
+  map, no built-in animation UUID table, no session verb to request
+  own-avatar animations). Firestorm primary-source audit
+  (@ 4c731f55, refs saved in the Apple goal): 26 states, not 27
+  (F292.1 — the kit doc's "27" is a miscount), multi-track model with
+  steps + tracks + groups (F292.3), Always pseudo-state reasserted
+  (F292.4), stop-system-animations + variant cleanup (F292.5), hook at
+  motion start/stop for the self avatar only (F292.2). Built-in UUID
+  table pinned from the official viewer llanimationstates.cpp @
+  cf586871. Design consequence for this chunk: the base has no
+  startMotion/stopMotion equivalent — AnimationPlayer.setAnimations
+  is fed wholesale by the AvatarAnimation signal — so the interception
+  must live in the session's AvatarAnimation handling, mapping the
+  self subject's built-in motions to states and sending the toggles.
+  Persistence settles like U-51's blacklist: shells own the
+  per-account file, core holds the model + its serial form. ZHAO-II
+  notecard import, underwater/typing/AFK signals, and the shell
+  floater/editor are out of this core chunk's scope.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
