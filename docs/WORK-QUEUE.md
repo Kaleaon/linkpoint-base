@@ -1299,6 +1299,30 @@ order.*
   `avatarTexturesRequest` missing-trailing-NUL divergence (standing,
   since U-26) is untouched. Next §14 entry: U-31 Pose-aware skinning
   bounds (ABSENT).
+- **U-31 Pose-aware skinning bounds (design §14) — IN PROGRESS (main
+  session, 2026-11-29).** Survey verdict: implementable — the U-13
+  core pieces U-31 needs are all in-tree (AnimationPlayer.pose,
+  AV-2 skeleton, LlMesh skin decode, U-30 RigBinding). Viewer model
+  pinned from primary sources (official viewer `release`, fetched
+  2026-11-30): LLRiggedVolume::update deforms vertices per frame
+  (palette = inverseBind * world in row-vector land, per-vertex
+  matrix = weight-blended palette, dst = final * (bindShape * v))
+  and takes per-face extents from the deformed positions;
+  genBBoxes unions them into the drawable's spatial extents (the
+  culling bounds); calculateSpatialExtents builds the avatar's own
+  box from joint world positions + 0.25 padding + static (non-rigged)
+  attachments (rigged skipped — they carry their own dynamic boxes);
+  LLSkinningUtil::initSkinningMatrixPalette +
+  getPerVertexSkinMatrix; LLJoint setRotation replaces (pose
+  rotations are absolute local rotations); mayaQ XYZ for the
+  skeleton rest rotations. Column-major math follows the in-house
+  TS stack (avatar-skeleton.ts: compose/multiply/worldMatrices/
+  skinMatrices/skinPoint — asset floats read as column-major are
+  exactly the viewer's row-vector form, no transpose). Build: new
+  `scene/SkinningBounds.kt` (Mat4, Aabb + frustum test,
+  SkeletonPose.worldMatrices, skinMatrices, skinnedBounds,
+  avatarSpatialExtents) + ViewerSession verbs
+  riggedAttachmentBounds/avatarSpatialExtents; tests in jvmTest.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
