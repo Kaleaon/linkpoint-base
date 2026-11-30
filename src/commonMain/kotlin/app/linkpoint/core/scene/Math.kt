@@ -27,6 +27,20 @@ data class Quat(val x: Float, val y: Float, val z: Float, val w: Float) {
         return v + t * w + u.cross(t)
     }
 
+    /** The conjugate: (-x, -y, -z, w). For a unit quaternion this is the inverse. */
+    fun conjugated() = Quat(-x, -y, -z, w)
+
+    /**
+     * The inverse rotation: the conjugate divided by the squared length.
+     * Unit quaternions (every rotation in this core) invert to their
+     * conjugate; a zero quaternion inverts to identity rather than
+     * dividing by zero.
+     */
+    fun inversed(): Quat {
+        val n = x * x + y * y + z * z + w * w
+        return if (n > 1e-12f) Quat(-x / n, -y / n, -z / n, w / n) else IDENTITY
+    }
+
     companion object {
         val IDENTITY = Quat(0f, 0f, 0f, 1f)
 

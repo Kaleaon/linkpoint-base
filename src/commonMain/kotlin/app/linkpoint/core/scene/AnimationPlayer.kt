@@ -313,6 +313,16 @@ class AnimationPlayer(
         running[subjectId]?.values?.filterIsInstance<Entry>()?.map { it.id }?.toSet() ?: emptySet()
     }
 
+    /**
+     * When each animation on [subjectId] started, in player-clock seconds
+     * (pending loads included, keyed by animation id). U-53 reads this for
+     * the poser's motion-state capture (`Poser.captureMotionStates`):
+     * `lastUpdateTime` is `now - startedAt`.
+     */
+    fun playingStartedAt(subjectId: Uuid): Map<Uuid, Double> = synchronized(lock) {
+        running[subjectId]?.entries?.associate { (id, slot) -> id to slot.startedAt } ?: emptyMap()
+    }
+
     /** True while [subjectId] has any animation that still changes its pose. */
     fun isAnimating(subjectId: Uuid): Boolean = synchronized(lock) {
         val current = running[subjectId] ?: return false

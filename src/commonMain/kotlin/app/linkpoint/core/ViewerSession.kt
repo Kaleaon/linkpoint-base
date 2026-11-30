@@ -35,7 +35,12 @@ import app.linkpoint.core.scene.AoState
 import app.linkpoint.core.scene.AoStateConfig
 import app.linkpoint.core.scene.AoToggle
 import app.linkpoint.core.scene.CycleMode
+import app.linkpoint.core.scene.JointPose
+import app.linkpoint.core.scene.PhotoSettings
+import app.linkpoint.core.scene.Poser
+import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
+import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.Heightmap
 import app.linkpoint.core.terrain.TerrainDecoder
 import app.linkpoint.core.concurrent.SynchronizedMap
@@ -338,8 +343,9 @@ class ViewerSession(
 
     /**
      * Animation playback (AV-5): per-subject playing sets fed by the
-     * AvatarAnimation messages; renderers sample
-     * `animationPlayer.pose(agentId)` for the blended joint poses.
+     * AvatarAnimation messages; renderers sample [posedPose] for the
+     * blended joint poses (the player's pose with poser overrides
+     * applied — identical while nothing is being posed).
      */
     /** Monotonic origin for the animation clock (seam #7 rule 4): one mark, captured at construction. */
     private val animationOrigin = TimeSource.Monotonic.markNow()
@@ -364,6 +370,27 @@ class ViewerSession(
      */
     val animationOverride: AoEngine =
         AoEngine(clock = { animationOrigin.elapsedNow().inWholeNanoseconds / 1e9 })
+
+    /**
+     * Photo-studio poser (U-53): the bone-by-bone override map over
+     * [animationPlayer]'s output (Firestorm's Poser — see
+     * [app.linkpoint.core.scene.Poser]). Renderers sample [posedPose],
+     * never the raw player pose, so a posed avatar skins, culls and
+     * bounds by its posed joints; the override needs no blender change.
+     * Live sessions are per-login (cleared on connect); saved poses and
+     * presets are the shell's per-account persistence, like U-51/U-52.
+     */
+    val poser: Poser = Poser()
+
+    /** The photo-studio settings the shell's Filament post-processing consumes (U-53). */
+    private val _photoSettings = MutableStateFlow(PhotoSettings.DEFAULT)
+    val photoSettings: StateFlow<PhotoSettings> get() = _photoSettings
+
+    /** Named saved poses in this session (name → LLSD record); the shell owns the per-account file. */
+    private val poserPresets = HashMap<String, Map<String, Any?>>()
+
+    /** The legacy pose animation currently started on self, if any (U-53: Firestorm's `FSPose`). */
+    private var legacyPoseAnimation: Uuid? = null
 
     /** Objects of the current region, kept up to date from the simulator's object messages. */
     val scene = SceneStore()
@@ -428,7 +455,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animationPlayer.clear(); animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
@@ -1837,6 +1864,165 @@ class ViewerSession(
         }
     }
 
+    // ---- photo studio: poser (U-53) ---------------------------------------------------------------
+
+    /**
+     * The posed map for [subjectId]: the player's blended pose with this
+     * subject's poser overrides applied (Firestorm's posing motion,
+     * applied at the pose-map level — see [Poser]). Renderers and the
+     * bounds verbs below sample this, never the raw player pose. Returns
+     * the player's map unchanged while the subject is not being posed.
+     */
+    fun posedPose(
+        subjectId: Uuid,
+        now: Double = animationNow(),
+    ): Map<String, JointPose> = poser.posedPose(subjectId, animationPlayer.pose(subjectId, now), now)
+
+    /** Begin posing [subjectId] (default self): creates its live posing session. No wire traffic. */
+    fun startPosing(subjectId: Uuid = agentId) {
+        poser.session(subjectId)
+    }
+
+    /** Stop posing [subjectId] (default self): drops its overrides and interpolation state. No wire traffic. */
+    fun stopPosing(subjectId: Uuid = agentId) {
+        poser.remove(subjectId)
+    }
+
+    /** True while [subjectId] has a live posing session. */
+    fun isPosing(subjectId: Uuid = agentId): Boolean = poser.sessionOrNull(subjectId) != null
+
+    /** Set a joint's rotation delta on [subjectId]; false on an unknown joint name (see [Poser.setJointRotation]). */
+    fun setPoserJointRotation(subjectId: Uuid = agentId, jointName: String, delta: Quat, zeroBase: Boolean = false): Boolean =
+        poser.setJointRotation(subjectId, jointName, delta, zeroBase)
+
+    /** Set a joint's position delta on [subjectId]; false on an unknown joint name. */
+    fun setPoserJointPosition(subjectId: Uuid = agentId, jointName: String, delta: Vec3?): Boolean =
+        poser.setJointPosition(subjectId, jointName, delta)
+
+    /** Set a joint's scale delta on [subjectId]; false on an unknown joint name (scale is saved, not rendered — see [Poser]). */
+    fun setPoserJointScale(subjectId: Uuid = agentId, jointName: String, delta: Vec3?): Boolean =
+        poser.setJointScale(subjectId, jointName, delta)
+
+    /** Drop one joint's override on [subjectId]; false when there was none. */
+    fun clearPoserJoint(subjectId: Uuid = agentId, jointName: String): Boolean =
+        poser.clearJoint(subjectId, jointName)
+
+    /** Drop every override on [subjectId]. */
+    fun clearPoserJoints(subjectId: Uuid = agentId) = poser.clearJoints(subjectId)
+
+    /** Mirror [fromJoint]'s posed rotation onto [toJoint]; false on an unknown joint name. */
+    fun mirrorPoserJointTo(subjectId: Uuid = agentId, fromJoint: String, toJoint: String): Boolean =
+        poser.mirrorJointTo(subjectId, fromJoint, toJoint, animationPlayer.pose(subjectId, animationNow()))
+
+    /** Copy [fromJoint]'s posed rotation onto [toJoint]; false on an unknown joint name. */
+    fun clonePoserJointTo(subjectId: Uuid = agentId, fromJoint: String, toJoint: String): Boolean =
+        poser.cloneJointTo(subjectId, fromJoint, toJoint, animationPlayer.pose(subjectId, animationNow()))
+
+    /** Exchange two joints' posed rotations; false on an unknown joint name. */
+    fun swapPoserJoints(subjectId: Uuid = agentId, aJoint: String, bJoint: String): Boolean =
+        poser.swapJoints(subjectId, aJoint, bJoint, animationPlayer.pose(subjectId, animationNow()))
+
+    /** Undo the last poser change on [subjectId]; false when there is nothing to undo. */
+    fun undoPoserChange(subjectId: Uuid = agentId): Boolean =
+        poser.sessionOrNull(subjectId)?.undo() ?: false
+
+    /** Redo the last undone poser change on [subjectId]; false when there is nothing to redo. */
+    fun redoPoserChange(subjectId: Uuid = agentId): Boolean =
+        poser.sessionOrNull(subjectId)?.redo() ?: false
+
+    /** Pose every bone at its rest rotation (Firestorm's T-pose); the undo queue is cleared. */
+    fun poserToRest(subjectId: Uuid = agentId) =
+        poser.toRest(subjectId, animationPlayer.pose(subjectId, animationNow()))
+
+    /** Capture the animations currently posing [subjectId] for the next [savePose] (Firestorm's `captureMotionStates`). */
+    fun capturePoseMotionStates(subjectId: Uuid = agentId) =
+        poser.captureMotionStates(subjectId, animationPlayer.playingStartedAt(subjectId), animationNow())
+
+    /** The animations captured posing [subjectId] (see [capturePoseMotionStates]). */
+    fun poseMotionStates(subjectId: Uuid = agentId) =
+        poser.sessionOrNull(subjectId)?.motionStates ?: emptyList()
+
+    /**
+     * Save [subjectId]'s pose as an LLSD-XML string (Firestorm's
+     * `savePosingState`; the record form is [Poser.savePose]). The shell
+     * persists the string per account; the core holds no files.
+     */
+    fun savePose(subjectId: Uuid = agentId): String = Llsd.toXml(poser.savePose(subjectId))
+
+    /**
+     * Load a pose from an LLSD-XML string onto [subjectId] (Firestorm's
+     * `loadPosingState`). False when the string is not a pose record, and
+     * then nothing is applied. A loaded pose's captured motion states are
+     * restored to the session; call [startPoseAnimations] to play them on
+     * self (they start as ordinary animations, and the overrides apply on
+     * top of them).
+     */
+    fun loadPose(subjectId: Uuid = agentId, xml: String): Boolean {
+        val record = runCatching { Llsd.parseXml(xml) as? Map<String, Any?> }.getOrNull() ?: return false
+        return poser.loadPose(subjectId, record, animationPlayer.pose(subjectId, animationNow()))
+    }
+
+    /**
+     * Start the loaded pose's captured animations on self, as one batched
+     * AgentAnimation message (Firestorm's `applyMotionStatesToPosingMotion`
+     * loads the motions; here the sim is asked to start them, and its
+     * AvatarAnimation echo feeds the player). No-op when no motion states
+     * are captured, or when not connected.
+     */
+    fun startPoseAnimations(subjectId: Uuid = agentId) {
+        if (subjectId != agentId) return // only self can ask the sim to start animations
+        val states = poser.sessionOrNull(subjectId)?.motionStates ?: return
+        if (states.isEmpty()) return
+        sendOwnAnimations(states.map { app.linkpoint.core.scene.AoToggle(it.motionId, true) })
+    }
+
+    /**
+     * Set the legacy pose animation on self (Firestorm's `FSPose::setPose`):
+     * a pose that IS an animation asset. The previous pose animation is
+     * stopped, then the new one starts, as one batched AgentAnimation
+     * message; null clears the pose (stops it, `FSPose::stopPose`).
+     * No-op when the requested pose is already the current one.
+     */
+    fun setLegacyPoseAnimation(id: Uuid?) {
+        if (id == legacyPoseAnimation) return
+        val toggles = ArrayList<app.linkpoint.core.scene.AoToggle>()
+        legacyPoseAnimation?.let { toggles += app.linkpoint.core.scene.AoToggle(it, false) }
+        id?.let { toggles += app.linkpoint.core.scene.AoToggle(it, true) }
+        legacyPoseAnimation = id
+        sendOwnAnimations(toggles)
+    }
+
+    /** The legacy pose animation currently started on self, if any. */
+    fun legacyPoseAnimation(): Uuid? = legacyPoseAnimation
+
+    /** Save [subjectId]'s current pose under [name] in this session's preset store. */
+    fun savePoserPreset(name: String, subjectId: Uuid = agentId) {
+        require(name.isNotBlank()) { "preset name must not be blank" }
+        poserPresets[name] = poser.savePose(subjectId)
+    }
+
+    /** Load the named preset onto [subjectId]; false when no preset of that name exists or the record is not a pose. */
+    fun loadPoserPreset(name: String, subjectId: Uuid = agentId): Boolean {
+        val record = poserPresets[name] ?: return false
+        return poser.loadPose(subjectId, record, animationPlayer.pose(subjectId, animationNow()))
+    }
+
+    /** Delete the named preset; false when there was none. */
+    fun deletePoserPreset(name: String): Boolean = poserPresets.remove(name) != null
+
+    /** The preset names saved in this session. */
+    fun poserPresets(): Set<String> = poserPresets.keys.toSet()
+
+    /** Replace the photo-studio settings (the shell's Filament post-processing reads [photoSettings]). */
+    fun setPhotoSettings(settings: PhotoSettings) {
+        _photoSettings.value = settings
+    }
+
+    /** Adjust the photo-studio settings in place. */
+    fun updatePhotoSettings(transform: (PhotoSettings) -> PhotoSettings) {
+        _photoSettings.value = transform(_photoSettings.value)
+    }
+
     /**
      * The id of the resident whose full name is exactly [fullName]
      * (case-insensitive): the name cache first, then a people search.
@@ -2261,7 +2447,7 @@ class ViewerSession(
         now: Double = animationNow(),
         staticAttachmentBoxes: List<app.linkpoint.core.scene.Aabb> = emptyList(),
     ): app.linkpoint.core.scene.Aabb {
-        val world = app.linkpoint.core.scene.SkeletonPose.worldMatrices(animationPlayer.pose(agentId, now))
+        val world = app.linkpoint.core.scene.SkeletonPose.worldMatrices(posedPose(agentId, now))
         return app.linkpoint.core.scene.SkinningBounds.avatarSpatialExtents(world, staticAttachmentBoxes)
     }
 
@@ -2286,7 +2472,7 @@ class ViewerSession(
         val decoded = meshFetcher.peek(meshId) ?: return null
         val skin = decoded.skin ?: return null
         val world = app.linkpoint.core.scene.SkeletonPose.worldMatrices(
-            animationPlayer.pose(agentId, now),
+            posedPose(agentId, now),
             app.linkpoint.core.scene.SkeletonPose.jointPositionOverrides(skin),
             app.linkpoint.core.scene.Vec3(0f, 0f, rig.pelvisOffset ?: 0f),
         )
