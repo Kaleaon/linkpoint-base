@@ -1980,6 +1980,7 @@ order.*
   bar, mode UI, settings persistence, exceptions floater, ART feed,
   visibility rank) is follow-up, never faked. Next §14 entry: U-58
   (in rank order after U-57).
+- **U-58 Animesh (design §14) — IN PROGRESS 2026-11-30 (main session, U-58 builder).** Core side only, per Apple sessions 323/326 surveys: ObjectAnimation wire (High 30) + 0x70 extended-mesh detection (root flag, single-U32 LE payload, verified against llprimitive.cpp @ cf586871) + per-object animesh record (rig + pose) + ViewerSession surface. Shell side (control-avatar draw, animesh UI) stays shell-side.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
