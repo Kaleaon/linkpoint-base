@@ -1418,8 +1418,31 @@ order.*
   (2) a live riggedAttachmentBounds success needs a grid with real
   mesh assets; (3) the `avatarTexturesRequest` missing-trailing-NUL
   divergence (standing, since U-26) is untouched. Next §14 entry:
-  U-32 Voice media engines (ABSENT, per-platform behind U-10's
-  boundary).
+  U-51 Area Search + permanent derender (ABSENT) — per Joe (DM msg
+  2458), U-51–U-67 in rank order after U-31.
+- **U-51 Area Search + permanent derender (design §14) — IN PROGRESS (main
+  session, 2026-11-30).** Survey verdict (Apple loop session 289):
+  implementable — SceneStore is in-tree with the query substrate
+  (snapshot/get/findByFullId/worldTransform/root/isAttachment, filter
+  precedent withSound/withParticles/withGrass/withMaterials); the
+  central gap is that SimObject carries no name/owner/description, so
+  the query fields come from RequestObjectPropertiesFamily (Medium 5) /
+  ObjectPropertiesFamily (Medium 10) — one object per request, deduped
+  queue, no bulk query in the template. F289.1 decided (main session,
+  2026-11-29, Firestorm-faithful option a): hiding is TWO mechanisms —
+  session-only temporary derender keyed by object instance UUID, plus
+  the permanent Asset Blacklist keyed by asset UUID (persisted
+  per-account file, `asset_blacklist.xml`-style). Enforcement is the
+  shell's Pass-1 draw list, not U-27/U-28 (O289.2). Protocol pinned
+  from the master message template (message_template.msg @ 9e1954e):
+  request AgentData + ObjectData Single {RequestFlags U32, ObjectID
+  LLUUID}; reply ObjectData Single {RequestFlags, ObjectID, OwnerID,
+  GroupID, Base/Owner/Group/Everyone/NextOwner masks, OwnershipCost,
+  SaleType, SalePrice, Category, LastOwnerID, Name, Description} — no
+  CreatorID, no position (distance comes from the SceneStore object).
+  No derender/blacklist state exists anywhere in the core yet; the
+  persistence seam for the permanent list is this chunk's to settle
+  (new expect/actual seam per the seam docs, or shells own the file).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
