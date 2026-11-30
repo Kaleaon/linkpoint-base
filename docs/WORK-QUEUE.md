@@ -2043,7 +2043,47 @@ order.*
   (control-avatar draw, animesh bounds culling, settings enforcement,
   animesh UI, U-57 warning bar's animesh line) is follow-up, never
   faked. Next §14 entry: U-59 (in rank order after U-58).
-- **U-59 Lua scripting / automation (design §14) — IN PROGRESS 2026-11-30 (main session, U-59 builder).** Core side only, per Apple session 331 survey: Kotlin-native macro DSL in common code (full Lua cannot live in KMP common code; the DSL engine implements the macro API with a Lua-actual migration path) + macro settings + trusted/unsafe command sources (LSL channel OFF by default) + RLVa enforcement gate hooks (U-42). Shell side (automation script file, /lua console UI) stays shell-side.
+- **U-59 Lua scripting / automation (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `a3d63f06` (local `e33eb54`,
+  tree `8206d0a5`), claim `e7ab320b` (local `e7c58b0`). Suite 1136 → 1161
+  (+25: MacroDsl + MacroEngine + MacroSession); konanc linux_x64 clean on the final
+  tree (127 sources).** Cool VL's in-viewer Lua scripting, reimplemented as
+  user-driven macros, not unattended botting: D59.1 chose (b) a Kotlin-native
+  macro DSL in common code — Lua is C and cannot live in KMP common code, and
+  a full Lua via expect/actual would leave common code with an untestable
+  interface (a stub, forbidden); the macro API (`MacroEngine`, `MacroActions`,
+  `MacroSettings`) is engine-agnostic, so a future full-Lua actual can
+  implement the same interface. Built: `core/macro/MacroDsl.kt` (`MacroSource`,
+  `MacroCommand` — Say/Im/Teleport/Home/Sit/Stand/MoveItem/Wait/Print/Stop —
+  `MacroCallbackKind`, `MacroCallback`, `MacroScript`, `MacroError`,
+  `MacroOutcome`, `MacroRunResult`, `MacroParser` collecting all errors with
+  line numbers, double-quoted strings with `\"`/`\\` escapes, `on chat` /
+  `on im` with optional `from` filter); `core/macro/MacroEngine.kt`
+  (`MacroSettings` — `# linkpoint-macro-settings v1`, per-account, survives
+  disconnect; `MacroEnforcement` checked before every viewer action, fail
+  closed, default AllowAll; unsafe sources — LSL, D-Bus — restricted to print
+  + outbound chat only, no teleport/sit/stand/inventory/callback registration;
+  LSL channel OFF by default, opt-in + prefix-gated `/lua`; deterministic
+  1000-step budget, `wait` costs 1 step); `ViewerSession.kt` (`macros`,
+  `macroSettings` flow, `macroEnforcement` var, `runMacro` /
+  `runMacroCommand`, the `addChat` hook firing callbacks for inbound
+  non-outgoing non-SYSTEM non-history entries, `macros.clear()` on connect).
+  RLVa/no-bypass is a design constraint (U-42 duty, §15 R-07): every macro
+  action routes through the same enforcement points as the equivalent manual
+  action. Verification: targeted 25/25; full suite 1161 run, 38 failures —
+  all the known scripted-handshake 30 s timeout flake (Offer 11, Offline 3,
+  Orphan 2, Poser 7, Profile 7, SkinningBounds 3, TransactionHistory 2,
+  ObjectProperties 3), 42/42 in isolation, zero U-59 failures. Live leg
+  LIVE-LEG-OK vs local OpenSim: login ok, 13 caps, macro settings at defaults
+  with the LSL channel OFF and no callbacks registered, a say macro on the
+  live circuit, a print macro with its log, an on-chat callback answering
+  scripted inbound chat through the live session, and an LSL line refused
+  while OFF / accepted after opt-in. Honest limits: no variables,
+  conditionals, or loops; no teleport/region callbacks; no real RLVa gate
+  yet (AllowAll default — no RLVa code exists); no D-Bus input; scripts are
+  NOT portable to/from Cool VL Lua; no background threads. Shell-side
+  remainder (automation-script file + `/lua` console UI) is follow-up, never
+  faked. Next §14 entry: U-60 (in rank order after U-59).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
