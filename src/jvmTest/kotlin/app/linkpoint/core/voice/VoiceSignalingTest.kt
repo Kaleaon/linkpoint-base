@@ -133,10 +133,15 @@ class VoiceSignalingTest {
         assertNull(VoiceSignaling(silent).simulatorFeatures("https://sim/seed"))
     }
 
-    @Test fun theGateIsStrictlyTheVoiceServerType() {
+    @Test fun theGateDefaultsToWebRtcLikeTheViewer() {
+        // Official viewer 26.5.1 (Vivox fully removed): the one voice
+        // module is WebRTC, an empty/absent VoiceServerType defaults to
+        // it (getVoiceModule / handleSimulatorFeaturesReceived), and a
+        // legacy value has no second stack left to select.
         assertEquals(VoiceAvailability.WebRtc, VoiceAvailability.fromFeatures(mapOf("VoiceServerType" to "webrtc")))
-        assertTrue(VoiceAvailability.fromFeatures(mapOf("VoiceServerType" to "vivox")) is VoiceAvailability.Unavailable)
-        assertTrue(VoiceAvailability.fromFeatures(emptyMap()) is VoiceAvailability.Unavailable)
+        assertEquals(VoiceAvailability.WebRtc, VoiceAvailability.fromFeatures(mapOf("VoiceServerType" to "vivox")))
+        assertEquals(VoiceAvailability.WebRtc, VoiceAvailability.fromFeatures(mapOf("VoiceServerType" to "")))
+        assertEquals(VoiceAvailability.WebRtc, VoiceAvailability.fromFeatures(emptyMap()))
         assertEquals(VoiceAvailability.Unknown, VoiceAvailability.fromFeatures(null))
     }
 

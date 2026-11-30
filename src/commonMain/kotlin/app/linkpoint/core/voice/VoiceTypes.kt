@@ -76,9 +76,17 @@ enum class VoiceSessionState { IDLE, CONNECTING, CONNECTED, CLOSING, CLOSED, FAI
 
 /**
  * Whether voice may be initialised in the current region, from the
- * SimulatorFeatures `VoiceServerType` gate. Voice is initialised only
- * for [WebRtc]; any other server type (in practice "vivox") is a clean
- * unavailable state, never a second stack.
+ * SimulatorFeatures `VoiceServerType` gate. Following the official
+ * viewer at release 26.5.1 — where Vivox is fully removed and WebRTC is
+ * the only voice module — every region selects [WebRtc]: an explicit
+ * "webrtc", an empty/absent value (`getVoiceModule` and
+ * `handleSimulatorFeaturesReceived` both default empty to WebRTC), and
+ * any other value, which has no second stack left to select (the P2P
+ * voice-server mismatch likewise defaults to WebRTC). The strict
+ * per-parcel check still applies at join time: a parcel whose own
+ * ParcelVoiceInfo reports a non-WebRTC server type, or no channel,
+ * refuses the join there. [Unavailable] remains for callers that need
+ * to force voice off; the features gate no longer produces it.
  */
 sealed interface VoiceAvailability {
     /** SimulatorFeatures have not been fetched for this region yet. */
@@ -87,18 +95,21 @@ sealed interface VoiceAvailability {
     /** VoiceServerType == "webrtc": the WebRTC stack may initialise. */
     object WebRtc : VoiceAvailability
 
-    /** The region answered with something else (or no voice at all). */
+    /** Voice is forced off (kept for callers/parcel-level refusals; the features gate no longer produces it). */
     data class Unavailable(val reason: String) : VoiceAvailability
 
     companion object {
-        /** The gate itself: strictly the VoiceServerType value, nothing else. */
+        /**
+         * The gate: the official viewer (26.5.1) has exactly one voice
+         * module, so any fetched features map selects WebRTC —
+         * "webrtc", empty and absent alike, and any legacy value
+         * ("vivox") has no stack left to select and defaults to WebRTC
+         * the same way the viewer's mismatch path does. Only a region
+         * that never answered at all (null) stays [Unknown].
+         */
         fun fromFeatures(features: Map<String, Any?>?): VoiceAvailability {
             if (features == null) return Unknown
-            return when (val type = features["VoiceServerType"] as? String) {
-                WEBRTC_VOICE_SERVER_TYPE -> WebRtc
-                null -> Unavailable("The region does not advertise a voice server type")
-                else -> Unavailable("The region's voice server is \"$type\", not WebRTC")
-            }
+            return WebRtc
         }
     }
 }
