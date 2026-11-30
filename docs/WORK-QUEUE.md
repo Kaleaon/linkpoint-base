@@ -1875,13 +1875,16 @@ order.*
   simulatorFeatures has the same one-step shape — a pre-existing
   voice-side item, not fixed in this chunk. Next §14 entry: U-56
   (in rank order after U-55).
-- **U-56 Simplified / onboarding mode (design §14) — IN PROGRESS 2026-11-30
-  (main session), CORE SIDE.** Readiness survey Apple session 297
-  (F297.1–F297.6, O297.1–O297.7): Scenegate's mechanism is one `Mode`
-  setting selecting an alternate XUI tree at startup; the core half is a
-  new seam — `ViewerMode` enum + defaults bundle + first-run flag — and
-  the one core-side wire behaviour is the `agentUpdate` far value
-  (default 128f today). Landing choices pinned in
+- **U-56 Simplified / onboarding mode (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `116c08f4f` (local `ca571db`,
+  tree `0160d756`), claim `6490445d` (local `7b03940`). Suite 1028 → 1043
+  (+15: 9 ViewerModeTest + 5 ModeSessionTest + 1 LoginTest parse test);
+  konanc linux_x64 clean on the final tree (120 sources).** Readiness
+  survey Apple session 297 (F297.1–F297.6, O297.1–O297.7): Scenegate's
+  mechanism is one `Mode` setting selecting an alternate XUI tree at
+  startup; the core half is a new seam — `ViewerMode` enum + defaults
+  bundle + first-run flag — and the one core-side wire behaviour is the
+  `agentUpdate` far value (default 128f today). Landing choices pinned in
   `~/workspace/linkpoint-u56/DESIGN.md`: simplified draw distance 64 m
   (chosen, not a Scenegate fact — RenderFarClip is 256.0 in Scenegate
   AND the official viewer); mode parse fails open to Extended, fresh
@@ -1889,7 +1892,33 @@ order.*
   `FirstLoginThisInstall` (cleared after first successful login) while
   login `first_login` is read and surfaced separately; camera tuning
   carried as data (Scenegate-faithful values), no camera model in core
-  (first-person default is U-61).
+  (first-person default is U-61). Built: `core/mode/ViewerMode.kt`
+  (`ViewerMode`, `ModeDefaults`, `ViewerModeState` + the
+  `linkpoint-viewer-mode v1` line format — shell owns the per-account
+  file, core owns the format); `LoginResult.firstLogin` (tolerant parse:
+  Boolean / int / string); session surface (`viewerMode` /
+  `loginFirstLogin` flows, `setViewerMode` / `loadViewerMode` /
+  `viewerModeText`); `sendAgentUpdate` carries the active mode's draw
+  distance, and a mode flip re-sends an AgentUpdate at once. Full suite
+  on the final tree: 1043 run, 28 failures — ALL the known
+  scripted-handshake 30 s timeout flake (28/28 the same
+  `enterSimulator` signature), spread over Offer 4, Offline 3,
+  OrphanRecovery 2, Poser 7, Profile 7, SkinningBounds 3,
+  TransactionHistory 2; zero U-56 failures; the seven affected classes
+  re-run in isolation OK (35 tests). Live leg (local OpenSim,
+  `linkpoint-u56/live-run.log`): LIVE-LEG-OK — production login as
+  Linkpoint Tester, 13 caps; fresh install Simplified, first-run cleared
+  on login; AgentUpdate far 64 m in Simplified, 128 m after flip to
+  Extended, 64 m back; per-account file text round-trips. Honest limit:
+  OpenSim does NOT send `first_login` (raw key absent) — the flag
+  surfaces as null, exactly as designed; the parse half rests on the
+  unit test + the session test, not on a live grid that sends it. The
+  shell-side menu/XUI trim and the first-person default camera mode are
+  still to come (the latter is U-61). Incidents: a service restart
+  killed the first konanc invocation mid-flight (empty log, no klib;
+  re-ran clean) and took OpenSim down (unit gone after a VM
+  replacement; restored via ensure-running.sh). Next §14 entry: U-57
+  (in rank order after U-56).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
