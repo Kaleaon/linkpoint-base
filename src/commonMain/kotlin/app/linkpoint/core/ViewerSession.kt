@@ -23,6 +23,7 @@ import app.linkpoint.core.im.parseGroupInviteBucket
 import app.linkpoint.core.im.parseTaskOfferBucket
 import app.linkpoint.core.im.toRawBytes
 import app.linkpoint.core.input.*
+import app.linkpoint.core.macro.*
 import app.linkpoint.core.mode.*
 import app.linkpoint.core.model.*
 import app.linkpoint.core.money.MoneyTransaction
@@ -237,6 +238,15 @@ class ViewerSession(
      * viewer skips the attachment path for animeshes).
      */
     val animesh = app.linkpoint.core.scene.AnimeshStore()
+
+    /**
+     * User-driven macros (U-59, design §14): the Kotlin-native macro
+     * DSL engine. Shells load the automation script file and hand the
+     * text to [runMacro]; the `/lua` console and chat-bar prefix go
+     * through [runMacroCommand]. Callbacks registered by `on ...`
+     * lines live here until [clear] (logout).
+     */
+    val macros = MacroEngine()
 
     /**
      * Group state beyond the membership list (U-14): notices, profiles,
@@ -499,6 +509,27 @@ class ViewerSession(
     private val _animeshSettings = MutableStateFlow(AnimeshSettings.DEFAULT)
     val animeshSettings: StateFlow<AnimeshSettings> get() = _animeshSettings
 
+    /** The macro settings (U-59); per-account preference, NOT cleared on connect/disconnect. */
+    private val _macroSettings = MutableStateFlow(MacroSettings.DEFAULT)
+    val macroSettings: StateFlow<MacroSettings> get() = _macroSettings
+
+    /** The RLVa enforcement gate (U-59, D59.2) — U-42 plugs the real gate here later; allow-all until then. */
+    private var macroEnforcement: MacroEnforcement = AllowAllMacroEnforcement
+
+    /** The macro engine's view of this session's action surface (D59.8). */
+    private val macroActions = object : MacroActions {
+        override suspend fun say(text: String, chatType: Int) = sendChat(text, chatType)
+        override suspend fun im(toId: Uuid, text: String) = sendInstantMessage(toId, text)
+        override suspend fun teleport(region: String, x: Float, y: Float, z: Float) =
+            this@ViewerSession.teleport(region, x, y, z)
+        override suspend fun teleportHome() = this@ViewerSession.teleportHome()
+        override suspend fun sit() = sitOnGround()
+        override suspend fun stand() = standUp()
+        override suspend fun moveItem(itemId: Uuid, folderId: Uuid, newName: String) =
+            moveInventoryItem(itemId, folderId, newName)
+        override fun log(text: String) { /* the run result carries the log; nothing to surface here */ }
+    }
+
     /** The region's reported complexity per avatar id (AvatarRenderInfo GET). */
     private val _reportedComplexity = MutableStateFlow<Map<Uuid, Int>>(emptyMap())
     val reportedComplexity: StateFlow<Map<Uuid, Int>> get() = _reportedComplexity
@@ -591,7 +622,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
         _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
@@ -4575,6 +4606,43 @@ class ViewerSession(
         return true
     }
 
+    // ---- User-driven macros (U-59, design §14) ----
+
+    /** Replaces the macro settings (per-account preference; the shell persists them). */
+    fun updateMacroSettings(settings: MacroSettings) {
+        _macroSettings.value = settings
+    }
+
+    /** Installs the RLVa enforcement gate (D59.2) — U-42 plugs the real gate here later. */
+    fun setMacroEnforcement(enforcement: MacroEnforcement) {
+        macroEnforcement = enforcement
+    }
+
+    /**
+     * Runs macro [text] to completion from [source] (D59.8): the
+     * automation script file (LOCAL_FILE), the `/lua` console
+     * (CONSOLE), a chat-bar line (CHAT_LINE), or a shell UI action
+     * (UI_CALLBACK). Parse errors, budget exhaustion, denials, and
+     * action failures all come back in the result — nothing throws
+     * out of here except a cancelled scope.
+     */
+    suspend fun runMacro(text: String, source: MacroSource = MacroSource.CONSOLE): MacroRunResult =
+        macros.executeText(text, source, macroActions, _macroSettings.value, macroEnforcement)
+
+    /**
+     * Runs one `/lua ...` line from [source] — the console, the
+     * chat bar, or an in-world object via `llOwnerSay` (LSL). The
+     * configured command prefix is stripped when present; the rest is
+     * one command or one `on` registration. LSL lines are refused
+     * while the channel is OFF (D59.3).
+     */
+    suspend fun runMacroCommand(line: String, source: MacroSource): MacroRunResult {
+        val settings = _macroSettings.value
+        val prefix = if (source == MacroSource.LSL) settings.lslCommandPrefix else settings.commandPrefix
+        val body = line.trim().removePrefix(prefix).trim()
+        return macros.executeText(body, source, macroActions, settings, macroEnforcement)
+    }
+
     private fun applyViewerMode(state: ViewerModeState) {
         val changed = state.mode != _viewerMode.value.mode
         _viewerMode.value = state
@@ -4680,5 +4748,13 @@ class ViewerSession(
     private fun requireConnected() = check(_state.value == ConnectionState.CONNECTED) { "Not connected to Second Life" }
     private fun nextId() = ids.getAndIncrement()
     private fun system(text: String) = addChat(ChatEntry(nextId(), ChatKind.SYSTEM, null, "System", text, 1, null, false, clock()))
-    private fun addChat(e: ChatEntry) { _chat.update { (it + e).takeLast(1000) } }
+    private fun addChat(e: ChatEntry) {
+        _chat.update { (it + e).takeLast(1000) }
+        // U-59 (D59.7): inbound chat/IM lines fire `on chat` / `on im`
+        // macro callbacks. Outbound, SYSTEM, and history rows never
+        // fire — a macro must not trigger itself.
+        if (e.kind != ChatKind.SYSTEM && !e.outgoing && !e.history) {
+            scope.launch { macros.fire(e, macroActions, _macroSettings.value, macroEnforcement) }
+        }
+    }
 }
