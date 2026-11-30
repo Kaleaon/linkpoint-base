@@ -1875,6 +1875,21 @@ order.*
   simulatorFeatures has the same one-step shape — a pre-existing
   voice-side item, not fixed in this chunk. Next §14 entry: U-56
   (in rank order after U-55).
+- **U-56 Simplified / onboarding mode (design §14) — IN PROGRESS 2026-11-30
+  (main session), CORE SIDE.** Readiness survey Apple session 297
+  (F297.1–F297.6, O297.1–O297.7): Scenegate's mechanism is one `Mode`
+  setting selecting an alternate XUI tree at startup; the core half is a
+  new seam — `ViewerMode` enum + defaults bundle + first-run flag — and
+  the one core-side wire behaviour is the `agentUpdate` far value
+  (default 128f today). Landing choices pinned in
+  `~/workspace/linkpoint-u56/DESIGN.md`: simplified draw distance 64 m
+  (chosen, not a Scenegate fact — RenderFarClip is 256.0 in Scenegate
+  AND the official viewer); mode parse fails open to Extended, fresh
+  install defaults to Simplified; first-run flag mirrors
+  `FirstLoginThisInstall` (cleared after first successful login) while
+  login `first_login` is read and surfaced separately; camera tuning
+  carried as data (Scenegate-faithful values), no camera model in core
+  (first-person default is U-61).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
