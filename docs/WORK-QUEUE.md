@@ -1299,30 +1299,127 @@ order.*
   `avatarTexturesRequest` missing-trailing-NUL divergence (standing,
   since U-26) is untouched. Next §14 entry: U-31 Pose-aware skinning
   bounds (ABSENT).
-- **U-31 Pose-aware skinning bounds (design §14) — IN PROGRESS (main
-  session, 2026-11-29).** Survey verdict: implementable — the U-13
-  core pieces U-31 needs are all in-tree (AnimationPlayer.pose,
-  AV-2 skeleton, LlMesh skin decode, U-30 RigBinding). Viewer model
-  pinned from primary sources (official viewer `release`, fetched
-  2026-11-30): LLRiggedVolume::update deforms vertices per frame
-  (palette = inverseBind * world in row-vector land, per-vertex
-  matrix = weight-blended palette, dst = final * (bindShape * v))
-  and takes per-face extents from the deformed positions;
-  genBBoxes unions them into the drawable's spatial extents (the
-  culling bounds); calculateSpatialExtents builds the avatar's own
-  box from joint world positions + 0.25 padding + static (non-rigged)
-  attachments (rigged skipped — they carry their own dynamic boxes);
+- **U-31 Pose-aware skinning bounds (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `4f87cf32` (local `d3fd017`,
+  tree `f602ada5`), claim `d06b17bc`. Suite 851 → 880 (+29: 25
+  SkinningBoundsTest + 3 SkinningBoundsSessionTest + 1 KeyframeMotion
+  legacy-Euler vector); native konanc linux_x64 clean, 111 sources.**
+  The core side of §14's pose-aware-bounds entry: §6's performance rule
+  (skinned objects excluded from culling until bounds are pose-aware)
+  is now implementable — the core computes exact per-pose bounds for
+  rigged meshes and the avatar's own dynamic box, so shells can cull
+  skinned objects instead of excluding them. The Filament draw itself
+  stays shell-side, named below.
+  Survey: implementable — the U-13 core pieces U-31 needs are all
+  in-tree (AnimationPlayer.pose, AV-2 skeleton, LlMesh skin decode,
+  U-30 RigBinding); the AV-8 shell consumption, IK solver and
+  hand-pose/emote layer U-13 still lacks are not needed by the core
+  bounds computation. Viewer model pinned from primary sources
+  (official viewer `release`, fetched 2026-11-30):
+  LLRiggedVolume::update deforms vertices per frame (palette =
+  inverseBind * world in row-vector land, per-vertex matrix =
+  weight-blended palette, dst = final * (bindShape * v)) and takes
+  per-face extents from the deformed positions; genBBoxes unions them
+  into the drawable's spatial extents (the culling bounds);
+  calculateSpatialExtents builds the avatar's own box from joint world
+  positions + 0.25 padding + static (non-rigged) attachments (rigged
+  skipped — they carry their own dynamic boxes);
   LLSkinningUtil::initSkinningMatrixPalette +
   getPerVertexSkinMatrix; LLJoint setRotation replaces (pose
-  rotations are absolute local rotations); mayaQ XYZ for the
-  skeleton rest rotations. Column-major math follows the in-house
-  TS stack (avatar-skeleton.ts: compose/multiply/worldMatrices/
-  skinMatrices/skinPoint — asset floats read as column-major are
-  exactly the viewer's row-vector form, no transpose). Build: new
-  `scene/SkinningBounds.kt` (Mat4, Aabb + frustum test,
-  SkeletonPose.worldMatrices, skinMatrices, skinnedBounds,
-  avatarSpatialExtents) + ViewerSession verbs
-  riggedAttachmentBounds/avatarSpatialExtents; tests in jvmTest.
+  rotations are absolute local rotations); mayaQ XYZ for the skeleton
+  rest rotations. Column-major math follows the in-house TS stack
+  (avatar-skeleton.ts: compose/multiply/worldMatrices/skinMatrices/
+  skinPoint — asset floats read as column-major are exactly the
+  viewer's row-vector form, no transpose). Session 283's companion
+  survey agreed the gate clears; its O283.1–O283.4 are dispositioned
+  in the landing record (exact computation read; poseBounds
+  conservativeness pinned by test; morphs flow through the faces the
+  caller passes; tight bound recomputed from positions, the decode
+  Min/Max being quantization bounds).
+  Built: new `scene/SkinningBounds.kt` (Mat4 column-major + compose
+  TRS + transformPoint; Aabb + expand/union/transformed-8-corners/
+  intersectsFrustum; mayaQuatXyz; SkeletonPose.worldMatrices with
+  position overrides + pelvis offset + scale overrides, parents first;
+  jointPositionOverrides, 0.1 mm vs rest, raw alt translation;
+  skinMatrices M_i = world * inverseBind * bindShape, unknown joint
+  → mPelvis; skinnedBounds + skinnedFaceBounds, exact viewer path,
+  zero-weight vertices stay at bind; poseBounds, conservative union
+  AABB; avatarSpatialExtents, joint positions + 0.25 padding +
+  static boxes, rigged attachments excluded; restBounds, jointExtents);
+  `ViewerSession.kt` gained avatarSpatialExtents(agentId, now,
+  staticAttachmentBoxes) and riggedAttachmentBounds(agentId, point,
+  now) (null while mesh/rig unresolved — shell draws unculled until
+  then), both defaulting `now` to the animation player's monotonic
+  clock. Correction found during implementation: every `Bone.rot` in
+  the generated AvatarSkeleton.BONE_TABLE is (0,0,0) — the non-zero
+  rotations belong to the 26 collision volumes, not the bones; the
+  mayaQuatXyz rest-rotation path is implemented per the viewer and
+  pinned by direct tests, identity for every bone in the current
+  table. Audit (Apple loop session 285) F285.1 — FIXED before landing:
+  the viewer's operator* is the REVERSED Hamilton product
+  (llquaternion.cpp:535), so viewer mayaQ XYZ is the standard
+  H(zQ, H(yQ, xQ)) and the correct Kotlin form is `qz * qy * qx`;
+  the implementation first returned `qx * qy * qz` and its test pinned
+  the wrong sign, so the suite passed with the wrong order. Both the
+  XYZ function and the landed `mayaQuatZyx` twin in KeyframeMotion
+  (viewer ZYX = standard `qx * qy * qz`; the twin returned the mirror
+  form) were swapped, with a new legacy-.anim multi-axis Euler vector
+  (90, 90, 0) → (0.5, 0.5, +0.5, 0.5) confirming the ZYX direction
+  and the XYZ test pinning (0.5, 0.5, -0.5, 0.5). Severity: latent for
+  U-31 (all rest rotations zero), live but narrow for the ZYX twin
+  (legacy .anim Euler keys with ≥2 non-zero components decoded with
+  the axes reversed — now corrected). F285.2 — FIXED before landing:
+  the session test's expected bound omitted the fixture's
+  alt-inverse-bind position overrides and its 0.125 pelvis offset;
+  the expectation now builds the world matrices with the same
+  overrides + offset. O285.1–O285.6 recorded as KDoc notes (line
+  cites re-pinned to the 2026-11-30 `release` fetch; rest-rotation
+  fallback differs from the TS stack in the viewer-faithful
+  direction; skinPoint renormalisation matches the viewer; the
+  malformed-inverse-bind fallback differs three ways, nearly
+  unreachable; avatarSpatialExtents uses all 133 joint positions vs
+  the viewer's polymesh render-data positions — a conservative
+  superset; jointExtents uses any weight > 0 vs the viewer's 0.2
+  threshold — more conservative).
+  Live (local OpenSim): production login as Linkpoint Tester + 13 caps
+  incl. ModifyMaterialParams + GetMesh; a real session connected over
+  a scripted socket answered avatarSpatialExtents min (-1.079,
+  -1.057, -0.244), max (0.475, 1.057, 2.061) — pelvis contained,
+  max.z 2.061; the fixture mesh (526 bytes) decoded in-process gave
+  skinnedBounds rest (-0.286, -0.086, 1.021)–(0.214, 0.893, 1.647)
+  and overrides + pelvis 0.125 (-0.286, -0.165, -1.604)–(0.214, 0.335,
+  1.271); riggedAttachmentBounds stayed null while unresolved and the
+  rig fetch against the real GetMesh cap settled null — this grid
+  holds no Type 49 mesh assets (433 assets, 0 meshes), so the live
+  success path rests on the scripted-socket session test. A konanc
+  linux_x64 program against the landing klib decoded the same 526
+  bytes and printed byte-identical bounds (cross-runtime agreement).
+  Two "already logged in" retries (grid-side presence linger, the
+  known artifact) before the clean run. Link note: the VM has only
+  the runtime `libcurl.so.4`, no dev symlink — a scratch-dir symlink
+  was needed to link the native program; konanc also re-downloaded
+  the 180 MB LLVM essentials into /root/.konan (VM replacement had
+  wiped the cache). Disk was 54 GB free at landing, below the 55 GB
+  floor — the drop is not this chunk's (scratch 13 MB); flagged for
+  Joe.
+  Suite notes: full run 880 with 1 failure, the known TextureTest
+  load flake (passes 8/8 in isolation); the known teleport flake did
+  not fire. The audit expected 879 — the +1 is the ZYX vector test.
+  Shell-side remainder: Filament culling over the new bounds — world
+  Pass 1 culls rigged objects by riggedAttachmentBounds (avatar-space
+  bound composed with the avatar's region transform) and avatars by
+  avatarSpatialExtents, refresh batched per the viewer's
+  AvatarExtentRefreshPeriodBatch / MaxPerBatch precedent; HUD points
+  31–38 use the same avatar-space bound for Pass-2 hit-testing and
+  layout, not world culling; a morph-aware session verb is an open
+  follow-up (bounds functions take faces as input, so morphed
+  positions flow through the caller). Open follow-ups: (1) the real
+  ObjectUpdate echo of an attach from a sim (undeliverable here);
+  (2) a live riggedAttachmentBounds success needs a grid with real
+  mesh assets; (3) the `avatarTexturesRequest` missing-trailing-NUL
+  divergence (standing, since U-26) is untouched. Next §14 entry:
+  U-32 Voice media engines (ABSENT, per-platform behind U-10's
+  boundary).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
