@@ -467,7 +467,19 @@ object KeyframeMotion {
             )
         }
 
-        /** Legacy (0.1) rotation keys store Euler angles in degrees; the viewer builds the quaternion ZYX. */
+        /**
+         * Legacy (0.1) rotation keys store Euler angles in degrees; the viewer
+         * builds the quaternion ZYX: the old-version loader calls
+         * `mayaQ(angles, StringToOrder("ZYX"))` (llkeyframemotion.cpp:1619-1620),
+         * i.e. `zQ * yQ * xQ` under the viewer's `operator*`, which is the
+         * REVERSED Hamilton product (llquaternion.cpp:535: `operator*(a, b)`
+         * computes H(b, a)) — so in Kotlin's standard product the ZYX order
+         * is `qx * qy * qz` (apply Z first, then Y, then X), NOT `qz * qy * qx`
+         * (audit F285.1: (90, 90, 0) must come out (0.5, 0.5, +0.5, 0.5)).
+         * The XYZ twin for rest rotations lives in `SkinningBounds.mayaQuatXyz`
+         * with the mirror form. A multi-axis legacy vector pins this direction
+         * in `KeyframeMotionTest.legacyVersion01MultiAxisEulerKeysFollowViewerZyx`.
+         */
         private fun mayaQuatZyx(eulerDegrees: Vec3): Quat {
             fun axis(angleDegrees: Float, x: Float, y: Float, z: Float): Quat {
                 // Seam #6: deg * (PI / 180) — probed bit-identical to
@@ -480,7 +492,7 @@ object KeyframeMotion {
             val qx = axis(eulerDegrees.x, 1f, 0f, 0f)
             val qy = axis(eulerDegrees.y, 0f, 1f, 0f)
             val qz = axis(eulerDegrees.z, 0f, 0f, 1f)
-            return qz * qy * qx
+            return qx * qy * qz
         }
 
         private class DecodeReject : Exception()

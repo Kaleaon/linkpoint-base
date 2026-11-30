@@ -1926,6 +1926,57 @@ class ViewerSession(
         return true
     }
 
+    /** Player-clock seconds (monotonic), the clock `animationPlayer.pose` samples on by default. */
+    private fun animationNow(): Double = animationOrigin.elapsedNow().inWholeNanoseconds / 1e9
+
+    /**
+     * The avatar's own pose-aware spatial extents (U-31): the AABB over all
+     * joint world positions at [now], padded 0.25 on all sides, unioned with
+     * the caller's static (non-rigged) attachment boxes — the viewer's
+     * `calculateSpatialExtents`. In avatar space: the shell composes with
+     * the avatar's region transform (8 corners) to cull in region space.
+     * Refresh on pose change, or batched per the viewer's
+     * AvatarExtentRefreshPeriodBatch / MaxPerBatch precedent — not every
+     * frame for every avatar.
+     */
+    fun avatarSpatialExtents(
+        agentId: Uuid,
+        now: Double = animationNow(),
+        staticAttachmentBoxes: List<app.linkpoint.core.scene.Aabb> = emptyList(),
+    ): app.linkpoint.core.scene.Aabb {
+        val world = app.linkpoint.core.scene.SkeletonPose.worldMatrices(animationPlayer.pose(agentId, now))
+        return app.linkpoint.core.scene.SkinningBounds.avatarSpatialExtents(world, staticAttachmentBoxes)
+    }
+
+    /**
+     * The exact pose-aware bound of a rigged attachment (U-31): the
+     * attachment's decoded mesh deformed by the current pose, in avatar
+     * space — the viewer's `LLRiggedVolume::update` + `genBBoxes` path.
+     * Null while the mesh has not arrived or the rig is unresolved: the
+     * shell draws the attachment unculled until then (the old §6 exclusion,
+     * per attachment, until the bound exists). HUD points (31–38) get the
+     * same avatar-space bound; the shell uses it for Pass-2 hit-testing and
+     * layout, not world culling.
+     */
+    fun riggedAttachmentBounds(
+        agentId: Uuid,
+        point: app.linkpoint.core.scene.AttachmentPoint,
+        now: Double = animationNow(),
+    ): app.linkpoint.core.scene.Aabb? {
+        val record = attachments.attachment(agentId, point) ?: return null
+        val rig = record.rig ?: return null
+        val meshId = record.meshAssetId ?: return null
+        val decoded = meshFetcher.peek(meshId) ?: return null
+        val skin = decoded.skin ?: return null
+        val world = app.linkpoint.core.scene.SkeletonPose.worldMatrices(
+            animationPlayer.pose(agentId, now),
+            app.linkpoint.core.scene.SkeletonPose.jointPositionOverrides(skin),
+            app.linkpoint.core.scene.Vec3(0f, 0f, rig.pelvisOffset ?: 0f),
+        )
+        val matrices = app.linkpoint.core.scene.SkinningBounds.skinMatrices(rig, world)
+        return app.linkpoint.core.scene.SkinningBounds.skinnedBounds(decoded.faces, matrices)
+    }
+
     // ---- groups (U-14) ----------------------------------------------------------------------------
 
     /**

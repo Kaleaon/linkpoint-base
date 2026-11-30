@@ -259,6 +259,32 @@ class KeyframeMotionTest {
         assertEquals(5f, anim.joints[0].positions[0].position.x, 1e-6f)
     }
 
+    @Test fun legacyVersion01MultiAxisEulerKeysFollowViewerZyx() {
+        // A single-axis Euler key cannot tell the composition order apart
+        // (the axes commute); a two-axis key can. The viewer builds legacy
+        // keys as mayaQ ZYX (llkeyframemotion.cpp:1619-1620), which under its
+        // reversed operator* is the standard qx * qy * qz — so (90, 90, 0)
+        // decodes to (0.5, 0.5, +0.5, 0.5). The pre-F285.1 twin returned
+        // qz * qy * qx, which gives -0.5 on z here. Same Euler triple as
+        // mayaQuatXyz's test, opposite sign: the two orders are mirrors.
+        val b = B()
+        b.u16(0); b.u16(1) // legacy 0.1
+        b.s32(2); b.f32(1f); b.str("")
+        b.f32(0f); b.f32(1f); b.s32(0)
+        b.f32(0f); b.f32(0f); b.s32(0)
+        b.s32(1)
+        b.str("mPelvis"); b.s32(0)
+        b.s32(1); b.f32(0f); b.f32(90f); b.f32(90f); b.f32(0f) // one rot key: euler (90, 90, 0) degrees
+        b.s32(1); b.f32(0f); b.f32(10f); b.f32(0f); b.f32(0f) // one pos key: x = 10, clamps to 5
+        b.s32(0)
+        val anim = KeyframeMotion.decode(b.bytes())!!
+        val q = anim.joints[0].rotations[0].rotation
+        assertEquals(0.5f, q.x, 1e-5f)
+        assertEquals(0.5f, q.y, 1e-5f)
+        assertEquals(0.5f, q.z, 1e-5f)
+        assertEquals(0.5f, q.w, 1e-5f)
+    }
+
     // ------------------------------------------------------------------
     // Decoder: the viewer's rejection rules
     // ------------------------------------------------------------------
