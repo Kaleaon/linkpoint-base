@@ -1725,6 +1725,27 @@ order.*
   readback seam, BVH export, and orbit camera are follow-ups (U-61/
   U-66 for the camera). Next §14 entry: U-54 Cross-device chat history
   — per Joe (DM msg 2458), U-54–U-67 in rank order after U-53.
+- **U-54 Cross-device chat history (design §14) — IN PROGRESS (main
+  session, 2026-11-30).** Readiness read (main session, official viewer
+  @ cf586871, release 26.5.1): the capability PINS CLEANLY — the §14
+  entry's "no capability is known yet" is stale. `llchatservicehistory`
+  + `llchatservicehistorycore` (ChatService direct-IM history sync and
+  stitched reads): caps `PersistentChatConversationsRequest` (GET — LLSD
+  array of conversation rows: conversation_type direct/group/adhoc,
+  conversation_id, other_participant_id, last_msg_id) and
+  `PersistentChatHistoryRequest` (POST {conversation_id, limit 100,
+  before_msg_id?} — map echoing conversation_id + limit 100, messages
+  array ≤ 100, strictly descending UUIDv1 keys). Conversation id =
+  min-UUID + "_" + max-UUID; rows carry msg_id (UUIDv1), from_id,
+  from_name ≤ 256, message ≤ 1024, dialog in {0,3,4,20,22,26,38},
+  created_at ISO (offset-less = UTC). Dedup by service ID + plaintext
+  occurrence with receipt/local clock windows (lead 5 s, delay 60 s,
+  skew 59 s); merge = union by service ID, interleave by timestamp.
+  Pacing 2.1 s, timeout 30 s, no HTTP retries, 429 → 120 s, list
+  refresh hourly; per-resident CSV archive `chat_service_<uuid>.csv`
+  is the durable form (shell owns the file, core the model + format).
+  Scope: 1:1 direct messages only (group/adhoc validated and ignored);
+  muted residents never sync; transcript consent gates presentation.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
