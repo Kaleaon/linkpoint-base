@@ -637,6 +637,116 @@ object Messages {
         return Outgoing(Msg.ObjectDelete, w.toByteArray(), true)
     }
 
+    /**
+     * Attach in-world objects to our avatar (ObjectAttach, Low 112):
+     * AgentData carrying the attachment point, then one ObjectData block
+     * per object: local id + Rotation. The rotation is a template
+     * LLQuaternion — 12 bytes, packed x/y/z with w implied (F269.1:
+     * the 4-float form was a withdrawn finding; the message system
+     * packs every LLQuaternion this way).
+     */
+    fun objectAttach(
+        agentId: Uuid, sessionId: Uuid, point: Int, localIds: List<Long>,
+        rotation: app.linkpoint.core.scene.Quat = app.linkpoint.core.scene.Quat.IDENTITY,
+    ): Outgoing {
+        require(localIds.isNotEmpty()) { "at least one object to attach" }
+        val w = agentData(agentId, sessionId).u8(point).u8(localIds.size)
+        localIds.forEach { w.u32(it).quat(rotation.x, rotation.y, rotation.z) }
+        return Outgoing(Msg.ObjectAttach, w.toByteArray(), true)
+    }
+
+    /**
+     * Detach attachments by object local id (ObjectDetach, Low 113):
+     * AgentData, then one ObjectData block per id. The inventory item is
+     * marked not worn; the object itself is derezzed.
+     */
+    fun objectDetach(agentId: Uuid, sessionId: Uuid, localIds: List<Long>): Outgoing {
+        require(localIds.isNotEmpty()) { "at least one object to detach" }
+        val w = agentData(agentId, sessionId).u8(localIds.size)
+        localIds.forEach { w.u32(it) }
+        return Outgoing(Msg.ObjectDetach, w.toByteArray(), true)
+    }
+
+    /**
+     * Drop attachments onto the ground (ObjectDrop, Low 114): AgentData,
+     * then one ObjectData block per id. Same shape as [objectDetach].
+     */
+    fun objectDrop(agentId: Uuid, sessionId: Uuid, localIds: List<Long>): Outgoing {
+        require(localIds.isNotEmpty()) { "at least one object to drop" }
+        val w = agentData(agentId, sessionId).u8(localIds.size)
+        localIds.forEach { w.u32(it) }
+        return Outgoing(Msg.ObjectDrop, w.toByteArray(), true)
+    }
+
+    /** One item for a RezMultipleAttachmentsFromInv compound message. */
+    data class RezAttachment(
+        val itemId: Uuid, val ownerId: Uuid, val point: Int,
+        val itemFlags: Long = 0, val groupMask: Long = 0, val everyoneMask: Long = 0, val nextOwnerMask: Long = 0,
+        val name: String = "", val description: String = "",
+    )
+
+    private fun WireWriter.rezAttachmentBlock(item: RezAttachment) =
+        uuid(item.itemId).uuid(item.ownerId).u8(item.point)
+            .u32(item.itemFlags).u32(item.groupMask).u32(item.everyoneMask).u32(item.nextOwnerMask)
+            .str1(item.name).str1(item.description)
+
+    /**
+     * Rez one inventory object as an attachment (RezSingleAttachmentFromInv,
+     * Low 395): AgentData + one ObjectData block. [point] 0 means "the item's
+     * default point" (its last point, or the right hand when it has none).
+     * [itemFlags] carries the inventory flags; the three masks are the
+     * next-owner permission masks the rez applies.
+     */
+    fun rezSingleAttachmentFromInv(agentId: Uuid, sessionId: Uuid, item: RezAttachment) =
+        Outgoing(
+            Msg.RezSingleAttachmentFromInv,
+            agentData(agentId, sessionId).rezAttachmentBlock(item).toByteArray(),
+            true,
+        )
+
+    /**
+     * Rez several inventory objects as attachments (RezMultipleAttachmentsFromInv,
+     * Low 396): AgentData + HeaderData (one compound id for the whole set, the
+     * total object count, whether to detach everything first) + one ObjectData
+     * block per item, 1–4 per packet. [items] is one packet's worth; the caller
+     * chunks a larger outfit and reuses [compoundId] with [totalObjects] as the
+     * whole set's size.
+     */
+    fun rezMultipleAttachmentsFromInv(
+        agentId: Uuid, sessionId: Uuid, compoundId: Uuid, totalObjects: Int, firstDetachAll: Boolean,
+        items: List<RezAttachment>,
+    ): Outgoing {
+        require(items.size in 1..4) { "1..4 items per packet" }
+        require(totalObjects >= items.size) { "totalObjects covers this packet" }
+        val w = agentData(agentId, sessionId).uuid(compoundId).u8(totalObjects).bool(firstDetachAll).u8(items.size)
+        items.forEach { w.rezAttachmentBlock(it) }
+        return Outgoing(Msg.RezMultipleAttachmentsFromInv, w.toByteArray(), true)
+    }
+
+    /**
+     * Detach an attachment back into inventory (DetachAttachmentIntoInv,
+     * Low 397): a single ObjectData block with the agent id and the
+     * *inventory item* id — not the object id. The caller must know the
+     * item id (our own rez records it; see AttachmentStore.noteRezzed).
+     */
+    fun detachAttachmentIntoInv(agentId: Uuid, itemId: Uuid) =
+        Outgoing(Msg.DetachAttachmentIntoInv, WireWriter().uuid(agentId).uuid(itemId).toByteArray(), true)
+
+    /**
+     * "Make New Outfit": copy worn attachments into a new folder
+     * (CreateNewOutfitAttachments, Low 398): AgentData + HeaderData (the
+     * new folder id) + one ObjectData block per attachment (old item id +
+     * old folder id).
+     */
+    fun createNewOutfitAttachments(
+        agentId: Uuid, sessionId: Uuid, newFolderId: Uuid, items: List<Pair<Uuid, Uuid>>,
+    ): Outgoing {
+        require(items.isNotEmpty()) { "at least one attachment to copy" }
+        val w = agentData(agentId, sessionId).uuid(newFolderId).u8(items.size)
+        items.forEach { (itemId, folderId) -> w.uuid(itemId).uuid(folderId) }
+        return Outgoing(Msg.CreateNewOutfitAttachments, w.toByteArray(), true)
+    }
+
     fun uuidNameRequest(ids: List<Uuid>): Outgoing {
         require(ids.size in 1..255) { "1..255 ids per request" }
         val w = WireWriter().u8(ids.size)

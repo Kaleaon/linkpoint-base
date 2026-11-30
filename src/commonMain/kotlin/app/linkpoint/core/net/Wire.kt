@@ -80,6 +80,12 @@ object Msg {
     val ObjectExtraParams = low(99)
     val ObjectSelect = low(110)
     val ObjectDeselect = low(111)
+    /** Attach an in-world object to our avatar (ObjectAttach, Low 112): AgentData (AttachmentPoint U8) + ObjectData (ObjectLocalID U32, Rotation LLQuaternion, 12 bytes packed). */
+    val ObjectAttach = low(112)
+    /** Detach an attachment, marking its inventory item not worn (ObjectDetach, Low 113). */
+    val ObjectDetach = low(113)
+    /** Drop an attachment onto the ground (ObjectDrop, Low 114). */
+    val ObjectDrop = low(114)
     val ObjectLink = low(115)
     val ObjectDelink = low(116)
     val ObjectGrab = low(117)
@@ -151,6 +157,10 @@ object Msg {
     val ChangeUserRights = low(321)
     val OnlineNotification = low(322)
     val OfflineNotification = low(323)
+    /** Simulator → dataserver only (UpdateAttachment, Low 331): never sent by a viewer. */
+    val UpdateAttachment = low(331)
+    /** Simulator → dataserver only (RemoveAttachment, Low 332): never sent by a viewer. */
+    val RemoveAttachment = low(332)
     val CreateGroupRequest = low(339)
     val CreateGroupReply = low(340)
     val UpdateGroupInfo = low(341)
@@ -178,6 +188,14 @@ object Msg {
     val GroupDataUpdate = low(388)
     val AgentGroupDataUpdate = low(389)
     val AgentIsNowWearing = low(383)
+    /** Rez one inventory object as an attachment (RezSingleAttachmentFromInv, Low 395). */
+    val RezSingleAttachmentFromInv = low(395)
+    /** Rez up to four inventory objects as attachments in one compound message (RezMultipleAttachmentsFromInv, Low 396). */
+    val RezMultipleAttachmentsFromInv = low(396)
+    /** Detach an attachment back into inventory by item id (DetachAttachmentIntoInv, Low 397). */
+    val DetachAttachmentIntoInv = low(397)
+    /** "Make New Outfit": copy worn attachments into a new folder (CreateNewOutfitAttachments, Low 398). */
+    val CreateNewOutfitAttachments = low(398)
     val MapNameRequest = low(408)
     val MapBlockReply = low(409)
     val ParcelMediaCommandMessage = low(419)

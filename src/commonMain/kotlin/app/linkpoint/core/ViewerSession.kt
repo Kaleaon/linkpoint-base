@@ -194,6 +194,14 @@ class ViewerSession(
     val appearances = app.linkpoint.core.scene.AvatarAppearanceStore { selfId }
 
     /**
+     * Per-agent worn attachments (U-30, design §14), fed by AvatarAppearance's
+     * AttachmentBlock and by ObjectUpdate for objects parented to an avatar.
+     * Shells read the world set for Pass 1 and [AttachmentStore.hudAttachments]
+     * for the Pass-2 HUD draw.
+     */
+    val attachments = app.linkpoint.core.scene.AttachmentStore { selfId }
+
+    /**
      * Group state beyond the membership list (U-14): notices, profiles,
      * roles, members, titles and chat sessions, fed by the group messages
      * and caps events; see [app.linkpoint.core.groups.GroupStore]. The
@@ -293,6 +301,10 @@ class ViewerSession(
     val materialFetcher: app.linkpoint.core.scene.MaterialFetcher =
         app.linkpoint.core.scene.MaterialFetcher(http, scope, { _capabilities.value["ViewerAsset"] })
 
+    /** Mesh asset downloads (U-30): LLMesh assets fetched by Uuid through the GetMesh2 cap (GetMesh as fallback), decoded for rigged attachments. */
+    val meshFetcher: app.linkpoint.core.scene.MeshFetcher =
+        app.linkpoint.core.scene.MeshFetcher(http, scope, { _capabilities.value["GetMesh2"] ?: _capabilities.value["GetMesh"] })
+
     /** Outbound ModifyMaterialParams writes (U-29, design §6 step 7): queued updates flushed as one LLSD array per POST. */
     val materialWriter: app.linkpoint.core.scene.MaterialWriter =
         app.linkpoint.core.scene.MaterialWriter(http, { _capabilities.value["ModifyMaterialParams"] }, { scope.launch { flushMaterialUpdates() } })
@@ -353,7 +365,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); animationPlayer.clear(); animationAssets.clear(); materialFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animationPlayer.clear(); animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); transactionHistory.clear(); profileStore.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
@@ -850,7 +862,15 @@ class ViewerSession(
         _raw.tryEmit(rx)
         if (rx.id in ObjectDecoder.MESSAGE_IDS) {
             // Objects announced by id only (we keep no cache) must be requested in full.
-            for (chunk in scene.process(rx).chunked(255)) circuit?.send(Messages.requestMultipleObjects(agentId, sessionId, chunk))
+            val result = scene.applyAndReport(rx)
+            for (chunk in result.need.chunked(255)) circuit?.send(Messages.requestMultipleObjects(agentId, sessionId, chunk))
+            // Attachment bookkeeping (U-30): a full object parented to an avatar is a worn
+            // attachment (its State byte is the point); a killed one stops being worn.
+            for (obj in result.full) {
+                val parentAgent = if (obj.parentId != 0L) scene.get(obj.parentId)?.takeIf { it.isAvatar }?.fullId else null
+                attachments.applyObject(obj, parentAgent)
+            }
+            for (localId in result.killed) attachments.removeObject(localId)
             return
         }
         when (val m = Messages.parse(rx.id, rx.body)) {
@@ -1009,7 +1029,10 @@ class ViewerSession(
                 _parcelMedia.value = if (m.url.isBlank() && id == null) null else ParcelMedia(m.url, id, m.autoScale, mediaType(m.type), m.description, m.width, m.height, m.loop)
             }
             is Incoming.ParcelMediaCommand -> applyMediaCommand(m)
-            is Incoming.AvatarAppearance -> appearances.apply(m)
+            is Incoming.AvatarAppearance -> {
+                appearances.apply(m)
+                attachments.applyAppearance(m.agentId, m.attachments)
+            }
             is Incoming.AgentWearablesUpdate -> ownAppearance.applyWearablesUpdate(m)
             is Incoming.AvatarAnimation -> {
                 appearances.apply(m)
@@ -1794,6 +1817,113 @@ class ViewerSession(
     private fun publishMaterialPending() {
         _materialUpdatesPending.value = materialWriter.pendingCount
         _materialFlushNeeded.value = materialWriter.flushNeeded
+    }
+
+    // ---- attachments (U-30) ------------------------------------------------------------------------
+
+    /**
+     * Rez one inventory object as an attachment (RezSingleAttachmentFromInv, Low 395).
+     * [point] is an [AttachmentPoint] id; 0 means the item's default point (its last
+     * point, or the right hand when it has none). The item id is remembered against
+     * the point so the appearance echo can carry it to the object id; the simulator
+     * never sends the item id itself.
+     */
+    fun rezAttachment(item: Messages.RezAttachment) {
+        requireConnected()
+        attachments.noteRezzed(item.point, item.itemId)
+        circuit!!.send(Messages.rezSingleAttachmentFromInv(agentId, sessionId, item))
+    }
+
+    /**
+     * Rez several inventory objects as attachments (RezMultipleAttachmentsFromInv,
+     * Low 396): chunked at four per packet, one compound id for the whole set.
+     * [firstDetachAll] detaches everything worn before rezzing the set.
+     */
+    fun rezAttachments(items: List<Messages.RezAttachment>, firstDetachAll: Boolean = false) {
+        requireConnected()
+        require(items.isNotEmpty()) { "at least one attachment to rez" }
+        val compoundId = Uuid.random()
+        for (chunk in items.chunked(4)) {
+            chunk.forEach { attachments.noteRezzed(it.point, it.itemId) }
+            circuit!!.send(Messages.rezMultipleAttachmentsFromInv(agentId, sessionId, compoundId, items.size, firstDetachAll, chunk))
+        }
+    }
+
+    /**
+     * Detach one of our attachments back into inventory (DetachAttachmentIntoInv,
+     * Low 397), by inventory item id. The item id is the one [rezAttachment]
+     * recorded — the simulator never sends it, so detaching an attachment we did
+     * not rez this login needs the item id from the inventory (invType 17).
+     */
+    fun detachAttachment(itemId: Uuid) {
+        requireConnected()
+        circuit!!.send(Messages.detachAttachmentIntoInv(agentId, itemId))
+    }
+
+    /** Attach an in-world object to our avatar (ObjectAttach, Low 112). */
+    fun attachObject(localId: Long, point: Int, rotation: app.linkpoint.core.scene.Quat = app.linkpoint.core.scene.Quat.IDENTITY) {
+        requireConnected()
+        circuit!!.send(Messages.objectAttach(agentId, sessionId, point, listOf(localId), rotation))
+    }
+
+    /** Detach an attachment by object local id (ObjectDetach, Low 113); the object is derezzed. */
+    fun detachObject(localId: Long) {
+        requireConnected()
+        circuit!!.send(Messages.objectDetach(agentId, sessionId, listOf(localId)))
+    }
+
+    /** Drop an attachment onto the ground (ObjectDrop, Low 114). */
+    fun dropObject(localId: Long) {
+        requireConnected()
+        circuit!!.send(Messages.objectDrop(agentId, sessionId, listOf(localId)))
+    }
+
+    /**
+     * "Make New Outfit": copy worn attachments into a new folder
+     * (CreateNewOutfitAttachments, Low 398). [items] are (old item id, old folder id)
+     * pairs, chunked at 255 per packet.
+     */
+    fun createNewOutfitAttachments(newFolderId: Uuid, items: List<Pair<Uuid, Uuid>>) {
+        requireConnected()
+        require(items.isNotEmpty()) { "at least one attachment to copy" }
+        for (chunk in items.chunked(255)) {
+            circuit!!.send(Messages.createNewOutfitAttachments(agentId, sessionId, newFolderId, chunk))
+        }
+    }
+
+    /**
+     * Start fetching the mesh asset a rigged attachment's sculpt names, then resolve
+     * its rig against the avatar skeleton and store the binding on the record.
+     * Returns false when the object is not a rigged attachment, has no mesh id, or
+     * its rig fetch has already settled ([AvatarAttachment.rigResolved] — the
+     * shell calls this only while the flag is false, so a per-frame call never
+     * spawns a coroutine per frame for a skinless or failed mesh). This call never
+     * blocks; the binding lands when the fetch completes. A fetch failure or a
+     * skinless mesh settles the record too ([AttachmentStore.markRigResolved]),
+     * leaving `rig = null` with `rigResolved = true` — the shell then draws the
+     * attachment unrigged and stops asking.
+     */
+    fun requestAttachmentRig(localId: Long): Boolean {
+        val obj = scene.get(localId) ?: return false
+        val meshId = obj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return false
+        val objectId = obj.fullId ?: return false
+        if (attachments.attachmentByObjectId(objectId)?.rigResolved == true) return false
+        val deferred = meshFetcher.request(meshId) ?: return false
+        scope.launch {
+            val decoded = runCatching { deferred.await().getOrNull() }.getOrNull()
+            if (decoded == null) {
+                attachments.markRigResolved(objectId)
+                return@launch
+            }
+            val rig = app.linkpoint.core.scene.RigBinding.resolve(decoded.skin)
+            if (rig == null) {
+                attachments.markRigResolved(objectId)
+                return@launch
+            }
+            val currentId = scene.get(localId)?.fullId ?: return@launch
+            attachments.setRig(currentId, rig)
+        }
+        return true
     }
 
     // ---- groups (U-14) ----------------------------------------------------------------------------

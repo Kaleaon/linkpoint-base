@@ -5,6 +5,13 @@ import app.linkpoint.core.net.Received
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.concurrent.SynchronizedMap
 
+/** What one simulator object message carried, beyond the request list [SceneStore.process] returns. */
+data class ObjectProcessResult(
+    val need: List<Long> = emptyList(),
+    val full: List<SimObject> = emptyList(),
+    val killed: List<Long> = emptyList(),
+)
+
 /**
  * The objects of the current region as the simulator described them. Pure state: it neither
  * draws nor talks to the network. [version] changes whenever the set or any object changes.
@@ -44,25 +51,37 @@ class SceneStore {
     /** The object with this full id (e.g. our own avatar), without copying the whole scene. */
     fun findByFullId(id: Uuid): SimObject? = objects.valuesSnapshot().firstOrNull { it.fullId == id }
 
-    fun clear() { objects.clear(); pendingOverrides.clear(); version++ }
+    /** Objects currently attached to an avatar: parented to an avatar object. */
+    fun withAttachments(): List<SimObject> =
+        objects.valuesSnapshot().filter { it.parentId != 0L && objects[it.parentId]?.isAvatar == true }
+
+    /** True when this object is attached to an avatar (its parent is an avatar object). */
+    fun isAttachment(obj: SimObject): Boolean = obj.parentId != 0L && objects[obj.parentId]?.isAvatar == true
 
     /** Apply a raw simulator message. Returns local ids the viewer should request in full. */
-    fun process(rx: Received): List<Long> {
-        if (rx.id !in ObjectDecoder.MESSAGE_IDS) return emptyList()
+    fun process(rx: Received): List<Long> = applyAndReport(rx).need
+
+    /** Like [process], also reporting the full objects and killed ids the message carried. */
+    fun applyAndReport(rx: Received): ObjectProcessResult {
+        if (rx.id !in ObjectDecoder.MESSAGE_IDS) return ObjectProcessResult()
         val need = ArrayList<Long>()
+        val full = ArrayList<SimObject>()
+        val killed = ArrayList<Long>()
         for (c in ObjectDecoder.decode(rx.id, rx.body)) {
             when (c) {
-                is ObjectChange.Full -> objects[c.obj.localId] = c.obj
+                is ObjectChange.Full -> { objects[c.obj.localId] = c.obj; full += c.obj }
                 is ObjectChange.Motion -> objects.computeIfPresent(c.localId) { _, o ->
                     o.copy(position = c.position, rotation = c.rotation, textures = c.textures ?: o.textures)
                 } ?: need.add(c.localId) // motion for an object we never heard of: ask for it
-                is ObjectChange.Killed -> { objects.remove(c.localId); pendingOverrides.remove(c.localId) }
+                is ObjectChange.Killed -> { objects.remove(c.localId); pendingOverrides.remove(c.localId); killed += c.localId }
                 is ObjectChange.NeedsFull -> need.addAll(c.localIds.filter { !objects.containsKey(it) })
             }
         }
         version++
-        return need
+        return ObjectProcessResult(need, full, killed)
     }
+
+    fun clear() { objects.clear(); pendingOverrides.clear(); version++ }
 
     /** Region-space position and rotation of an object, composing a linkset's parents. Null if a parent is unknown. */
     fun worldTransform(o: SimObject): Pair<Vec3, Quat>? {
