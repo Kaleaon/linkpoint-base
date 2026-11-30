@@ -319,6 +319,38 @@ sealed class Incoming {
      * like the places one).
      */
     data class EventsSearchResults(val queryId: Uuid, val hits: List<EventHit>, val status: Int) : Incoming()
+
+    /**
+     * One object's extended properties (ObjectPropertiesFamily,
+     * Medium 10, zerocoded): the reply to a
+     * RequestObjectPropertiesFamily, field for field per
+     * message_template.msg. The [requestFlags] the request carried
+     * are echoed back (LibreMetaverse reads them as a ReportType —
+     * a plain request sends 0; non-zero is the bug-report echo).
+     * There is no CreatorID and no position in the reply: Area
+     * Search filters on name/owner/description from here and takes
+     * distance from the SceneStore object. Masks are the
+     * permission-mask U32s widened to Long unsigned; [saleType] is
+     * the template's SaleType U8 (0 = not for sale).
+     */
+    data class ObjectPropertiesFamily(
+        val requestFlags: Long,
+        val objectId: Uuid,
+        val ownerId: Uuid,
+        val groupId: Uuid,
+        val baseMask: Long,
+        val ownerMask: Long,
+        val groupMask: Long,
+        val everyoneMask: Long,
+        val nextOwnerMask: Long,
+        val ownershipCost: Int,
+        val saleType: Int,
+        val salePrice: Int,
+        val category: Long,
+        val lastOwnerId: Uuid,
+        val name: String,
+        val description: String,
+    ) : Incoming()
     data class CoarseLocations(val locations: List<IntArray>, val youIndex: Int, val ids: List<Uuid>) : Incoming()
     /**
      * A MoneyBalanceReply (Low 314): the agent's [balance] after the
@@ -478,6 +510,29 @@ object Messages {
         localIds.forEach { w.u8(0).u32(it) }
         return Outgoing(Msg.RequestMultipleObjects, w.toByteArray(), true)
     }
+
+    // ---- object properties (U-51) -------------------------------------------------------------------
+    // Area Search's query fields (name/owner/description) live in
+    // ObjectPropertiesFamily, not in SimObject. The request is one
+    // object per message — ObjectData is Single, so there is no bulk
+    // query in the template; the session sends one message per id
+    // through a deduped, bounded queue (see
+    // ViewerSession.requestObjectProperties). Firestorm's Area Search
+    // triggers the same answers with ObjectSelect instead; we use
+    // the Family request because selecting hundreds of objects to
+    // read their names would disturb the user's selection state and
+    // show selection outlines. Field order is message_template.msg's:
+    // AgentData (AgentID, SessionID), then ObjectData (RequestFlags
+    // U32, ObjectID). [requestFlags] is 0 for a plain request
+    // (LibreMetaverse: non-zero is only the bug-report echo, which
+    // the reply then carries back as a ReportType). Zerocoded in the
+    // template; like the other zerocoded-template builders here the
+    // packet goes out uncompressed — the circuit never zerocodes
+    // outbound, and grids accept the plain form.
+
+    /** Ask for one object's extended properties (RequestObjectPropertiesFamily, Medium 5). */
+    fun requestObjectPropertiesFamily(agentId: Uuid, sessionId: Uuid, requestFlags: Long, objectId: Uuid) =
+        Outgoing(Msg.RequestObjectPropertiesFamily, agentData(agentId, sessionId).u32(requestFlags).uuid(objectId).toByteArray(), true)
 
     fun avatarPropertiesRequest(agentId: Uuid, sessionId: Uuid, avatarId: Uuid) =
         Outgoing(Msg.AvatarPropertiesRequest, agentData(agentId, sessionId).uuid(avatarId).toByteArray(), true)
@@ -1407,6 +1462,20 @@ object Messages {
                 }
                 val status = if (r.remaining >= 1 && r.u8() > 0) r.s32() else 0
                 Incoming.EventsSearchResults(queryId, hits, status)
+            }
+            Msg.ObjectPropertiesFamily -> {
+                // ObjectData is Single: no count byte. Field order
+                // is the template's — RequestFlags, ObjectID,
+                // OwnerID, GroupID, the five masks, OwnershipCost,
+                // SaleType, SalePrice, Category, LastOwnerID, Name,
+                // Description. The packet arrives zerocoded on the
+                // wire; PacketCodec.decode has already undone that
+                // before this runs, so the body reads plain.
+                Incoming.ObjectPropertiesFamily(
+                    r.u32(), r.uuid(), r.uuid(), r.uuid(),
+                    r.u32(), r.u32(), r.u32(), r.u32(), r.u32(),
+                    r.s32(), r.u8(), r.s32(), r.u32(), r.uuid(), r.str1(), r.str1(),
+                )
             }
             Msg.CoarseLocationUpdate -> {
                 val n = r.u8()

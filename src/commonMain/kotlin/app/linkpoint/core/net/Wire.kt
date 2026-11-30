@@ -46,8 +46,12 @@ object Msg {
     val ObjectAdd = medium(1)
     val MultipleObjectUpdate = medium(2)
     val RequestMultipleObjects = medium(3)
+    /** Ask for one object's extended properties (RequestObjectPropertiesFamily, Medium 5, zerocoded). */
+    val RequestObjectPropertiesFamily = medium(5)
     val CoarseLocationUpdate = medium(6)
     val CrossedRegion = medium(7)
+    /** One object's extended properties (ObjectPropertiesFamily, Medium 10, zerocoded). */
+    val ObjectPropertiesFamily = medium(10)
     val AttachedSound = medium(13)
     val AttachedSoundGainChange = medium(14)
     val PreloadSound = medium(15)

@@ -58,6 +58,16 @@ private const val STALE_FAILURE_WINDOW_MS = 45_000L
 /** How long to wait for a teleport destination to accept us when the teleport can still be re-requested. */
 private const val TELEPORT_ARRIVAL_TIMEOUT_MS = 12_000L
 
+/** How long a properties request waits for its answers (the search verbs' 15 s budget). */
+private const val PROPERTIES_TIMEOUT_MS = 15_000L
+
+/**
+ * How many object-properties requests may be outstanding at once
+ * (Firestorm's Area Search per-region cap: MAX_OBJECTS_PER_PACKET
+ * 255, outstanding (255*3)-3 = 762 — fsareasearch.cpp).
+ */
+private const val MAX_PROPERTIES_IN_FLIGHT = 762
+
 /** Sale-type names in wire order (llsaleinfo.cpp's FOR_SALE_NAMES); the index is the SaleType code. */
 private val SALE_TYPE_NAMES = listOf("not", "orig", "copy", "cntn")
 
@@ -337,6 +347,38 @@ class ViewerSession(
     /** Objects of the current region, kept up to date from the simulator's object messages. */
     val scene = SceneStore()
 
+    /**
+     * Object properties (U-51): the name/owner/description cache
+     * Area Search filters on — see
+     * [app.linkpoint.core.scene.ObjectPropertiesStore]. Filled by
+     * [requestObjectProperties] and by ObjectPropertiesFamily
+     * replies arriving on their own.
+     */
+    val propertiesStore = app.linkpoint.core.scene.ObjectPropertiesStore()
+
+    /** Object-properties replies in flight, by the object they describe. */
+    private val propertiesWaits = SynchronizedMap<Uuid, CompletableDeferred<app.linkpoint.core.scene.ObjectProperties>>()
+
+    /** Object ids already asked for (dedup — the [requestedNames] pattern); cleared on login. */
+    private val requestedProperties = HashSet<Uuid>()
+
+    /**
+     * Session-only temporary derender (U-51, F289.1): object
+     * instance UUIDs hidden until relog — see
+     * [app.linkpoint.core.scene.DerenderStore]. Cleared on login.
+     */
+    val derenderStore = app.linkpoint.core.scene.DerenderStore()
+
+    /**
+     * The permanent Asset Blacklist (U-51, F289.1): asset UUIDs
+     * hidden everywhere they appear — see
+     * [app.linkpoint.core.scene.AssetBlacklist]. The shell loads it
+     * from its per-account file after login ([loadAssetBlacklist])
+     * and saves it ([assetBlacklistText]) when it changes; the
+     * session never clears it on connect.
+     */
+    val assetBlacklist = app.linkpoint.core.scene.AssetBlacklist()
+
     /** Live particle systems of the current region; shells tick it per frame against [scene] and draw the sprites. */
     val particleScene = app.linkpoint.core.scene.ParticleScene()
 
@@ -366,7 +408,7 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animationPlayer.clear(); animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected()
-        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); transactionHistory.clear(); profileStore.clear(); _activeConversation.value = null; requestedNames.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
+        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
@@ -925,6 +967,22 @@ class ViewerSession(
             }
             is Incoming.EventsSearchResults -> {
                 eventsWaits.remove(m.queryId)?.complete(m.hits to m.status)
+            }
+            is Incoming.ObjectPropertiesFamily -> {
+                // The reply lands in the store whether or not a
+                // request is still outstanding for it — a late answer
+                // after a timeout is still an answer — and completes
+                // the wait of the call that asked, if any.
+                val props = app.linkpoint.core.scene.ObjectProperties(
+                    fullId = m.objectId, ownerId = m.ownerId, groupId = m.groupId,
+                    baseMask = m.baseMask, ownerMask = m.ownerMask, groupMask = m.groupMask,
+                    everyoneMask = m.everyoneMask, nextOwnerMask = m.nextOwnerMask,
+                    ownershipCost = m.ownershipCost, saleType = m.saleType, salePrice = m.salePrice,
+                    category = m.category, lastOwnerId = m.lastOwnerId,
+                    name = m.name, description = m.description, requestFlags = m.requestFlags,
+                )
+                propertiesStore.put(props)
+                propertiesWaits.remove(props.fullId)?.complete(props)
             }
             is Incoming.CoarseLocations -> { coarse = m; applyCoarse(m) }
             is Incoming.MoneyBalance -> {
@@ -1519,6 +1577,139 @@ class ViewerSession(
         directoryStore.recordEvents(page)
         return page
     }
+
+    // ---- object properties + area search (U-51) -----------------------------------------------------
+
+    /**
+     * The properties of [ids] (ObjectPropertiesFamily replies):
+     * store hits come back at once; the rest are asked for over
+     * UDP, one RequestObjectPropertiesFamily per object — the
+     * template has no bulk query — and the answers land in
+     * [propertiesStore] as they arrive. Returns the properties
+     * known when the call finishes, keyed by id.
+     *
+     * Dedup follows the [requestedNames] pattern: an id asked for
+     * once is not asked again while its request is in flight or
+     * its answer is in the store. Unlike names, an id whose answer
+     * never arrives IS retriable: the call waits up to
+     * [PROPERTIES_TIMEOUT_MS] for the outstanding answers, then
+     * drops the in-flight marks of the ids that did not answer, so
+     * the next search re-asks them instead of losing them for the
+     * session (a busy region can drop some of a 500-request burst,
+     * and a late reply still lands in the store through the
+     * dispatch arm). At most [MAX_PROPERTIES_IN_FLIGHT] requests
+     * are outstanding at once; ids past the cap stay unasked and
+     * come back missing — the caller re-requests them on its next
+     * pass. [requestFlags] is 0 for a plain request (see
+     * [Messages.requestObjectPropertiesFamily]).
+     */
+    suspend fun requestObjectProperties(ids: Collection<Uuid>, requestFlags: Long = 0): Map<Uuid, app.linkpoint.core.scene.ObjectProperties> {
+        requireConnected()
+        val wanted = ids.distinct().filter { propertiesStore[it] == null }
+        if (wanted.isEmpty()) return ids.mapNotNull { id -> propertiesStore[id]?.let { id to it } }.toMap()
+        val inFlight = wanted.filter { it in requestedProperties }
+        val room = (MAX_PROPERTIES_IN_FLIGHT - propertiesWaits.size).coerceAtLeast(0)
+        val toSend = wanted.filter { it !in requestedProperties && requestedProperties.add(it) }.take(room)
+        val joining = (inFlight + toSend).map { id ->
+            val d = CompletableDeferred<app.linkpoint.core.scene.ObjectProperties>()
+            propertiesWaits.putIfAbsent(id, d) ?: d
+        }
+        toSend.forEach { id -> circuit!!.send(Messages.requestObjectPropertiesFamily(agentId, sessionId, requestFlags, id)) }
+        withTimeoutOrNull(PROPERTIES_TIMEOUT_MS) { joining.forEach { it.await() } }
+        for ((id, d) in (inFlight + toSend).zip(joining)) {
+            if (!d.isCompleted) {
+                propertiesWaits.remove(id, d)
+                if (propertiesStore[id] == null) requestedProperties.remove(id)
+            }
+        }
+        return ids.mapNotNull { id -> propertiesStore[id]?.let { id to it } }.toMap()
+    }
+
+    /**
+     * Run an Area Search over the current region (design §14 U-51):
+     * the [SceneStore] snapshot joined to the properties store.
+     * Objects whose properties the query needs and the store lacks
+     * are asked for first (one request per object, deduped and
+     * bounded — see [requestObjectProperties]); owner names are
+     * warmed through [resolveNames] so the owner-name filter and
+     * the hits' owner names resolve. Returns the hits in scene
+     * order; the shell sorts for display. Distances come from
+     * world positions ([SceneStore.worldTransform] for children)
+     * against our region position, which [followOwnAvatar] keeps
+     * current.
+     *
+     * Hits carry the properties the store already had (or the
+     * query just fetched). A search with no property filter does
+     * NOT fetch properties for the whole region — that would be a
+     * burst of hundreds of requests for a list the user may never
+     * scroll — so its hits carry null properties; a shell showing
+     * names for such a search calls [requestObjectProperties] on
+     * the visible rows itself, as Firestorm fetches on demand.
+     */
+    suspend fun searchArea(query: app.linkpoint.core.scene.AreaQuery): List<app.linkpoint.core.scene.AreaHit> {
+        requireConnected()
+        val snapshot = scene.snapshot()
+        val candidates = snapshot.filter { app.linkpoint.core.scene.isAreaCandidate(it, query, scene::isAttachment) }
+        val needsProperties = query.name != null || query.ownerId != null || query.ownerName != null || query.description != null
+        if (needsProperties) {
+            requestObjectProperties(candidates.mapNotNull { it.fullId })
+            // Warm the owner names of the candidates that answered, so the owner-name filter and the hits' ownerName resolve.
+            val owners = candidates.mapNotNull { it.fullId }.mapNotNull { propertiesStore[it]?.ownerId }.distinct()
+            if (owners.isNotEmpty()) resolveNames(owners)
+        }
+        val self = _region.value?.position?.let { app.linkpoint.core.scene.Vec3(it[0], it[1], it[2]) }
+        return app.linkpoint.core.scene.searchArea(
+            snapshot, propertiesStore, self, query,
+            worldPositionOf = { scene.worldTransform(it)?.first },
+            ownerNameOf = { nameOf(it) },
+            isAttachment = scene::isAttachment,
+        )
+    }
+
+    /** Hide this object instance for the rest of the session (temporary derender, U-51). */
+    fun derender(fullId: Uuid) = derenderStore.derender(fullId)
+
+    /** Show a temporarily derendered object again. */
+    fun underender(fullId: Uuid) = derenderStore.underender(fullId)
+
+    /** True when this object instance is temporarily derendered this session. */
+    fun isDerendered(fullId: Uuid): Boolean = derenderStore.isDerendered(fullId)
+
+    /**
+     * Blacklist one of an object's assets permanently (U-51): the
+     * asset stays hidden everywhere it appears, across relogs,
+     * until [unblacklistAsset]. The shell persists the list
+     * ([assetBlacklistText]) to its per-account file.
+     */
+    fun blacklistAsset(assetId: Uuid) = assetBlacklist.add(assetId)
+
+    /** Remove an asset from the permanent blacklist. */
+    fun unblacklistAsset(assetId: Uuid) = assetBlacklist.remove(assetId)
+
+    /** True when this asset is on the permanent blacklist. */
+    fun isBlacklisted(assetId: Uuid): Boolean = assetBlacklist.isBlacklisted(assetId)
+
+    /**
+     * The draw-loop predicate (U-51): true when the shell's Pass-1
+     * draw list must skip [obj] — its instance is derendered this
+     * session, or any asset it is made of is blacklisted (see
+     * [app.linkpoint.core.scene.candidateAssets]). Enforcement
+     * lives in the shell; this is the core's answer to "draw this
+     * object?".
+     */
+    fun isHidden(obj: app.linkpoint.core.scene.SimObject): Boolean =
+        (obj.fullId?.let { isDerendered(it) } ?: false) || app.linkpoint.core.scene.candidateAssets(obj).any { isBlacklisted(it) }
+
+    /** Load the permanent blacklist the shell read from its per-account file (replaces the set whole). */
+    fun loadAssetBlacklist(text: String) {
+        assetBlacklist.loadFrom(app.linkpoint.core.scene.AssetBlacklist.deserialize(text).snapshot())
+    }
+
+    /** The permanent blacklist in its persisted form, for the shell to save to its per-account file. */
+    fun assetBlacklistText(): String = assetBlacklist.serialize()
+
+    /** The blacklisted asset ids, for the Asset Blacklist manager. */
+    fun blacklistedAssets(): List<Uuid> = assetBlacklist.snapshot()
 
     /**
      * The id of the resident whose full name is exactly [fullName]
