@@ -1420,29 +1420,169 @@ order.*
   divergence (standing, since U-26) is untouched. Next §14 entry:
   U-51 Area Search + permanent derender (ABSENT) — per Joe (DM msg
   2458), U-51–U-67 in rank order after U-31.
-- **U-51 Area Search + permanent derender (design §14) — IN PROGRESS (main
-  session, 2026-11-30).** Survey verdict (Apple loop session 289):
-  implementable — SceneStore is in-tree with the query substrate
-  (snapshot/get/findByFullId/worldTransform/root/isAttachment, filter
-  precedent withSound/withParticles/withGrass/withMaterials); the
-  central gap is that SimObject carries no name/owner/description, so
-  the query fields come from RequestObjectPropertiesFamily (Medium 5) /
+- **U-51 Area Search + permanent derender (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `cdd5a778` (local `57b2364`,
+  tree `03b9858d`), claim `9fb20cbf`. Suite 880 → 905 (+25: 4
+  ObjectPropertiesCodecTest + 14 AreaSearchTest + 7
+  ObjectPropertiesSessionTest); native konanc linux_x64 clean, 113
+  sources.** The core side of §14's Area Search entry: the session
+  surface the shells consume — object properties, the area query, and
+  the two hiding mechanisms — with enforcement left to the shell's
+  Pass-1 draw list (O289.2), not U-27/U-28. The search floater, the
+  Asset Blacklist manager, and the teleport-to/derender/blacklist
+  actions stay shell-side, named below.
+  Survey (Apple loop session 289): implementable — SceneStore is
+  in-tree with the query substrate (snapshot/get/findByFullId/
+  worldTransform/root/isAttachment, filter precedent
+  withSound/withParticles/withGrass/withMaterials); the central gap is
+  that SimObject carries no name/owner/description, so the query fields
+  come from RequestObjectPropertiesFamily (Medium 5) /
   ObjectPropertiesFamily (Medium 10) — one object per request, deduped
   queue, no bulk query in the template. F289.1 decided (main session,
   2026-11-29, Firestorm-faithful option a): hiding is TWO mechanisms —
   session-only temporary derender keyed by object instance UUID, plus
   the permanent Asset Blacklist keyed by asset UUID (persisted
-  per-account file, `asset_blacklist.xml`-style). Enforcement is the
-  shell's Pass-1 draw list, not U-27/U-28 (O289.2). Protocol pinned
-  from the master message template (message_template.msg @ 9e1954e):
-  request AgentData + ObjectData Single {RequestFlags U32, ObjectID
-  LLUUID}; reply ObjectData Single {RequestFlags, ObjectID, OwnerID,
-  GroupID, Base/Owner/Group/Everyone/NextOwner masks, OwnershipCost,
-  SaleType, SalePrice, Category, LastOwnerID, Name, Description} — no
-  CreatorID, no position (distance comes from the SceneStore object).
-  No derender/blacklist state exists anywhere in the core yet; the
-  persistence seam for the permanent list is this chunk's to settle
-  (new expect/actual seam per the seam docs, or shells own the file).
+  per-account file, `asset_blacklist.xml`-style).
+  Firestorm behaviour confirmed against the Firestorm source itself
+  (FirestormViewer/phoenix-firestorm master, fetched 2026-11-30 —
+  fsareasearch.cpp, fsareasearchmenu.cpp, fsassetblacklist.cpp,
+  menu_fs_area_search.xml), not the wiki/forum docs the survey rested
+  on: the blacklist file is per-SL-account `asset_blacklist.xml`
+  (LL_PATH_PER_SL_ACCOUNT) with name/region/type/flags/permanent/date
+  per entry; derender is `gObjectList.addDerenderedItem(uid, ...)`
+  keyed by object UUID; the menu carries Script Info, Touch, Sit,
+  Teleport to, Zoom, Inspect, Edit, Return Combined/Separately, Delete,
+  Blacklist, Buy object, Filter My Objects; MAX_OBJECTS_PER_PACKET is
+  255 and the per-region outstanding cap is (255*3)-3 = 762; filters
+  include name/description/owner/group/creator/last-owner, distance
+  min/max, and the attachment flag; avatars are NOT searchable objects
+  ("Avatars are spechiel objects that don't have normal properties");
+  terrain (VO_SURFACE_PATCH) is excluded; roots are the default
+  (mExcludeChildPrims).
+  Protocol pinned from the master message template
+  (message_template.msg @ 9e1954e): request AgentData + ObjectData
+  Single {RequestFlags U32, ObjectID LLUUID}; reply ObjectData Single
+  {RequestFlags, ObjectID, OwnerID, GroupID, Base/Owner/Group/
+  Everyone/NextOwner masks, OwnershipCost, SaleType, SalePrice,
+  Category, LastOwnerID, Name, Description} — no CreatorID, no position
+  (distance comes from the SceneStore object). OpenSim implements the
+  full request→reply path (LLClientView.cs: HandleRequestObjectPropertiesFamily
+  :9792 fires OnRequestObjectPropertiesFamily; SendObjectPropertiesFamilyData
+  :5970 enqueues the zerocoded reply).
+  DIVERGENCE from Firestorm, deliberate: Firestorm's Area Search
+  triggers properties with ObjectSelect (select then deselect, batched
+  by local id). This chunk uses RequestObjectPropertiesFamily instead —
+  selecting hundreds of objects to read their names would disturb the
+  user's selection state and show selection outlines; the Family
+  request is side-effect-free, one object per request.
+  LibreMetaverse corroborates the Family form: RequestFlags 0 for a
+  plain request (non-zero is only the bug-report echo, which the reply
+  carries back as a ReportType), and its reply handler reads the same
+  field order as the template.
+  Persistence settled this chunk: the shells own the per-account file;
+  the core owns the in-memory set + its line format (`# linkpoint-asset-blacklist
+  v1` header, one asset UUID per line, sorted). The expect/actual
+  seams are read-only (`readBundledResource`); a new file-write seam
+  would add platform actuals on JVM/Native/Apple for a file the shells
+  already know how to write per-account (they own `AccountKey` and the
+  settings dir), and Firestorm's own file is LLSD-XML the core has no
+  writer for. If a shell later needs the core to own the file, that
+  seam is the documented next step; the format version in the header
+  is there for it. Names/types/dates are NOT in the core's file — the
+  shell keeps its own labels.
+  Built: new `scene/ObjectProperties.kt` (`ObjectProperties` + the
+  SynchronizedMap-backed `ObjectPropertiesStore`); new
+  `scene/AreaSearch.kt` (`AreaQuery`, `AreaHit`, the shared
+  `isAreaCandidate`, the pure `searchArea`, `DerenderStore`,
+  `AssetBlacklist` with tolerant `serialize()`/`deserialize()`, and
+  `candidateAssets`); `Wire.kt` gains `Msg.RequestObjectPropertiesFamily`
+  (medium 5) and `Msg.ObjectPropertiesFamily` (medium 10);
+  `Messages.kt` gains the `requestObjectPropertiesFamily` builder
+  (AgentData + u32 flags + objectId, reliable; sent uncompressed like
+  the other zerocoded-template builders — the circuit never zerocodes
+  outbound) and the `Incoming.ObjectPropertiesFamily` decode arm (the
+  body is already zero-decoded by `PacketCodec.decode` before parse);
+  `ViewerSession` gains `propertiesStore`, `propertiesWaits`,
+  `requestedProperties`, `derenderStore`, `assetBlacklist`, the
+  dispatch arm, `PROPERTIES_TIMEOUT_MS` (15 s) and
+  `MAX_PROPERTIES_IN_FLIGHT` (762, Firestorm's number), and the verbs
+  `requestObjectProperties`, `searchArea`, `derender`/`underender`,
+  `isDerendered`, `blacklistAsset`/`unblacklistAsset`, `isBlacklisted`,
+  `isHidden`, `loadAssetBlacklist`, `assetBlacklistText`,
+  `blacklistedAssets`. Connect() clears the properties store, the
+  requested set and the derender store — never the blacklist (the
+  shell loads it after login).
+  Session semantics: `requestObjectProperties(ids)` stores hits at once
+  and asks the rest one-per-message with dedup (`requestedProperties`,
+  the `requestedNames` pattern), bounded at 762 in flight, waiting up
+  to 15 s; unlike names, an id whose answer never arrives IS retriable
+  — on timeout its in-flight marks are dropped so the next search
+  re-asks it (a busy region can drop some of a 500-request burst; a
+  late reply still lands in the store through the dispatch arm).
+  `searchArea(query)` takes structural candidates first (so properties
+  are requested only for objects that can match), requests properties
+  only when the query needs them (name/owner/description), and warms
+  owner names via `resolveNames`; a search with no property filter does
+  NOT fetch properties for the whole region (the shell fetches names
+  for visible rows itself, as Firestorm fetches on demand); hits carry
+  cached properties when the store has them. Query defaults:
+  `rootOnly = true`, `includeAvatars = false` (avatars have no
+  Family answer), `includeAttachments = false`; name/owner-name/
+  description are case-insensitive substrings; ownerId exact; min+max
+  distance (Firestorm's dmn/dmx). Unknown distance drops a hit only
+  when a distance bound is set, else the hit carries null distance.
+  Results are in snapshot order; the shell sorts. `isHidden(obj)` =
+  derendered OR any candidate asset blacklisted — the Pass-1
+  draw-loop predicate. `candidateAssets(obj)` order: sculpt/mesh asset
+  first, then texture assets (default + explicit faces,
+  `hasTexture`-filtered — excludes the null id and the blank white
+  texture), then PBR material assets; deduped. Sound is NOT a
+  candidate: blacklisting hides, it does not mute (object sounds are
+  the mute store's business).
+  Tests: 25 new (4 codec: builder field order, requestFlags
+  ride-through, reply decodes field-for-field, reply decodes from a
+  zerocoded packet; 14 area: name substring, no-properties exclusion,
+  blank search, owner id/name, description, distance bounds with child
+  world positions, unknown distance, root-only/attachments, avatars,
+  hits carry distance+ownerName, DerenderStore, blacklist serialize
+  round-trip, blacklist deserialize tolerance, candidateAssets order;
+  7 session, scripted-socket: request round-trip into the store,
+  second request sends nothing, stale reply completes nothing,
+  timed-out request is retriable, searchArea asks properties only for
+  candidates, blank search sends no requests, derender clears on login
+  but the blacklist survives). Final full suite: 905 tests, 2 failures —
+  both known pre-existing flakes, neither in U-51 code:
+  TeleportSessionLifecycleTest.retryTeleportRestartsTeleportSession
+  (the proven intermittent teleport flake) and
+  TransactionHistorySessionTest.observedTransactionsLandInTheLedgerFromOurSide
+  (the simulator-handshake 30 s timeout under full-suite load; it
+  passes in isolation — the targeted 27-test re-run was all green).
+  Lesson re-learned this chunk and recorded here: reliable packets are
+  resent every 1 s until acked, reusing the sequence number — count
+  distinct sequences, not packets, when asserting send counts in
+  scripted-socket tests (the timeout test first failed on this).
+  Live leg A (JVM, Nov 30): login ok as Linkpoint Tester (agent
+  602328bc-15b7-4a9b-b81a-27005d389ff4), circuitCode 1292385360,
+  sessionId a267a2d2-c4aa-42f3-929c-70013efbf6fc, 13 caps, session
+  connected, scene seeded (3 objects); RequestObjectPropertiesFamily
+  on the wire for the box, flags 0; searchArea(name=box) → 1 hit,
+  distance 10.0; blank search → 1 hit, no new property requests,
+  cached properties reused; derender/blacklist verbs + isHidden behave.
+  Live leg C (native helper, same session): sent
+  RequestObjectPropertiesFamily for the seeded prim
+  51e51e51-51e5-4000-8000-000000000051 from the tester's live circuit,
+  packetsBack=0 (simulator→viewer UDP never arrives in this sandbox —
+  standing policy; the leg proves the send). The seeded prim ("U51
+  Properties Seed (temporary)", box at 128,128,25) is temporary test
+  data in the local grid only.
+  Open follow-ups: a live ObjectPropertiesFamily reply success needs a
+  grid whose UDP replies reach the viewer — unobservable here; the
+  answer path is proven by the scripted-socket session test + the
+  OpenSim source reading above. Creator column out of scope — no
+  CreatorID in the reply. The survey's test list was cut off
+  mid-sentence; the tests written here are the chunk's own list. The
+  standing `avatarTexturesRequest` missing-trailing-NUL divergence is
+  untouched since U-26.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
