@@ -26,6 +26,16 @@ data class ChatEntry(
      * decoration from these two fields.
      */
     val offline: Boolean = false,
+    /**
+     * True when this line is a row of the chat service's stored
+     * history (U-54), not a message that arrived live this login:
+     * it came from the `PersistentChatHistoryRequest` capability (or
+     * from the shell's per-resident CSV archive) and carries the
+     * service's `created_at` as [timestampMs]. Shells render history
+     * lines with the viewer's history styling, not as new arrivals —
+     * they do not count as unread and never trigger a notification.
+     */
+    val history: Boolean = false,
 )
 
 data class Friend(val id: Uuid, val name: String?, val online: Boolean?, val rightsGiven: Int, val rightsHas: Int)

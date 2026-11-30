@@ -281,6 +281,32 @@ class ViewerSession(
      */
     val conversationStore = app.linkpoint.core.im.ConversationStore()
 
+    /**
+     * Cross-device chat history (U-54): the per-resident synced
+     * service history — the store, the capability client, and the
+     * session verbs below. The store is cleared on each new login;
+     * the shell sets [app.linkpoint.core.im.ChatHistoryStore.transcriptConsent],
+     * [app.linkpoint.core.im.ChatHistoryStore.historySuppressed] and
+     * [app.linkpoint.core.im.ChatHistoryStore.deletedBeforeTicks]
+     * from its own settings and state file, and owns the per-resident
+     * CSV archives (see [app.linkpoint.core.im.ChatHistoryCsv]).
+     */
+    val chatHistoryStore = app.linkpoint.core.im.ChatHistoryStore()
+
+    /** The chat-service HTTP client, over the two Linden history caps (null when a region does not offer them). */
+    private val chatHistoryClient = app.linkpoint.core.im.ChatHistoryClient(
+        http,
+        { _capabilities.value[app.linkpoint.core.im.ChatHistoryProtocol.LIST_CAP] },
+        { _capabilities.value[app.linkpoint.core.im.ChatHistoryProtocol.HISTORY_CAP] },
+        clock,
+    )
+
+    /** Whether the once-per-login history sync has already run (it runs once per login, like the offline retrieval). */
+    private var chatHistoryRequested = false
+
+    /** Pending quiet-refresh jobs per resident, cancelled and re-armed on each new activity. */
+    private val chatHistoryRefreshJobs = mutableMapOf<Uuid, Job>()
+
     /** The conversation the shell currently has on screen, if it named one. */
     private val _activeConversation = MutableStateFlow<Uuid?>(null)
     val activeConversation: StateFlow<Uuid?> = _activeConversation
@@ -456,8 +482,8 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected()
-        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
-        capsSettled = CompletableDeferred(); offlineMessagesRequested = false; orphanRecoveryDone = false
+        _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
+        capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
@@ -481,6 +507,7 @@ class ViewerSession(
             circuit?.send(Messages.moneyBalanceRequest(agentId, sessionId))
             circuit?.send(Messages.muteListRequest(agentId, sessionId))
             jobs += scope.launch { retrieveOfflineMessages() }
+            jobs += scope.launch { syncChatHistoryAtLogin() }
             jobs += scope.launch { recoverOrphansAtLogin() }
         } catch (e: Throwable) {
             teardown()
@@ -1233,6 +1260,16 @@ class ViewerSession(
     private fun onInstantMessage(m: Incoming.InstantMessage) {
         val from = m.fromAgentId
         val text = m.message
+        // Cross-device history activity (U-54): a 1:1 message with a
+        // persisted dialog from someone else — muted senders excluded,
+        // as in the viewer — queues that conversation for a quiet
+        // refresh (the live capture itself is recorded in the
+        // dialog-0 arm below, where the chat line is added).
+        if (!m.fromGroup && from != selfId && m.dialog in app.linkpoint.core.im.PERSISTED_DIRECT_DIALOGS &&
+            !muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)
+        ) {
+            noteChatHistoryActivity(from)
+        }
         when (m.dialog) {
             // A plain message flagged FromGroup is group traffic (the
             // simulator redistributes group chat this way too); an unflagged
@@ -1246,6 +1283,7 @@ class ViewerSession(
             } else if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
                 addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0))
                 noteConversationInbound(m)
+                noteChatHistoryLiveInbound(m)
             }
             19 -> if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
                 addChat(ChatEntry(nextId(), ChatKind.OBJECT_IM, m.fromAgentId, m.fromName, text, 1, null, false, imTimestampMs(m), offline = m.offline != 0))
@@ -2150,6 +2188,23 @@ class ViewerSession(
         circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, t))
         addChat(ChatEntry(nextId(), ChatKind.IM, toId, login!!.fullName, t, 1, sid, true, clock()))
         conversationStore.noteOutbound(sid, clock())
+        // Cross-device history (U-54): the send is activity, and the
+        // live capture carries the latest service key known when the
+        // message went out — service rows at or below that key cannot
+        // be this message's echo (the viewer's after-key rule).
+        noteChatHistoryActivity(toId)
+        recordChatHistoryLive(
+            toId,
+            app.linkpoint.core.im.LiveOccurrence(
+                text = t,
+                originalText = t,
+                fromId = agentId,
+                fromName = login!!.fullName,
+                timestampSec = clock() / 1000,
+                timeSource = app.linkpoint.core.im.LiveTimeSource.LOCAL,
+                afterKey = chatHistoryStore.latestServiceKey(toId),
+            ),
+        )
     }
 
     // ---- offline IM (U-19) ----------------------------------------------------------------------------
@@ -2200,6 +2255,175 @@ class ViewerSession(
             }
         }
         circuit?.send(Messages.retrieveInstantMessages(agentId, sessionId))
+    }
+
+    // ---- cross-device chat history (U-54) --------------------------------------------------------------------
+
+    /**
+     * Records direct-message activity with a resident and arms the
+     * quiet refresh: 15 s after the last activity the conversation
+     * re-syncs, unless newer activity re-arms the timer first (the
+     * viewer's activity quiet deadline). No-op while history
+     * presentation is gated off.
+     */
+    private fun noteChatHistoryActivity(residentId: Uuid) {
+        if (!chatHistoryStore.historyAllowed()) return
+        chatHistoryStore.noteActivity(residentId, clock())
+        chatHistoryRefreshJobs[residentId]?.cancel()
+        chatHistoryRefreshJobs[residentId] = scope.launch {
+            delay(app.linkpoint.core.im.CHAT_HISTORY_ACTIVITY_REFRESH_DELAY_MS)
+            syncChatHistoryResident(residentId)
+        }
+    }
+
+    /** Records an inbound 1:1 text message as a live occurrence for dedup (called from the dialog-0 arm). */
+    private fun noteChatHistoryLiveInbound(m: Incoming.InstantMessage) {
+        if (!chatHistoryStore.historyAllowed()) return
+        val timestampSec = if (m.timestamp > 0) m.timestamp else clock() / 1000
+        recordChatHistoryLive(
+            m.fromAgentId,
+            app.linkpoint.core.im.LiveOccurrence(
+                text = m.message,
+                originalText = m.message,
+                fromId = m.fromAgentId,
+                fromName = m.fromName,
+                timestampSec = timestampSec,
+                timeSource = if (m.offline != 0) app.linkpoint.core.im.LiveTimeSource.SENT else app.linkpoint.core.im.LiveTimeSource.RECEIPT,
+            ),
+        )
+    }
+
+    /** Records one live 1:1 message for dedup. */
+    private fun recordChatHistoryLive(residentId: Uuid, occurrence: app.linkpoint.core.im.LiveOccurrence) {
+        chatHistoryStore.recordLive(residentId, occurrence, clock())
+    }
+
+    /** Whether both history caps are offered by this region. */
+    private fun chatHistoryCapsAvailable(): Boolean =
+        _capabilities.value.containsKey(app.linkpoint.core.im.ChatHistoryProtocol.LIST_CAP) &&
+            _capabilities.value.containsKey(app.linkpoint.core.im.ChatHistoryProtocol.HISTORY_CAP)
+
+    /**
+     * Once-per-login history sync, then the hourly list refresh (the
+     * viewer's cadence): wait for the caps and the mute list to
+     * settle (both bounded at 20 s), fetch the conversation list,
+     * then run a pass for every listed conversation that needs one.
+     * Regions without the caps, a gated-off store, or an unloaded
+     * mute list simply skip the round — the loop retries next hour.
+     * The job lives in [jobs] and dies on disconnect.
+     */
+    private suspend fun syncChatHistoryAtLogin() {
+        if (chatHistoryRequested) return
+        chatHistoryRequested = true
+        withTimeoutOrNull(20_000) { capsSettled.await() }
+        withTimeoutOrNull(20_000) { muteStore.loaded.first { it } }
+        while (_state.value == ConnectionState.CONNECTED) {
+            if (chatHistoryCapsAvailable() && chatHistoryStore.historyAllowed() && muteStore.loaded.value) {
+                val fetch = try {
+                    chatHistoryClient.fetchList(agentId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                if (fetch != null) {
+                    chatHistoryStore.updateList(fetch.entries, clock())
+                    for (entry in fetch.entries) {
+                        if (_state.value != ConnectionState.CONNECTED) return
+                        if (chatHistoryStore.needsSync(entry.residentId)) {
+                            syncChatHistoryResident(entry.residentId)
+                        }
+                    }
+                }
+            }
+            delay(app.linkpoint.core.im.CHAT_HISTORY_LIST_INTERVAL_MS)
+        }
+    }
+
+    /**
+     * One sync pass for a resident: page from the newest row down
+     * until the page is terminal (empty, or a row reaches the
+     * deletion cutoff), bounded at 50000 rows / 64 MB like the
+     * viewer. Muted residents never sync, and an unloaded mute list
+     * fails closed — the pass does not run until the list is known.
+     * A failed or interrupted pass leaves the resident due for a
+     * retry; a complete pass records the advertised token as
+     * covered.
+     */
+    private suspend fun syncChatHistoryResident(residentId: Uuid) {
+        if (_state.value != ConnectionState.CONNECTED) return
+        if (!chatHistoryStore.historyAllowed()) return
+        if (!chatHistoryCapsAvailable()) return
+        if (!muteStore.loaded.value) return
+        if (muteStore.isMuted(residentId, null, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) return
+        val advertisedAtPassStart = chatHistoryStore.historyFor(residentId)?.advertisedToken
+        chatHistoryStore.beginSync(residentId, clock())
+        try {
+            var cursor: String? = null
+            var rowsStaged = 0
+            var bytesStaged = 0L
+            var terminal = false
+            while (!terminal && _state.value == ConnectionState.CONNECTED) {
+                val fetch = chatHistoryClient.fetchPage(
+                    agentId,
+                    residentId,
+                    cursor,
+                    chatHistoryStore.deletedBeforeTicks,
+                ) ?: break
+                bytesStaged += fetch.responseBytes
+                if (bytesStaged > app.linkpoint.core.im.CHAT_HISTORY_MAX_PASS_BYTES) break
+                rowsStaged += fetch.page.rows.size
+                if (rowsStaged > app.linkpoint.core.im.CHAT_HISTORY_MAX_PASS_ROWS) break
+                chatHistoryStore.applyPage(residentId, fetch.page.rows, fetch.page.terminal, advertisedAtPassStart, clock())
+                terminal = fetch.page.terminal
+                cursor = fetch.page.nextCursor
+                if (cursor == null) break
+            }
+            if (!terminal) chatHistoryStore.endSync(residentId, clock())
+        } catch (e: CancellationException) {
+            chatHistoryStore.endSync(residentId, clock())
+            throw e
+        } catch (e: Exception) {
+            chatHistoryStore.endSync(residentId, clock())
+        }
+    }
+
+    /**
+     * Prioritized history sync for one resident — the shell calls
+     * this when a conversation is opened, so the newest rows arrive
+     * without waiting for the hourly list refresh. No-op when the
+     * caps are absent or history is gated off; the pass itself is
+     * still subject to the mute-list and consent gates.
+     */
+    fun requestChatHistory(residentId: Uuid) {
+        requireConnected()
+        if (!chatHistoryCapsAvailable() || !chatHistoryStore.historyAllowed()) return
+        scope.launch { syncChatHistoryResident(residentId) }
+    }
+
+    /**
+     * The stitched conversation with a resident (the viewer's
+     * stitched read): service rows the live flow does not already
+     * cover, interleaved with this login's live 1:1 messages by
+     * timestamp, oldest first. Service rows arrive as [ChatEntry]
+     * lines with [ChatEntry.history] set — they are not unread and
+     * never notify. Returns the newest [limit] lines.
+     */
+    fun chatHistoryEntries(residentId: Uuid, limit: Int = 200): List<ChatEntry> {
+        val self = selfId ?: return emptyList()
+        val sid = Messages.imSessionId(self, residentId)
+        val liveEntries = _chat.value
+            .filter { it.kind == ChatKind.IM && it.sessionId == sid && !it.history }
+            .sortedBy { it.timestampMs }
+        val history = chatHistoryStore.historyFor(residentId) ?: return liveEntries.takeLast(limit)
+        val unmatched = app.linkpoint.core.im.filterDuplicates(history.rows, history.live)
+        val composed = app.linkpoint.core.im.interleaveHistory(unmatched, liveEntries) { row ->
+            ChatEntry(
+                nextId(), ChatKind.IM, row.fromId, row.fromName, row.message, 1, sid,
+                row.fromId == self, row.createdAtUnix * 1000, history = true,
+            )
+        }
+        return composed.takeLast(limit)
     }
 
     // ---- conversations (U-18) ------------------------------------------------------------------------
@@ -3867,6 +4091,7 @@ class ViewerSession(
         ownAppearance.onDisconnected()
         voice.onDisconnected()
         jobs.forEach { it.cancel() }; jobs.clear()
+        chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear()
         capsJob?.cancel()
         circuitJobs.forEach { it.cancel() }; circuitJobs.clear()
         circuit?.close(); circuit = null
