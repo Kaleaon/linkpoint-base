@@ -2084,6 +2084,7 @@ order.*
   NOT portable to/from Cool VL Lua; no background threads. Shell-side
   remainder (automation-script file + `/lua` console UI) is follow-up, never
   faked. Next §14 entry: U-60 (in rank order after U-59).
+- **U-60 Text-only client mode (design §14) — IN PROGRESS 2026-11-30 (main session, U-60 builder).** Core side only, per Apple session 332 survey: touch/grab verbs (ObjectGrab / ObjectDeGrab / ObjectGrabUpdate, template-pinned) + landmark verbs (create / list / teleport-to via CreateInventoryItem AT_LANDMARK / IT_LANDMARK) + gesture / animation-start verbs (AgentAnimation toggles + gesture-asset player, libomv v2 format) + a "no-asset-fetch" session option that keeps the nearby / scene flows alive. The two shells (native SwiftUI text shell, Kotlin/JVM CLI shell) stay shell-side.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
