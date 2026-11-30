@@ -28,6 +28,13 @@ import app.linkpoint.core.money.MoneyTransactionType
 import app.linkpoint.core.money.TransactionFlags
 import app.linkpoint.core.net.*
 import app.linkpoint.core.scene.ObjectDecoder
+import app.linkpoint.core.scene.AoEngine
+import app.linkpoint.core.scene.AoSet
+import app.linkpoint.core.scene.AoSignaled
+import app.linkpoint.core.scene.AoState
+import app.linkpoint.core.scene.AoStateConfig
+import app.linkpoint.core.scene.AoToggle
+import app.linkpoint.core.scene.CycleMode
 import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.terrain.Heightmap
 import app.linkpoint.core.terrain.TerrainDecoder
@@ -344,6 +351,20 @@ class ViewerSession(
             clock = { animationOrigin.elapsedNow().inWholeNanoseconds / 1e9 },
         )
 
+    /**
+     * Animation override (U-52): the AO engine over [animationPlayer]. It watches
+     * the self avatar's signaled animation list and starts the mapped
+     * replacements for the active state, with per-state step cycling, parallel
+     * tracks and the Always pseudo-state (Firestorm's AOEngine). The session
+     * intercepts AvatarAnimation for self ([applyOwnAnimations]), sends the
+     * engine's toggles as one batched AgentAnimation message, and drives the
+     * engine's timers from [animationOverrideTickLoop]. Other avatars pass
+     * through raw. Shells drive it through the verbs below; the AO floater /
+     * editor / set picker are shell-side.
+     */
+    val animationOverride: AoEngine =
+        AoEngine(clock = { animationOrigin.elapsedNow().inWholeNanoseconds / 1e9 })
+
     /** Objects of the current region, kept up to date from the simulator's object messages. */
     val scene = SceneStore()
 
@@ -428,6 +449,7 @@ class ViewerSession(
             _state.value = ConnectionState.CONNECTED
             jobs += scope.launch { agentUpdateLoop() }
             jobs += scope.launch { watchdog() }
+            jobs += scope.launch { animationOverrideTickLoop() }
             requestNames(_friends.value.map { it.id })
             circuit?.send(Messages.moneyBalanceRequest(agentId, sessionId))
             circuit?.send(Messages.muteListRequest(agentId, sessionId))
@@ -702,6 +724,8 @@ class ViewerSession(
         previous?.close()
         teleportAskedAt = 0
         arrivedAt = clock()
+        // Teleport / region change (llagent.cpp:5719): re-assert the Always animations in full.
+        reassertAlwaysAnimations()
         // The grid announces the new neighbours (including the region we just left) once we are in.
         closeChildren()
         processPendingChildren()
@@ -1094,7 +1118,7 @@ class ViewerSession(
             is Incoming.AgentWearablesUpdate -> ownAppearance.applyWearablesUpdate(m)
             is Incoming.AvatarAnimation -> {
                 appearances.apply(m)
-                animationPlayer.setAnimations(
+                if (m.agentId == agentId) applyOwnAnimations(m) else animationPlayer.setAnimations(
                     m.agentId,
                     m.animations.map { app.linkpoint.core.scene.AnimationPlayer.Request(it.animId, it.sequenceId) },
                 )
@@ -1710,6 +1734,108 @@ class ViewerSession(
 
     /** The blacklisted asset ids, for the Asset Blacklist manager. */
     fun blacklistedAssets(): List<Uuid> = assetBlacklist.snapshot()
+
+    // ------------------------------------------------------------------
+    // Animation override (U-52) — the session surface shells consume.
+    // ------------------------------------------------------------------
+
+    /** The AO state currently driving a step, from the last signaled built-in (null when none). */
+    fun aoCurrentState(): AoState? = animationOverride.currentState
+
+    /** The AO animations the engine currently has started (steps + tracks + Always). */
+    fun aoPlaying(): Set<Uuid> = animationOverride.playing
+
+    /**
+     * Enable or disable the animation override. Enabling starts the Always
+     * animations, stops the overridden built-in on the sim, and re-applies the
+     * override for the last signaled motion; disabling stops every AO animation
+     * and restores the Linden one. The transition toggles go out as one batched
+     * AgentAnimation message.
+     */
+    fun setAnimationOverrideEnabled(enabled: Boolean) {
+        sendOwnAnimations(if (enabled) animationOverride.enable() else animationOverride.disable())
+    }
+
+    /** Select the active AO set (null deselects); the new set takes over the current motion when enabled. */
+    fun selectAoSet(set: AoSet?) {
+        sendOwnAnimations(animationOverride.selectSet(set))
+    }
+
+    /** Replace one state's configuration in the active set; a playing state re-syncs its step and tracks. */
+    fun updateAoState(state: AoState, config: AoStateConfig) {
+        sendOwnAnimations(animationOverride.updateAoState(state, config))
+    }
+
+    /** Cycle the active state's step forward (the shell's next-stand). */
+    fun cycleAoStateNext() {
+        sendOwnAnimations(animationOverride.cycle(CycleMode.NEXT))
+    }
+
+    /** Cycle the active state's step backward (the shell's previous-stand). */
+    fun cycleAoStatePrevious() {
+        sendOwnAnimations(animationOverride.cycle(CycleMode.PREVIOUS))
+    }
+
+    /** Re-assert the Always animations in full (teleport / region change, llagent.cpp:5719). */
+    fun reassertAlwaysAnimations() {
+        sendOwnAnimations(animationOverride.reassertAlways(animationOverride.signaledIds, onlyIfMissing = false))
+    }
+
+    /**
+     * Send AgentAnimation toggles for our own avatar as ONE batched message
+     * (the Slipstream "one message" rule, via the proven [Messages.agentAnimation]
+     * codec). No-op when the list is empty or we are not connected.
+     */
+    fun sendOwnAnimations(toggles: List<AoToggle>) {
+        if (toggles.isEmpty()) return
+        circuit?.send(Messages.agentAnimation(agentId, sessionId, toggles.map { it.animationId to it.start }))
+    }
+
+    /**
+     * The self avatar's signaled animations through the AO engine: pair each
+     * animation with its source, hand the engine the seat inputs, send its
+     * toggles, and feed its effective playlist to the player.
+     */
+    private fun applyOwnAnimations(m: Incoming.AvatarAnimation) {
+        val signaled = m.animations.mapIndexed { i, ref ->
+            AoSignaled(ref.animId, ref.sequenceId, m.sourceObjects.getOrNull(i))
+        }
+        val (foreign, onPrim) = foreignAnimationsFor(signaled)
+        animationOverride.foreignAnimations = foreign
+        animationOverride.sittingOnPrim = onPrim
+        sendOwnAnimations(animationOverride.onSignaled(signaled))
+        animationPlayer.setAnimations(m.agentId, animationOverride.effectivePlaylist(signaled))
+    }
+
+    /**
+     * The seat is the root of the self avatar's parent chain in the scene; a
+     * signaled animation is foreign when its source is not self, not an
+     * attachment, and its root is the seat (Firestorm's `foreignAnimations()`).
+     * Returns (foreign, sittingOnPrim); both false when the scene cannot place
+     * the avatar yet.
+     */
+    private fun foreignAnimationsFor(signaled: List<AoSignaled>): Pair<Boolean, Boolean> {
+        val selfObj = scene.findByFullId(agentId) ?: return false to false
+        val seat = scene.root(selfObj) ?: return false to false
+        val onPrim = seat.fullId != agentId
+        if (!onPrim) return false to false
+        val foreign = signaled.any { s ->
+            val source = s.sourceId ?: return@any false
+            if (source == agentId) return@any false
+            val obj = scene.findByFullId(source) ?: return@any false
+            if (scene.isAttachment(obj)) return@any false
+            scene.root(obj)?.fullId == seat.fullId
+        }
+        return foreign to onPrim
+    }
+
+    /** Drive the AO engine's timers while connected (100 ms cadence; the engine's deadlines are time-based). */
+    private suspend fun animationOverrideTickLoop() {
+        while (true) {
+            delay(100)
+            sendOwnAnimations(animationOverride.tick(animationNow()))
+        }
+    }
 
     /**
      * The id of the resident whose full name is exactly [fullName]
