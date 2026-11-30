@@ -1780,8 +1780,11 @@ order.*
   archive file + history UI are still to come. Next §14 entry: U-55
   Game controller — per Joe (DM msg 2458), U-55–U-67 in rank order
   after U-54.
-- **U-55 Game controller / joystick support (design §14) — IN PROGRESS (main
-  session, 2026-11-30).** Readiness read (main session, official viewer
+- **U-55 Game controller / joystick support (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `a87bd38f` (local `ba1d2bc8`,
+  tree `867fd246`), claim `ff49ecaa` (local `9a6948c5`). Suite 1004 → 1028
+  (+24: 19 GameControlTest + 5 GameControlSessionTest); konanc linux_x64
+  clean on the final tree (119 sources).** Readiness read (main session, official viewer
   @ cf586871, release 26.5): the capability PINS CLEANLY — the wire contract
   and the viewer model are pinned from the Apple-loop session-295 survey
   plus my own re-read of its refs (`llgamecontrol.h/.cpp`,
@@ -1818,47 +1821,60 @@ order.*
   shells, U-61 follow-up); the base's `AgentControl.ALWAYS_RUN` (0x80000)
   is a nudge bit, not a run flag — dropped as part of this chunk, run is
   FAST_AT. Design + vectors: `~/workspace/linkpoint-u55/DESIGN.md`.
-- **U-55 Game controller / joystick support (design §14) — IN PROGRESS (main
-  session, 2026-11-30).** Readiness survey: Apple session 295 (official viewer
-  @ cf586871, release 26.5.1) pins the wire contract and the viewer model.
-  `GameControlData` (High 33, NotTrusted, Zerocoded, unreliable) replaces
-  deprecated `GameControlInput` (High 32): AgentData (AgentID, SessionID,
-  Packet U8 sequence wrapping after 255, ActionMode U8: 0 Avatar, 1 Mouselook,
-  2 Flycam, 3 Captive, 4 Cursor) + Axes Variable (S16, canonical 6: LEFTX,
-  LEFTY, RIGHTX, RIGHTY, LEFT_TRIGGER, RIGHT_TRIGGER) + Buttons Variable
-  (U32 mask, SDL naming: 0 SOUTH … 20 TOUCHPAD … 31) + ModeAxes Variable
-  (S16, semantic slots: Avatar/Mouselook/Captive 5 STRAFE/ADVANCE/TURN/LOOK/
-  RISE, Flycam 7 TRUCK/DOLLY/PAN/TILT/BOOM/ROLL/ZOOM, Cursor 6
-  CURSOR_DX/DY/PX/PY/NX/NY with [0,1] → [0,32767]) + ModeButtons Variable
-  (U32, bit index = default-mapped canonical button index). Packing
-  (sendGameControlData): every value every message, trailing zero axes
-  truncated, Buttons block skipped when zero, ModeAxes truncated per the
-  mode's slot count, server zeroes unpacked values. Send gating: only on
-  change or resend, throttled to the server frame rate (default 45 Hz),
-  and only when the region advertises `GameControlEnabled` in
-  SimulatorFeatures. Viewer model (`llgamecontrol.h/.cpp`): per-device
-  Options (multiplier default 1, dead zone default 2048 of 32767, max
-  16384, offset max 16384), trigger-pair fan-out, per-mode ModeMappings
-  with invert flags (Avatar/Mouselook/Flycam invert Strafe, Advance,
-  Turn by default), speed factor [0.5, 2.0] default 1.0; translation
-  (`computeAgentActions`): AXIS_THRESHOLD 32768/8, run hysteresis engage
-  > 0.9 / release < 0.7 of full deflection, walking = half deflection,
-  running = full; Jump = AGENT_CONTROL_UP_POS, Crouch = UP_NEG, Stand up
-  = STAND_UP, one-shot toggles fire on press edges only; keyboard input
-  is translated too (`setExternalInput`: half magnitude walk, full run).
-  Fixes owed first: F295.1 `AgentControl.ALWAYS_RUN = 0x80000L` is NOT a
-  viewer flag — bit 19 is AGENT_CONTROL_NUDGE_AT_POS, so `setMovement`
-  fast currently sends FAST_AT | NUDGE_AT_POS; F295.2 the base's
-  AgentControl covers 9 of 32 bits (YAW/PITCH, MOUSELOOK, STAND_UP,
-  SIT_ON_GROUND, STOP, LBUTTON_DOWN/UP, ML_LBUTTON_DOWN/UP missing).
-  Scope: core input abstraction + session surface in commonMain (one
-  canonical input model feeding BOTH the AgentUpdate flags and
-  GameControlData, F295.4); shells own the platform adapters (Android
-  gamepad APIs, PC XInput, iOS GameController framework). Live-proof
-  limit (F295.5): local OpenSim 0.9.3.0 has no GameControlData, so the
-  server half rests on protocol tests; the local grid proves the client
-  half (analog input driving AgentUpdate + the gate reading
-  GameControlEnabled absent).
+  Landing (subagent, same day): the core side built from the readiness
+  read above — new `input/GameControl.kt` (modes, canonical axes/buttons,
+  semantic slots, calibration, trigger fan-out/merge, default mode
+  mappings verbatim, keyboard translation, computeServerState /
+  computeActions, run hysteresis, GameControlEngine, region gate),
+  `Wire.kt` (full 32-bit AgentControl table; ALWAYS_RUN deleted — it is
+  NUDGE_AT_POS; GameControlData High 33 send-only; WireWriter.s16),
+  `Messages.kt` (gameControlData + agentRequestSit High 6),
+  `ViewerSession` (gameControl engine + gameControlEnabled /
+  gameControlActions flows, feedGameControlInput, setGameControlMode,
+  cursor position/buttons, sitOnGround/standUp one-pulse verbs,
+  requestSitOnObject, maybeSendGameControlData, setMovement rewritten
+  onto the engine — FAST_AT only, never the deleted bit).
+  Full suite 1028 run, 23 failures — ALL the known scripted-handshake
+  30 s timeout flake (Offline/OrphanRecovery/Poser/Profile/SkinningBounds/
+  TransactionHistory session tests); 24/24 in those six classes pass in
+  isolation. The suite ran on the pre-gate-fix tree; the gate fix below
+  is covered by the targeted run (24/24) and the live leg.
+  Live leg vs local OpenSim: login ok, caps 13, gate false (the seed
+  answers a SimulatorFeatures cap URL, the feature map lacks the key),
+  controller feed (stick up + SOUTH) → AgentUpdate 0x411 (AT_POS |
+  UP_POS) with 0 GameControlData, keyboard W+run → 0x411 with FAST_AT
+  and no NUDGE_AT_POS, sit/stand one AgentUpdate each. Honest limits:
+  no physical controller exists in this VM — the leg proves the session
+  verbs move the avatar through the same paths the controller drives;
+  the server half (sim honouring flags, GameControlData delivery to
+  scripts) rests on the protocol tests + scripted-socket session test.
+  Readiness re-read (subagent, same day, F55.1–F55.5): F55.1 sign
+  convention — SDL stick-up is negative but the keyboard translation
+  writes control-flag polarity directly, so keyboard W is +16383 on the
+  canonical LEFTY while stick-up is −32767; the semantic fold-in agrees
+  (+16383 ADVANCE either way); the first targeted run caught the test
+  vectors (not the code) getting this backwards. F55.2 doc/code drift —
+  the template doc names Flycam ModeButtons bit 4 "Toggle AltZoom" and
+  bit 10 "Roll CW", but the code binds SELECT→"Toggle mouse cursor" and
+  R_SHOULDER→"Orbit"; the core follows the code. F55.3 outbound
+  zerocoding — Circuit.send never zero-encodes outbound packets,
+  GameControlData follows the same convention. F55.4 no camera model in
+  core (overlaps U-61) — turn/look amplitudes + flycam channels exposed
+  for shells; bodyYaw NOT integrated from yaw amplitude (no pinned
+  turn-rate constant). F55.5 mode is shell-set; the core never
+  auto-derives CAPTIVE from sitting.
+  GATE FIX (caught by the live leg, fixed before landing): the first
+  draft fetched the gate with one seed POST and treated the answer as
+  the feature map — but the seed answers the SimulatorFeatures cap URL,
+  so the gate would have read false forever on a grid that offers the
+  feature. The gate now does the viewer two-step
+  (llviewerregion.cpp: requestSimulatorFeatures +
+  requestSimulatorFeatureCoro GET the cap URL; gameControlEnabled reads
+  the returned map) and the tests assert a seed answering the feature
+  map directly does NOT open the gate. Note: VoiceSignaling.
+  simulatorFeatures has the same one-step shape — a pre-existing
+  voice-side item, not fixed in this chunk. Next §14 entry: U-56
+  (in rank order after U-55).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
