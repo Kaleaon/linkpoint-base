@@ -130,6 +130,23 @@ class LoginTest {
         assertEquals("https://login.agni.lindenlab.com/cgi-bin/login.cgi", http.requests[0].first)
     }
 
+    @Test fun firstLoginFlagParsesTolerantly() {
+        // U-56: `first_login` may arrive as a Boolean, an integer 1/0,
+        // or the string "1"/"true"; anything else (or absent) is null.
+        fun parse(firstLogin: Any?) =
+            LoginClient.parseResult(mapOf("agent_id" to "a", "session_id" to "s", "first_login" to firstLogin)).firstLogin
+        assertEquals(true, parse(true))
+        assertEquals(false, parse(false))
+        assertEquals(true, parse(1))
+        assertEquals(false, parse(0))
+        assertEquals(true, parse("1"))
+        assertEquals(true, parse("true"))
+        assertEquals(false, parse("0"))
+        assertEquals(false, parse("false"))
+        assertEquals(null, parse("maybe"))
+        assertEquals(null, LoginClient.parseResult(mapOf("agent_id" to "a", "session_id" to "s")).firstLogin)
+    }
+
     private fun failure(reason: String, message: String) = ok("""<?xml version="1.0"?><methodResponse><params><param><value><struct>
         <member><name>login</name><value><string>false</string></value></member>
         <member><name>reason</name><value><string>$reason</string></value></member>

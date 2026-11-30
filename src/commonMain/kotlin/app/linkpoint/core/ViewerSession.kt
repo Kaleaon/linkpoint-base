@@ -23,6 +23,7 @@ import app.linkpoint.core.im.parseGroupInviteBucket
 import app.linkpoint.core.im.parseTaskOfferBucket
 import app.linkpoint.core.im.toRawBytes
 import app.linkpoint.core.input.*
+import app.linkpoint.core.mode.*
 import app.linkpoint.core.model.*
 import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.money.MoneyTransactionType
@@ -433,6 +434,29 @@ class ViewerSession(
     private val _gameControlActions = MutableStateFlow(GameControlActions())
     val gameControlActions: StateFlow<GameControlActions> get() = _gameControlActions
 
+    /**
+     * Simplified / onboarding mode (U-56, Scenegate — see
+     * [ViewerModeState]). The mode is a per-account preference: the
+     * shell loads it from its per-account file before login
+     * ([loadViewerMode]) and saves it when it changes ([viewerModeText]);
+     * it is NOT cleared on connect/disconnect (like the U-51 asset
+     * blacklist). The active mode's draw distance flows through the
+     * `agentUpdate` far value in [sendAgentUpdate], and the shell reads
+     * [ViewerModeState.defaults] for the camera tuning to apply.
+     */
+    private val _viewerMode = MutableStateFlow(ViewerModeState())
+    val viewerMode: StateFlow<ViewerModeState> get() = _viewerMode
+
+    /**
+     * The login response's `first_login` flag for the current login
+     * (U-56); null when the grid does not send it. Per-login — reset on
+     * disconnect. This is the grid's "first login ever for this
+     * account", NOT the install first-run flag
+     * ([ViewerModeState.firstRun]); the two must never be conflated.
+     */
+    private val _loginFirstLogin = MutableStateFlow<Boolean?>(null)
+    val loginFirstLogin: StateFlow<Boolean?> get() = _loginFirstLogin
+
     /** Named saved poses in this session (name → LLSD record); the shell owns the per-account file. */
     private val poserPresets = HashMap<String, Map<String, Any?>>()
 
@@ -521,6 +545,14 @@ class ViewerSession(
             }
             enterSimulator(result.simIp, result.simPort, result.seedCapability)
             _state.value = ConnectionState.CONNECTED
+            // U-56: record the grid's `first_login` flag, and clear the
+            // install first-run flag now that a login has succeeded
+            // (mirrors FirstLoginThisInstall semantics; the mode itself
+            // is untouched — a new user stays Simplified until they flip
+            // the preference). The shell persists the transition with
+            // viewerModeText().
+            _loginFirstLogin.value = result.firstLogin
+            if (_viewerMode.value.firstRun) _viewerMode.value = _viewerMode.value.copy(firstRun = false)
             jobs += scope.launch { agentUpdateLoop() }
             jobs += scope.launch { watchdog() }
             jobs += scope.launch { animationOverrideTickLoop() }
@@ -4120,6 +4152,7 @@ class ViewerSession(
         ownAppearance.onDisconnected()
         voice.onDisconnected()
         gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
+        _loginFirstLogin.value = null // U-56: per-login; the mode state itself survives (per-account preference).
         jobs.forEach { it.cancel() }; jobs.clear()
         chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear()
         capsJob?.cancel()
@@ -4208,6 +4241,38 @@ class ViewerSession(
         maybeSendGameControlData()
     }
 
+    /**
+     * Applies a viewer-mode change (U-56). The mode stays until the user
+     * flips it again — changing mode never touches the first-run flag.
+     * When connected, an AgentUpdate goes out immediately so the
+     * simulator re-streams at the new mode's draw distance at once
+     * (D56.6); the shell persists the new state with [viewerModeText].
+     */
+    fun setViewerMode(mode: ViewerMode) {
+        applyViewerMode(_viewerMode.value.copy(mode = mode))
+    }
+
+    /**
+     * Loads the mode state from the shell's per-account file (U-56).
+     * `null` means no stored preference (fresh install) — the fresh
+     * default, Simplified with first run pending. A stored text parses
+     * per [ViewerModeState.parse] (fail-open to Extended on a corrupt
+     * file). Call before login; safe to call while connected (the far
+     * update goes out, as in [setViewerMode]).
+     */
+    fun loadViewerMode(text: String?) {
+        applyViewerMode(if (text == null) ViewerModeState.fresh() else ViewerModeState.parse(text))
+    }
+
+    /** Serializes the current mode state for the shell's per-account file (U-56). */
+    fun viewerModeText(): String = _viewerMode.value.serialize()
+
+    private fun applyViewerMode(state: ViewerModeState) {
+        val changed = state.mode != _viewerMode.value.mode
+        _viewerMode.value = state
+        if (changed && _state.value == ConnectionState.CONNECTED) sendAgentUpdate()
+    }
+
     /** Feeds the shell's on-screen cursor position for Cursor mode (U-55). */
     fun setGameControlCursorPosition(pixelX: Int, pixelY: Int, rectWidth: Int, rectHeight: Int) {
         gameControl.setCursorPosition(pixelX, pixelY, rectWidth, rectHeight)
@@ -4263,7 +4328,10 @@ class ViewerSession(
     private fun sendAgentUpdate(extraFlags: Long = 0L) {
         val p = _region.value?.position
         val x = p?.get(0) ?: 128f; val y = p?.get(1) ?: 128f; val z = p?.get(2) ?: 30f
-        circuit?.send(Messages.agentUpdate(agentId, sessionId, x, y, z, controlFlags = controlFlags or extraFlags, bodyYaw = bodyYaw))
+        // U-56: the far value is the active mode's draw distance — the
+        // sim streams against it, so a simplified short draw distance
+        // must flow through here or the sim keeps sending the full set.
+        circuit?.send(Messages.agentUpdate(agentId, sessionId, x, y, z, farMeters = _viewerMode.value.defaults.drawDistanceMeters, controlFlags = controlFlags or extraFlags, bodyYaw = bodyYaw))
     }
 
     /** The simulator tells us where our avatar is through ordinary object updates; follow it (not while seated on something). */

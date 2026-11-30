@@ -72,6 +72,15 @@ data class LoginResult(
     val inventorySkeleton: List<InventoryFolder> = emptyList(),
     /** Returned after an MFA login so this device is not challenged again. */
     val mfaHash: String?,
+    /**
+     * The login response's `first_login` flag (U-56): whether the grid
+     * reports this as the account's first login ever. Null when the grid
+     * does not send it. This is NOT the install first-run flag — that is
+     * [app.linkpoint.core.mode.ViewerModeState.firstRun], cleared by the
+     * session after the first successful login; the two must never be
+     * conflated (D56.3).
+     */
+    val firstLogin: Boolean? = null,
     val raw: Map<String, Any?>,
 ) {
     val fullName: String get() = "$firstName $lastName"
@@ -281,6 +290,19 @@ object LoginClient {
             InventoryFolder(id, parent, fm["name"]?.toString() ?: "", (fm["type_default"] as? Number)?.toInt() ?: -1, (fm["version"] as? Number)?.toInt() ?: 0)
         }
         require(str("agent_id").isNotEmpty() && str("session_id").isNotEmpty()) { "The login response is missing the agent or session id" }
+        // `first_login` (U-56): the grid may answer a Boolean, an
+        // integer 1/0, or the string "1"/"true"; anything else (or
+        // absent) is null — the flag is surfaced, never assumed.
+        val firstLogin: Boolean? = when (val v = m["first_login"]) {
+            is Boolean -> v
+            is Number -> v.toInt() != 0
+            is String -> when (v.trim().lowercase()) {
+                "1", "true" -> true
+                "0", "false" -> false
+                else -> null
+            }
+            else -> null
+        }
         return LoginResult(
             agentId = str("agent_id"), sessionId = str("session_id"), secureSessionId = str("secure_session_id"),
             circuitCode = int("circuit_code"), simIp = str("sim_ip"), simPort = int("sim_port"),
@@ -288,7 +310,7 @@ object LoginClient {
             firstName = str("first_name").trim('"'), lastName = str("last_name").trim('"'),
             regionX = int("region_x"), regionY = int("region_y"),
             message = str("message"), buddies = buddies, inventoryRootId = root, inventorySkeleton = skeleton,
-            mfaHash = m["mfa_hash"]?.toString()?.takeIf { it.isNotEmpty() }, raw = m,
+            mfaHash = m["mfa_hash"]?.toString()?.takeIf { it.isNotEmpty() }, firstLogin = firstLogin, raw = m,
         )
     }
 }
