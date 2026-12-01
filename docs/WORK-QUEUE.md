@@ -2413,9 +2413,79 @@ order.*
   shell follow-up on all five platforms (rule editor + rule-set
   manager UI, filter-log surface, CmdLine settings UI, notecard
   inventory write). Next §14 entry: U-66 (in rank order after U-65).
-- **U-66 Director — keyframed machinima camera (design §14) — IN PROGRESS (main session, 2026-12-01), CORE SIDE.**
-  Aurora 0.9.10's Director (PR #3815; survey session 338 + companion re-verification session 368, 59/59 vectors; WinUI shell spec session 177), core side only: `core/scene/Director.kt` (DirectorTrack / DirectorKeyframe / DirectorLockTarget, picture formats, track lens, isolation, validation, pace model), `DirectorSampler.kt` (Catmull-Rom on segment-local u + straight lines), `DirectorPlayback.kt` (idle → 2 s delay → playing → last view held 1 s → idle; Escape/stop ends, Loop, stop-keyframe hold + resume, teleport/region-crossing ends playback, return to pre-play view), lock resolver (centre-of-view, 0.15 s exponential smoothing, 0 for dance steps; missing target plays free), RLVa gate via `macroEnforcement.check("director-*")` (allow-all until U-42), recorder seam (real-time frame clock, late frame repeated; shell encodes; ffmpeg user-supplied, never shipped; Apple platform capture), `DirectorPersistence.kt` (`linkpoint-director` v1 LLSD, core owns format, shell owns file), `OrbitCamera.kt` (pure orbit/dolly/pan controller — the mode value becomes a controller), roll-aware `CameraState.lookAt(..., roll)` + `withRoll` (F368.4), stale KDoc fixes at `GameControl.kt:48` + `RenderMode.kt:332` (F368.1). Playback writes through `updateCameraState` (no second camera state, F368.3); keyframe capture shares the U-65 CmdLine `pos|focus|roll` spec (F368.5). Positions are GLOBAL (D-U66-2); per-keyframe lock targets (D-U66-3); DoF track-level (D-U66-4); lock steers rotation only (D-U66-5). Scope guards: a local camera tool — never moves the avatar, never sends the track/playback state to the grid, never shows another avatar's name; recording is local capture only. U-72 (replay) is separate — the playback clock is reusable by it, not re-implemented there.
-  Next §14 entry: U-67 (in rank order after U-66).
+- **U-66 Director — keyframed machinima camera (design §14) — LANDED 2026-12-01
+  (main session), CORE SIDE. Remote main `63b2ca34` (local `10c8fea`,
+  tree `ea642a77`), claim `d865c2c2` (local `2b73cdf`). Targeted 85/85;
+  full suite 1427 run, 86 failures — all the identical known
+  scripted-handshake 30 s flake at `enterSimulator:1035`, zero U-66
+  failures; konanc linux_x64 clean on the final tree (153 sources).**
+  Aurora 0.9.10's Director (PR #3815; survey session 338 + companion
+  re-verification session 368, 59/59 vectors; WinUI shell spec session
+  177), core side only: `core/scene/Director.kt` (DirectorTrack /
+  DirectorKeyframe / DirectorLockTarget, picture formats, track lens,
+  isolation, validation, pace model), `DirectorSampler.kt` (Catmull-Rom
+  on segment-local u + straight lines; canonical vector (5, 11.25, 0)
+  verified by test), `DirectorPlayback.kt` (idle → 2 s delay → playing
+  → last view held 1 s → idle; Escape/stop ends, Loop restarts with
+  delay per loop, stop-keyframe hold + resume, teleport/region-crossing
+  ends playback, return to pre-play view), lock resolver (centre-of-view,
+  0.15 s exponential smoothing, 0 for dance steps; missing target plays
+  free), RLVa gate via `macroEnforcement.check("director-*")` (allow-all
+  until U-42; checked at start AND per scrub/lock AND per playback tick),
+  recorder seam (real-time frame clock, late frame repeated; shell
+  encodes; ffmpeg user-supplied, never shipped; Apple platform capture),
+  `DirectorPersistence.kt` (`linkpoint-director` v1 LLSD, core owns
+  format, shell owns file), `OrbitCamera.kt` (pure orbit/dolly/pan
+  controller — the mode value becomes a controller), roll-aware
+  `CameraState.lookAt(..., roll)` + `withRoll` + `rollRadians` (F368.4),
+  stale KDoc fixes at `GameControl.kt:48` + `RenderMode.kt:332` (F368.1).
+  Playback writes through the camera state of record (no second camera
+  state, F368.3); keyframe capture shares the U-65 CmdLine `pos|focus|roll`
+  spec (F368.5); `CAMERA_PASTE` applies the pasted roll (the D65.9
+  "recorded, not applied" note is superseded) and `CAMERA_COPY` reports
+  the live roll. Positions are GLOBAL (D66.1); per-keyframe lock targets
+  (D66.2); DoF track-level (D66.3); lock steers rotation only (D66.4);
+  persistence per `linkpoint-pose` precedent (D66.5); recording
+  shell-side (D66.6); no new event kind (D66.7); RLVa gate (D66.8);
+  AgentUpdate camera centre follows the playback camera during playback
+  only (D66.9 — the sim streams around the view); script-camera
+  precedence (D66.10); uniform Catmull-Rom (D66.11); pace (D66.12);
+  focus (D66.13); lock smoothing (D66.14); roll (D66.15); capture shares
+  the CmdLine spec (D66.16); orbit pure core math (D66.17); notices plain
+  strings (D66.18); C-ABI reservation proposed-only (D66.19); time edit
+  moves only that keyframe (D66.20); playback frames mode Flycam (D66.21);
+  publish stops playback (D66.22); duration/time invariant (D66.23);
+  `addKeyframe` places at the keyframe's own time (D66.24). Two real
+  defects found by the U-66 tests and fixed in the chunk: the pace edits
+  scaled durations without moving times (D66.23), and `addKeyframe`
+  re-timed a capture to the end, duplicating the last keyframe's time
+  (D66.24). Scope guards: a local camera tool — never moves the avatar,
+  never sends the track/playback state to the grid, never shows another
+  avatar's name; recording is local capture only. U-72 (replay) is
+  separate — the playback clock is reusable by it, not re-implemented
+  there. Verification: targeted 85/85 (DirectorTest, DirectorPlaybackTest,
+  CameraTest, DirectorSessionTest); full suite 1427 run, 86 failures —
+  verified programmatically, all 86 the identical known
+  scripted-handshake 30 s timeout flake at `enterSimulator:1035`, zero
+  U-66 failures, zero non-handshake failures; konanc linux_x64 rc=0, 0
+  errors, 153 sources. Live leg LIVE-LEG-OK vs local OpenSim: login ok
+  (first attempt "already logged in", retry ok), agent
+  602328bc-15b7-4a9b-b81a-27005d389ff4; valid track publishes, invalid
+  rejected; scrub to 4.5 s published the sampled view (5, 11.25, 0);
+  capture appended a keyframe at 4.5 s; play moved the camera along the
+  track live; AgentUpdate camera centre followed the playback camera on
+  the wire; stop returned the camera to its pre-play view; a teleport
+  session ended playback; the live lock steered the camera at the self
+  avatar; the track round-tripped through the `linkpoint-director` v1
+  record. Honest limits: script-camera precedence is a core decision, not
+  a viewer-pinned fact; Catmull-Rom tangent weighting by segment duration
+  unverified (G-U66-5); the recorder seam rests on unit tests — no
+  encoder exists in this sandbox; Director notices not yet in the U-63
+  i18n table; Apple actuals UNVERIFIED-ON-APPLE; shell follow-up on all
+  five platforms (timeline strip + window, in-world path drawing, format
+  bars + rule-of-thirds overlay, green-screen key color, free-camera +
+  photo-window integration, undo/redo 100 steps, recorder UI). Next §14
+  entry: U-67 (in rank order after U-66).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
