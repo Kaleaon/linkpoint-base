@@ -2142,6 +2142,7 @@ order.*
   fetch-failure path for an unknown asset — real gesture playback is
   proven in the scripted session test. Next §14 entry: U-61 (in rank
   order after U-60).
+- **U-61 Camera presets + LEAP-style camera API (design §14) — IN PROGRESS (main session, 2026-11-30)** — core side: `CameraPreset` + `CameraState` pure-data types, built-in presets (official Front/Side/Rear + Penny Patton over-the-shoulder), session preset surface, `# linkpoint-camera-presets v1` format, LEAP `getCamera` read-out (LLAgent API, pinned from official viewer 26.5.1 a29aae20). Shell UI is follow-up.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
