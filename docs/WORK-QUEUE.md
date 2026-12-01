@@ -2294,7 +2294,48 @@ order.*
   native-speaker review; appearance-parameter names, EventQueue error
   strings, and German (first community catalogue) are follow-ups. Next
   §14 entry: U-64 (in rank order after U-63).
-- **U-64 In-viewer account creation (design §14) — IN PROGRESS (main session, 2026-12-01)** — core side: the four Join/ToS URLs + forgot-password URL as constants, `secondlife:///app/floaterjoin/` scheme/action parser (5 actions, password never logged), system-grid gating predicate, credential-prefill contract (`CredentialPrefill`, mirroring `LLPanelLogin::setCredentialFields`). Web frame itself is shell follow-up.
+- **U-64 In-viewer account creation (design §14) — LANDED 2026-12-01
+  (main session), CORE SIDE. Remote main `0f915818` (local `c9086b2`,
+  tree `002f389d`), claim `bbf35e1e` (local `704026e`). Suite 1291 → 1306
+  (+15: JoinFlowTest); konanc linux_x64 clean on the final tree (143
+  sources).** Core half of the official viewer 26.5 join flow, every
+  value pinned from the viewer's own main branch (read 2026-12-01):
+  `core/login/JoinFlow.kt` — the four Join/ToS URLs + forgot-password
+  URL as constants (JoinURL `https://join.secondlife.com/`,
+  TermsOfServiceURL, TermsAndConditionsURL, PrivacyPolicyURL, all
+  from `settings.xml`; forgot-password `http://secondlife.com/account/request.php`
+  from `panel_login.xml`, http as shipped) + floater geometry (1024x768,
+  overlay 0.8) + the `secondlife:///app/floaterjoin/` scheme/action
+  parser (5 actions; `join` takes params[1]/params[2], percent-decoded,
+  extras ignored — `LLFloaterJoinHandler` parity, `isSensitive()`) +
+  the system-grid gate (`isSecondLifeLoginServer` — Agni/Aditi pass,
+  OSgrid/Kitely/Mock/custom fail; a custom grid on a `lindenlab.com`
+  login URL passes, D64.2) + the credential-prefill contract
+  (`CredentialPrefill`, mirroring `setCredentialFields` — remember-name
+  + remember-password true, then normal login hashing). `Join` and
+  `CredentialPrefill` both redact the password in `toString()` (D64.4
+  — the no-log rule is structural). Deliberate tightening (D64.3):
+  blank username / empty password refused. No unverified-account reason
+  invented (D64.6): unknown reasons surface the grid's message
+  verbatim, but for a KNOWN reason the curated message wins — so if
+  Linden reports an unverified account under `key`, the user sees the
+  generic bad-credentials text. No Registration API, no signup client,
+  no web-view seam in core; no age wording (ToS age floor unpinned).
+  Verification: targeted 15/15; full suite 1306 run, 61 failures —
+  ALL 61 the identical known scripted-handshake 30 s timeout flake,
+  zero U-64 failures; konanc linux_x64 rc=0, 0 errors, 143 sources.
+  Live leg LIVE-LEG-OK vs local OpenSim: login ok (first attempt
+  "already logged in", retry ok), agent 602328bc-15b7-4a9b-b81a-27005d389ff4;
+  the live grid offers NO create-account entry (correct — not a system
+  grid); Agni/Aditi offer it; constants exact; join handoff parses +
+  prefills with the password never logged; prefill builds a normal
+  LoginRequest (`$1$` hash). Honest limits: the web frame is shell
+  follow-up on all five platforms (modal sheet, 1024x768 reference,
+  0.8 overlay, interceptor calling `JoinFlow.parse`); Apple actuals
+  UNVERIFIED-ON-APPLE; ToS age floor unpinned; forgot-password URL is
+  http as shipped; the gate is the host check, not a grid-manager
+  system-grid list. Firestorm 7.2.5 re-checked: no join floater (its
+  base predates 26.5). Next §14 entry: U-65 (in rank order after U-64).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
