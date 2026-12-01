@@ -3,7 +3,9 @@ import kotlin.concurrent.Volatile
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.base.systemLanguage
+import app.linkpoint.core.cmdline.*
 import app.linkpoint.core.env.RegionEnvironment
+import app.linkpoint.core.filter.*
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
@@ -535,6 +537,29 @@ class ViewerSession(
     private val _languagePreference = MutableStateFlow(LanguagePreference.DEFAULT)
     val languagePreference: StateFlow<LanguagePreference> get() = _languagePreference
 
+    /** The Omnifilter settings (U-65); per-account preference, NOT cleared on connect/disconnect. Ships OFF. */
+    private val _omnifilterSettings = MutableStateFlow(OmnifilterSettings.DEFAULT)
+    val omnifilterSettings: StateFlow<OmnifilterSettings> get() = _omnifilterSettings
+
+    /** The CmdLine settings (U-65); per-account preference, NOT cleared on connect/disconnect. Ships ON. */
+    private val _cmdLineSettings = MutableStateFlow(CmdLineSettings.DEFAULT)
+    val cmdLineSettings: StateFlow<CmdLineSettings> get() = _cmdLineSettings
+
+    /**
+     * The visible filter log (U-65 scope guard): every auto-reply and
+     * every drop is recorded here for the shell to show. Cleared on
+     * disconnect; capped at 200 rows so a busy filter cannot grow it
+     * without bound.
+     */
+    private val _filterLog = MutableStateFlow<List<FilterLogEntry>>(emptyList())
+    val filterLog: StateFlow<List<FilterLogEntry>> get() = _filterLog
+
+    /** The per-login draw-distance override (U-65 `dd`); null = the viewer-mode default. Cleared on disconnect. */
+    private var drawDistanceOverrideMeters: Float? = null
+
+    /** The bandwidth target in KBPS (U-65 `bw`); defaults to the sum of [Messages.DEFAULT_THROTTLE]. Cleared on disconnect. */
+    private var bandwidthKbps: Int = defaultBandwidthKbps()
+
     /**
      * The camera's state of record (U-61, D61.3): presets resolve into it,
      * the shell drives it for mouselook / flycam / orbit, and the LEAP
@@ -653,7 +678,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); gestureFetcher.clear(); ownAnimations.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions(); _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE
+        _chat.value = emptyList(); _filterLog.value = emptyList(); drawDistanceOverrideMeters = null; bandwidthKbps = defaultBandwidthKbps(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); gestureFetcher.clear(); ownAnimations.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions(); _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE
         _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
@@ -866,7 +891,7 @@ class ViewerSession(
                 if (rx.id == Msg.RegionHandshake) {
                     child.handshake = rx
                     c.send(Messages.regionHandshakeReply(agentId, sessionId))
-                    c.send(Messages.agentThrottle(agentId, sessionId, circuitCode))
+                    c.send(Messages.agentThrottle(agentId, sessionId, circuitCode, throttleList()))
                 }
             }
         }
@@ -1228,9 +1253,16 @@ class ViewerSession(
             return
         }
         when (val m = Messages.parse(rx.id, rx.body)) {
-            is Incoming.ChatFromSimulator -> if (m.message.isNotBlank() && !chatMuted(m)) addChat(
-                ChatEntry(nextId(), if (m.sourceType == 2) ChatKind.OBJECT_IM else ChatKind.LOCAL, m.sourceId, m.fromName, m.message, m.chatType, null, false, clock()),
-            )
+            is Incoming.ChatFromSimulator -> if (m.message.isNotBlank() && !chatMuted(m)) {
+                // Omnifilter (U-65): the replace-or-drop hook runs
+                // before delivery — a dropped line never reaches chat
+                // history, _chat, or macro callbacks (D65.3).
+                val kind = if (m.sourceType == 2) ChatKind.OBJECT_IM else ChatKind.LOCAL
+                val owner = if (m.sourceType == 2) m.ownerId else m.sourceId
+                val entry = ChatEntry(nextId(), kind, m.sourceId, m.fromName, m.message, m.chatType, null, false, clock())
+                val type = if (m.sourceType == 2) MessageSourceType.OBJECT_CHAT else MessageSourceType.LOCAL_CHAT
+                filterInboundChat(entry, MessageHaystack(m.fromName, m.message, _region.value?.name, owner, type))?.let { addChat(it) }
+            }
             is Incoming.GenericStreaming -> onGenericStreaming(m)
             is Incoming.InstantMessage -> onInstantMessage(m)
             is Incoming.ScriptDialog -> onScriptDialog(m)
@@ -1238,7 +1270,7 @@ class ViewerSession(
             is Incoming.LoadUrl -> onLoadUrl(m)
             is Incoming.RegionHandshake -> {
                 circuit?.send(Messages.regionHandshakeReply(agentId, sessionId))
-                circuit?.send(Messages.agentThrottle(agentId, sessionId, login!!.circuitCode))
+                circuit?.send(Messages.agentThrottle(agentId, sessionId, login!!.circuitCode, throttleList()))
                 _region.update {
                     val t = if (m.terrainStartHeights != null && m.terrainHeightRanges != null && m.terrainDetail.size == 4) TerrainInfo(m.terrainDetail, m.terrainStartHeights, m.terrainHeightRanges) else null
                     RegionInfo(m.regionName, m.simAccess, it?.handle ?: 0, it?.position, m.waterHeight, t, m.simOwner, m.isEstateManager ?: false)
@@ -1525,16 +1557,23 @@ class ViewerSession(
             0 -> if (m.fromGroup) {
                 if (!imMuted(m)) {
                     groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
-                    addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0))
-                    noteConversationInbound(m)
+                    val entry = ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0)
+                    filterInboundChat(entry, MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.GROUP_CHAT))?.let {
+                        addChat(it)
+                        noteConversationInbound(m)
+                    }
                 }
             } else if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
-                addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0))
-                noteConversationInbound(m)
-                noteChatHistoryLiveInbound(m)
+                val entry = ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0)
+                filterInboundChat(entry, MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.INSTANT_MESSAGE))?.let {
+                    addChat(it)
+                    noteConversationInbound(m)
+                    noteChatHistoryLiveInbound(m)
+                }
             }
             19 -> if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
-                addChat(ChatEntry(nextId(), ChatKind.OBJECT_IM, m.fromAgentId, m.fromName, text, 1, null, false, imTimestampMs(m), offline = m.offline != 0))
+                val entry = ChatEntry(nextId(), ChatKind.OBJECT_IM, m.fromAgentId, m.fromName, text, 1, null, false, imTimestampMs(m), offline = m.offline != 0)
+                filterInboundChat(entry, MessageHaystack(m.fromName, text, _region.value?.name, null, MessageSourceType.OBJECT_IM))?.let { addChat(it) }
             }
             // Inventory offers (4 = from an agent, 9 = from a task/object):
             // a muted sender's offers are not surfaced at all — the
@@ -1553,8 +1592,13 @@ class ViewerSession(
                     PendingOffer.Inventory(m.sessionId, from, m.fromName, text, parseTaskOfferBucket(m.binaryBucket), null, fromTask = true)
                 }
                 if (offer != null) {
-                    system("${m.fromName} offered you an item: $text")
-                    _offers.update { it + offer }
+                    // Omnifilter (U-65): a matching rule answers the
+                    // offer silently and it never surfaces.
+                    val haystack = MessageHaystack(m.fromName, text, MessageHaystack.parseOfferRegion(text), from, MessageSourceType.OFFER)
+                    if (!maybeAutoAnswerOffer(offer, haystack)) {
+                        system("${m.fromName} offered you an item: $text")
+                        _offers.update { it + offer }
+                    }
                 }
             }
             // A group invitation (3): the bucket carries the fee and
@@ -1565,19 +1609,30 @@ class ViewerSession(
             3 -> if (!muteStore.isMutedAny(from, m.fromName)) {
                 parseGroupInviteBucket(m.binaryBucket)?.let { bucket ->
                     val transactionId = m.sessionId.takeIf { it != Uuid.ZERO }
-                    _offers.update { it + PendingOffer.GroupInvite(
+                    val offer = PendingOffer.GroupInvite(
                         transactionId ?: from, from, m.fromName, text, bucket.fee, bucket.roleId,
                         transactionId, offline = transactionId == null && m.offline != 0,
-                    ) }
-                    system("${m.fromName} invited you to a group: $text")
+                    )
+                    // Omnifilter (U-65): a matching rule answers the
+                    // invite silently and it never surfaces.
+                    val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.INVITE)
+                    if (!maybeAutoAnswerOffer(offer, haystack)) {
+                        _offers.update { it + offer }
+                        system("${m.fromName} invited you to a group: $text")
+                    }
                 }
             }
             // A system offer to open a web page (28): the URL rides
             // NUL-terminated in the bucket. No protocol reply exists —
             // accepting just hands the URL to the shell (U-24).
+            // Omnifilter (U-65): a matching rule suppresses it outright.
             28 -> parseGotoUrlBucket(m.binaryBucket)?.let { url ->
-                _offers.update { it + PendingOffer.LoadUrl(Uuid.random(), from, m.fromName, text, url, null, ownerIsGroup = false) }
-                system("${m.fromName} sent a web page offer: $text")
+                val offer = PendingOffer.LoadUrl(Uuid.random(), from, m.fromName, text, url, null, ownerIsGroup = false)
+                val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.LOAD_URL)
+                if (!maybeAutoAnswerLoadUrl(offer, haystack)) {
+                    _offers.update { it + offer }
+                    system("${m.fromName} sent a web page offer: $text")
+                }
             }
             // A message box (1) is display-only — the protocol has no
             // answer for it — so it reaches the chat model as a system
@@ -1595,8 +1650,11 @@ class ViewerSession(
             // by the session id (for a group, the group id).
             17 -> if (!imMuted(m)) {
                 groupStore.noteSession(m.sessionId, _groups.value.firstOrNull { it.id == m.sessionId }?.name)
-                addChat(ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0))
-                noteConversationInbound(m)
+                val entry = ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0)
+                filterInboundChat(entry, MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.GROUP_CHAT))?.let {
+                    addChat(it)
+                    noteConversationInbound(m)
+                }
             }
             // A session drop (18) about ourselves ends our side of it;
             // nobody is typing in a session we have left.
@@ -1604,13 +1662,25 @@ class ViewerSession(
                 groupStore.forgetSession(m.sessionId)
                 conversationStore.clearTyping(m.sessionId)
             }
-            22 -> { system("${m.fromName} offered you a teleport: $text"); _offers.update { it + PendingOffer.Lure(m.sessionId, from, m.fromName, text) } }
+            22 -> {
+                val offer = PendingOffer.Lure(m.sessionId, from, m.fromName, text)
+                // Omnifilter (U-65): a matching rule answers the lure
+                // silently and it never surfaces.
+                val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.TP_LURE)
+                if (!maybeAutoAnswerOffer(offer, haystack)) {
+                    system("${m.fromName} offered you a teleport: $text")
+                    _offers.update { it + offer }
+                }
+            }
             // Group notices: 32 is a fresh push (announce it), 37 answers
             // our GroupNoticeRequest. Both feed the one notice store.
+            // Omnifilter (U-65, D65.6): a matching rule auto-answers a
+            // notice's attachment only — the notice always lands.
             32 -> app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { notice ->
                 groupStore.applyNotice(notice)
                 val groupName = _groups.value.firstOrNull { it.id == notice.groupId }?.name ?: m.fromName
                 system("Group notice from $groupName: ${notice.subject}")
+                maybeAutoAnswerGroupNotice(notice, groupName)
             }
             37 -> app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { groupStore.applyNotice(it) }
             39 -> {
@@ -1626,7 +1696,16 @@ class ViewerSession(
                 nameStore.put(app.linkpoint.core.names.AgentName.fromFullName(from, m.fromName))
             }
             40 -> system("${m.fromName} declined your friendship offer")
-            38 -> { system("${m.fromName} sent a friendship offer: $text"); _offers.update { it + PendingOffer.Friend(m.sessionId, from, m.fromName, text) } }
+            38 -> {
+                val offer = PendingOffer.Friend(m.sessionId, from, m.fromName, text)
+                // Omnifilter (U-65): a matching rule answers the
+                // friendship offer silently and it never surfaces.
+                val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.FRIENDSHIP)
+                if (!maybeAutoAnswerOffer(offer, haystack)) {
+                    system("${m.fromName} sent a friendship offer: $text")
+                    _offers.update { it + offer }
+                }
+            }
             // Typing indications (41 start / 42 stop, U-18): state for
             // the conversation store, never chat text. (Dialog 41 was
             // previously grouped with the friendship offer above —
@@ -1645,14 +1724,19 @@ class ViewerSession(
      * A scripted object's dialog (U-24): the official viewer drops it
      * silently when the object or its owner is muted; otherwise it
      * becomes a pending offer for the shell to render as a dialog.
+     * Omnifilter (U-65) answers it first when a rule matches — the
+     * floater never opens for a matched dialog.
      */
     private fun onScriptDialog(m: Incoming.ScriptDialog) {
         if (muteStore.isMutedAny(m.objectId, m.objectName)) return
         if (m.ownerId != null && muteStore.isMutedAny(m.ownerId, null)) return
-        _offers.update { it + PendingOffer.ScriptDialog(
+        val offer = PendingOffer.ScriptDialog(
             Uuid.random(), m.ownerId ?: m.objectId, m.objectName, m.message,
             m.objectId, m.ownerId, m.chatChannel, m.buttons,
-        ) }
+        )
+        if (!maybeAutoAnswerScriptDialog(offer)) {
+            _offers.update { it + offer }
+        }
     }
 
     /**
@@ -1672,13 +1756,18 @@ class ViewerSession(
     /**
      * An object's load-URL offer (U-24): dropped when the object or
      * its owner is muted (the viewer's rule), else a pending offer.
+     * Omnifilter (U-65): a matching rule suppresses the offer
+     * outright — there is no reply to send for a LoadURL.
      */
     private fun onLoadUrl(m: Incoming.LoadUrl) {
         if (muteStore.isMutedAny(m.objectId, m.objectName)) return
         if (muteStore.isMutedAny(m.ownerId, null)) return
-        _offers.update { it + PendingOffer.LoadUrl(
+        val offer = PendingOffer.LoadUrl(
             Uuid.random(), m.ownerId, m.objectName, m.message, m.url, m.objectId, m.ownerIsGroup,
-        ) }
+        )
+        val haystack = MessageHaystack(m.objectName, m.message, _region.value?.name, m.ownerId, MessageSourceType.LOAD_URL)
+        if (maybeAutoAnswerLoadUrl(offer, haystack)) return
+        _offers.update { it + offer }
     }
 
     /**
@@ -2807,10 +2896,15 @@ class ViewerSession(
 
     /** Offer [toId] a teleport to where we are. */
     fun offerTeleport(toId: Uuid, message: String = "Join me") {
+        offerTeleportInternal(toId, message, report = true)
+    }
+
+    /** The offerTeleport core (U-65): CmdLine's `offertp` reports in its own words, so it suppresses this one. */
+    private fun offerTeleportInternal(toId: Uuid, message: String, report: Boolean) {
         requireConnected()
         require(toId != agentId) { "You cannot offer a teleport to yourself" }
         circuit!!.send(Messages.startLure(agentId, sessionId, toId, message.trim()))
-        system("Teleport offer sent")
+        if (report) system("Teleport offer sent")
     }
 
     private fun applyCoarse(c: Incoming.CoarseLocations) {
@@ -5159,6 +5253,496 @@ class ViewerSession(
         return macros.executeText(body, source, macroActions, settings, macroEnforcement)
     }
 
+    // ---- Omnifilter (U-65, design §14) ----
+
+    /** Replaces the Omnifilter settings (per-account preference; the shell persists them). */
+    fun updateOmnifilterSettings(settings: OmnifilterSettings) {
+        _omnifilterSettings.value = settings
+    }
+
+    /** Loads the Omnifilter settings from the shell's per-account file text (null = defaults, OFF). */
+    fun loadOmnifilterSettings(text: String?) {
+        _omnifilterSettings.value = if (text == null) OmnifilterSettings.DEFAULT else OmnifilterSettings.parse(text)
+    }
+
+    /** The Omnifilter settings as the shell's per-account file text. */
+    fun omnifilterSettingsText(): String = _omnifilterSettings.value.serialize()
+
+    /**
+     * Imports one Firestorm notecard body as a rule set named [name]
+     * (D65.12): the body is parsed by [OmnifilterNotecard], the set is
+     * stored under the name given here (the body's own name is
+     * ignored — Firestorm imports under a user-chosen name the same
+     * way), and a duplicate name is rejected.
+     */
+    fun importOmnifilterRuleSet(name: String, body: String): OmnifilterImportResult {
+        val parsed = OmnifilterNotecard.parse(body)
+            ?: return OmnifilterImportResult.Rejected("Not an Omnifilter notecard (bad header or version)")
+        if (_omnifilterSettings.value.ruleSets.any { it.name == name }) {
+            return OmnifilterImportResult.Rejected("A rule set named '$name' already exists")
+        }
+        val set = OmnifilterRuleSet(name, parsed.rules)
+        updateOmnifilterSettings(_omnifilterSettings.value.withRuleSet(set))
+        return OmnifilterImportResult.Imported(set)
+    }
+
+    /** Exports one rule set as a Firestorm notecard body, or null when no set has that name. */
+    fun exportOmnifilterRuleSet(name: String): String? =
+        _omnifilterSettings.value.ruleSets.firstOrNull { it.name == name }?.let { OmnifilterNotecard.serialize(it) }
+
+    /** Clears the visible filter log. */
+    fun clearFilterLog() {
+        _filterLog.value = emptyList()
+    }
+
+    /** The first matching enabled rule for [haystack], or null when the filter is off or nothing matches. */
+    private fun matchingRule(haystack: MessageHaystack): MessageRule? {
+        val settings = _omnifilterSettings.value
+        if (!settings.enabled) return null
+        return MessageRuleEngine.match(settings.selectedRules(), haystack)
+    }
+
+    /** Records one filter action in the visible log (U-65 scope guard), capped at 200 rows. */
+    private fun logFilter(ruleName: String, action: String) {
+        _filterLog.update { (it + FilterLogEntry(clock(), ruleName, action)).takeLast(200) }
+    }
+
+    /**
+     * The RLVa gate for Omnifilter auto-replies (D65.8): the same
+     * enforcement point the macros use (U-59's MacroEnforcement,
+     * action "omnifilter-reply") — when RLVa lands, an auto-reply that
+     * would violate an active restriction must not fire. Until then
+     * the gate is allow-all; the check sits beside the match, not in
+     * the UI. A denial is logged and the message/offer surfaces
+     * normally — the gate blocks the automation, never the message.
+     */
+    private fun omnifilterReplyAllowed(rule: MessageRule): Boolean {
+        return when (val decision = macroEnforcement.check("omnifilter-reply")) {
+            EnforcementDecision.Allow -> true
+            is EnforcementDecision.Deny -> {
+                logFilter(rule.name, "Reply blocked by enforcement: ${decision.reason}")
+                false
+            }
+        }
+    }
+
+    /**
+     * The chat/IM replace-or-drop hook (U-65): a matching rule rewrites
+     * the line as `Omnifilter Replacement: [...]`, or drops it when
+     * the replacement is empty. Returns null for a dropped line — the
+     * caller must not deliver, note, or history it (D65.3).
+     */
+    private fun filterInboundChat(entry: ChatEntry, haystack: MessageHaystack): ChatEntry? {
+        val rule = matchingRule(haystack) ?: return entry
+        return if (rule.chatReplace.isEmpty()) {
+            logFilter(rule.name, "Dropped ${haystack.type} from ${haystack.sender}")
+            null
+        } else {
+            logFilter(rule.name, "Replaced ${haystack.type} from ${haystack.sender}")
+            entry.copy(text = "Omnifilter Replacement: [${rule.chatReplace}]")
+        }
+    }
+
+    /**
+     * Schedules a matched auto-answer (U-65): immediately when the
+     * rule's delay is 0, else after the delay (capped at 3 s by the
+     * model) — and only while still connected, so a disconnect
+     * between match and fire answers nothing. The action is logged at
+     * match time, like Firestorm's reply-delay path.
+     */
+    private fun scheduleAutoAnswer(rule: MessageRule, actionDescription: String, answer: () -> Unit) {
+        logFilter(rule.name, actionDescription)
+        if (rule.replyDelayMs <= 0) {
+            answer()
+        } else {
+            scope.launch {
+                delay(rule.replyDelayMs.toLong())
+                if (_state.value == ConnectionState.CONNECTED) runCatching { answer() }
+            }
+        }
+    }
+
+    /**
+     * Auto-answers an offer kind whose notification carries Accept /
+     * Decline buttons (inventory, group invite, lure, friendship):
+     * the rule's button reply must name one of them (case-insensitive);
+     * anything else — or an empty reply — leaves the offer to surface
+     * normally. Returns true when the offer was answered (or is being
+     * answered after its delay) and must not surface.
+     */
+    private fun maybeAutoAnswerOffer(offer: PendingOffer, haystack: MessageHaystack): Boolean {
+        val rule = matchingRule(haystack) ?: return false
+        val reply = rule.buttonReply
+        if (reply.isBlank()) return false
+        val accept = when {
+            reply.equals("Accept", ignoreCase = true) -> true
+            reply.equals("Decline", ignoreCase = true) -> false
+            else -> return false
+        }
+        if (!omnifilterReplyAllowed(rule)) return false
+        scheduleAutoAnswer(rule, "Auto-answered ${haystack.type} from ${haystack.sender}: ${if (accept) "Accept" else "Decline"}") {
+            if (accept) acceptOffer(offer) else declineOffer(offer)
+        }
+        return true
+    }
+
+    /**
+     * Auto-answers a script dialog (U-65): a textbox dialog (zero
+     * buttons — the llTextBox shape) is answered with the textbox
+     * reply as chat on the dialog's channel (empty submits a blank,
+     * "true"); a button dialog is answered by label, case-insensitively
+     * after an exact match. A label that names no button, or an empty
+     * button reply, leaves the dialog to surface normally. Returns
+     * true when the dialog was answered and must not surface.
+     */
+    private fun maybeAutoAnswerScriptDialog(offer: PendingOffer.ScriptDialog): Boolean {
+        val haystack = MessageHaystack.forDialog(offer.fromName, offer.text, offer.buttons, _region.value?.name, offer.ownerId)
+        val rule = matchingRule(haystack) ?: return false
+        if (offer.buttons.isEmpty()) {
+            if (!omnifilterReplyAllowed(rule)) return false
+            val reply = if (rule.textBoxReply.isEmpty()) "true" else rule.textBoxReply
+            scheduleAutoAnswer(rule, "Auto-answered textbox dialog from ${offer.fromName} on channel ${offer.chatChannel}") {
+                sendChat(reply, chatType = 1, channel = offer.chatChannel)
+            }
+            return true
+        }
+        val label = rule.buttonReply
+        if (label.isBlank()) return false
+        val index = offer.buttons.indexOfFirst { it == label }
+            .takeIf { it >= 0 }
+            ?: offer.buttons.indexOfFirst { it.equals(label, ignoreCase = true) }
+        if (index < 0) {
+            logFilter(rule.name, "No button '$label' on dialog from ${offer.fromName}; dialog shown")
+            return false
+        }
+        if (!omnifilterReplyAllowed(rule)) return false
+        scheduleAutoAnswer(rule, "Auto-answered dialog from ${offer.fromName} with '$label'") {
+            respondToScriptDialog(offer, index)
+        }
+        return true
+    }
+
+    /**
+     * Suppresses a LoadURL offer (U-65): a matching rule answers
+     * nothing — there is no reply to send for a LoadURL — and the
+     * offer never surfaces. Returns true when suppressed.
+     */
+    private fun maybeAutoAnswerLoadUrl(offer: PendingOffer.LoadUrl, haystack: MessageHaystack): Boolean {
+        val rule = matchingRule(haystack) ?: return false
+        logFilter(rule.name, "Suppressed LoadURL offer from ${haystack.sender}")
+        return true
+    }
+
+    /**
+     * Auto-answers a group notice's inventory attachment (U-65,
+     * D65.6): the notice itself always lands in the store — only the
+     * attachment is auto-answered, and only when the rule's button
+     * reply is Accept or Decline.
+     */
+    private fun maybeAutoAnswerGroupNotice(notice: GroupNotice, senderName: String) {
+        if (notice.attachment == null) return
+        val haystack = MessageHaystack(senderName, notice.subject, _region.value?.name, notice.groupId, MessageSourceType.NOTICE)
+        val rule = matchingRule(haystack) ?: return
+        val accept = when {
+            rule.buttonReply.equals("Accept", ignoreCase = true) -> true
+            rule.buttonReply.equals("Decline", ignoreCase = true) -> false
+            else -> return
+        }
+        if (!omnifilterReplyAllowed(rule)) return
+        scheduleAutoAnswer(rule, "Auto-answered group notice attachment from $senderName: ${if (accept) "Accept" else "Decline"}") {
+            respondToGroupNoticeAttachment(notice, accept)
+        }
+    }
+
+    // ---- CmdLine (U-65, design §14) ----
+
+    /** Replaces the CmdLine settings (per-account preference; the shell persists them). */
+    fun updateCmdLineSettings(settings: CmdLineSettings) {
+        _cmdLineSettings.value = settings
+    }
+
+    /** Loads the CmdLine settings from the shell's per-account file text (null = defaults, ON). */
+    fun loadCmdLineSettings(text: String?) {
+        _cmdLineSettings.value = if (text == null) CmdLineSettings.DEFAULT else CmdLineSettings.parse(text)
+    }
+
+    /** The CmdLine settings as the shell's per-account file text. */
+    fun cmdLineSettingsText(): String = _cmdLineSettings.value.serialize()
+
+    /** The effective draw distance in metres: the `dd` override, else the viewer-mode default. */
+    fun drawDistanceMeters(): Float = drawDistanceOverrideMeters ?: _viewerMode.value.defaults.drawDistanceMeters
+
+    /**
+     * Sets the per-login draw-distance override (U-65 `dd`, clamped
+     * 16..1024 m — D65.10) and pushes it live on the next AgentUpdate.
+     * Cleared on disconnect.
+     */
+    fun setDrawDistance(meters: Float): Float {
+        val clamped = meters.coerceIn(16f, 1024f)
+        drawDistanceOverrideMeters = clamped
+        if (_state.value == ConnectionState.CONNECTED) sendAgentUpdate()
+        return clamped
+    }
+
+    /** The bandwidth target in KBPS (U-65 `bw`). */
+    fun bandwidthKbps(): Int = bandwidthKbps
+
+    /**
+     * Sets the bandwidth target in KBPS (U-65 `bw`, clamped 50..3000
+     * — D65.11) and pushes a rescaled AgentThrottle live. Cleared on
+     * disconnect; the next region entry re-sends the current target.
+     */
+    fun setBandwidthKbps(kbps: Int): Int {
+        val clamped = kbps.coerceIn(50, 3000)
+        bandwidthKbps = clamped
+        if (_state.value == ConnectionState.CONNECTED) {
+            circuit?.send(Messages.agentThrottle(agentId, sessionId, login!!.circuitCode, throttleList()))
+        }
+        return clamped
+    }
+
+    /** Clears the chat transcript (U-65 `clrchat`). */
+    fun clearChat() {
+        _chat.value = emptyList()
+    }
+
+    /** The default bandwidth target: the sum of [Messages.DEFAULT_THROTTLE], in KBPS. */
+    private fun defaultBandwidthKbps(): Int = (Messages.DEFAULT_THROTTLE.sum() / 1024f).toInt()
+
+    /** The AgentThrottle list, [Messages.DEFAULT_THROTTLE] rescaled to the current bandwidth target. */
+    private fun throttleList(): List<Float> {
+        val factor = (bandwidthKbps * 1024f) / Messages.DEFAULT_THROTTLE.sum()
+        return Messages.DEFAULT_THROTTLE.map { it * factor }
+    }
+
+    /** Our current position, or null before the first AgentMovementComplete. */
+    private fun currentPosition(): Vec3? =
+        _region.value?.position?.let { Vec3(it[0], it[1], it[2]) }
+
+    /** Our current region name, or null before the first handshake. */
+    private fun currentRegionName(): String? = _region.value?.name
+
+    /** A nearby avatar whose name contains [partial] (case-insensitive), first in radar order, or null. */
+    private fun findNearbyByPartialName(partial: String): NearbyAvatar? {
+        if (partial.isBlank()) return null
+        return _nearby.value.firstOrNull { it.name?.contains(partial, ignoreCase = true) == true }
+    }
+
+    /** Teleports to [x]/[y]/[z] in the current region, reporting the outcome as a CmdLine result. */
+    private suspend fun teleportHere(x: Float, y: Float, z: Float, successReport: String): CmdLineResult {
+        val region = currentRegionName() ?: return CmdLineResult.Consumed("Unknown region")
+        return runCatching { teleport(region, x, y, z) }.fold(
+            onSuccess = { CmdLineResult.Consumed(successReport) },
+            onFailure = { CmdLineResult.Consumed("Teleport failed: ${it.message}") },
+        )
+    }
+
+    /**
+     * Sends a channel-0 chat line through the CmdLine interceptor
+     * (U-65): a command word is consumed — its report goes out as a
+     * local system line — and anything else is sent as chat. Returns
+     * true when the line was consumed. Non-zero channels bypass
+     * CmdLine entirely (D65.15).
+     */
+    suspend fun sendChatLine(text: String, chatType: Int = 1, channel: Int = 0): Boolean {
+        if (channel != 0) {
+            sendChat(text, chatType, channel)
+            return false
+        }
+        return when (val result = runChatCommand(text)) {
+            is CmdLineResult.Consumed -> {
+                system(result.report)
+                true
+            }
+            CmdLineResult.NotACommand, CmdLineResult.Disabled -> {
+                sendChat(text, chatType, channel)
+                false
+            }
+        }
+    }
+
+    /**
+     * Runs one chat-bar line as a CmdLine command (U-65): after the
+     * shell's gesture expansion and trim (Firestorm's order — core
+     * trims defensively), the first word is matched against the
+     * configured words. A line whose first word is no command is not
+     * a command. Grid verbs report "Not connected" while offline;
+     * local verbs (calc, rolld, clrchat, cpcampos) work offline.
+     * A malformed command is consumed with a usage report — it is
+     * never sent as chat.
+     */
+    suspend fun runChatCommand(line: String): CmdLineResult {
+        val settings = _cmdLineSettings.value
+        if (!settings.enabled) return CmdLineResult.Disabled
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return CmdLineResult.NotACommand
+        val word = CmdLine.firstWord(trimmed)
+        val command = settings.commandForWord(word) ?: return CmdLineResult.NotACommand
+        val args = CmdLine.argsAfter(trimmed)
+        val connected = _state.value == ConnectionState.CONNECTED
+        fun notConnected(): CmdLineResult = CmdLineResult.Consumed("Not connected to Second Life")
+        return when (command) {
+            CmdLine.Command.TELEPORT_POSITION -> {
+                if (!connected) return notConnected()
+                val pos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
+                val parsed = CmdLine.parsePosition(args) ?: return CmdLineResult.Consumed("Usage: $word <x> <y> [z]")
+                val z = if (parsed.third.isNaN()) pos.z else parsed.third
+                teleportHere(parsed.first, parsed.second, z, "Teleporting to ${currentRegionName()} (${parsed.first}, ${parsed.second}, $z)")
+            }
+            CmdLine.Command.TELEPORT_HEIGHT -> {
+                if (!connected) return notConnected()
+                val pos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
+                val z = args.toFloatOrNull() ?: return CmdLineResult.Consumed("Usage: $word <height>")
+                teleportHere(pos.x, pos.y, z, "Teleporting to height $z")
+            }
+            CmdLine.Command.TELEPORT_GROUND -> {
+                if (!connected) return notConnected()
+                val pos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
+                val ground = heightmap.at(pos.x, pos.y) ?: return CmdLineResult.Consumed("Ground height unknown here — the terrain has not arrived yet")
+                teleportHere(pos.x, pos.y, ground, "Teleporting to the ground ($ground m)")
+            }
+            CmdLine.Command.TELEPORT_HOME -> {
+                if (!connected) return notConnected()
+                runCatching { teleportHome() }.fold(
+                    onSuccess = { CmdLineResult.Consumed("Teleporting home") },
+                    onFailure = { CmdLineResult.Consumed("Teleport failed: ${it.message}") },
+                )
+            }
+            CmdLine.Command.TELEPORT_REGION -> {
+                if (!connected) return notConnected()
+                if (args.isBlank()) return CmdLineResult.Consumed("Usage: $word <region name>")
+                runCatching { teleport(args) }.fold(
+                    onSuccess = { CmdLineResult.Consumed("Teleporting to $args") },
+                    onFailure = { CmdLineResult.Consumed("Teleport failed: ${it.message}") },
+                )
+            }
+            CmdLine.Command.DRAW_DISTANCE -> {
+                if (args.isBlank()) return CmdLineResult.Consumed("Draw distance ${drawDistanceMeters()} m")
+                val value = args.toFloatOrNull() ?: return CmdLineResult.Consumed("Usage: $word [metres] (or +n / -n for relative)")
+                val target = if (args.startsWith("+") || args.startsWith("-")) drawDistanceMeters() + value else value
+                CmdLineResult.Consumed("Draw distance ${setDrawDistance(target)} m")
+            }
+            CmdLine.Command.UUID_TO_NAME -> {
+                if (!connected) return notConnected()
+                val id = runCatching { Uuid.fromString(args) }.getOrNull()
+                    ?: return CmdLineResult.Consumed("Usage: $word <uuid>")
+                val name = resolveNames(listOf(id))[id]
+                    ?.let { "${it.firstName} ${it.lastName}".trim() }
+                    ?.takeIf { it.isNotEmpty() }
+                CmdLineResult.Consumed(name ?: "No name found for $id")
+            }
+            CmdLine.Command.OFFER_TELEPORT -> {
+                if (!connected) return notConnected()
+                val target = findNearbyByPartialName(args) ?: return CmdLineResult.Consumed(
+                    if (args.isBlank()) "Usage: $word <partial name>" else "No one nearby named '$args'",
+                )
+                runCatching { offerTeleportInternal(target.id, "Join me", report = false) }.fold(
+                    onSuccess = { CmdLineResult.Consumed("Teleport offer sent to ${target.name ?: target.id}") },
+                    onFailure = { CmdLineResult.Consumed("Teleport offer failed: ${it.message}") },
+                )
+            }
+            CmdLine.Command.CALC -> {
+                val value = CmdLine.evaluateCalc(args) ?: return CmdLineResult.Consumed("Cannot calculate '$args'")
+                CmdLineResult.Consumed("calc: $args = ${CmdLine.formatNumber(value)}")
+            }
+            CmdLine.Command.CAMERA_COPY -> {
+                val state = _cameraState.value
+                CmdLineResult.Consumed(CmdLine.formatCameraSpec(
+                    Triple(state.position.x, state.position.y, state.position.z),
+                    Triple(state.focus.x, state.focus.y, state.focus.z), 0f,
+                ))
+            }
+            CmdLine.Command.CAMERA_PASTE -> {
+                val spec = CmdLine.parseCameraSpec(args) ?: return CmdLineResult.Consumed("Usage: $word <x,y,z|x,y,z|roll>")
+                val avatarPos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
+                // Invert U-61's resolve: focus offset = yaw^-1 * (focus - avatar),
+                // camera offset = yaw^-1 * (position - focus), at zoom 1 / scale 1.
+                // Roll is always 0 in Linkpoint's camera model — the
+                // pasted roll is recorded, not applied (D65.9's note).
+                val inverse = Quat.aroundZ(bodyYaw).inversed()
+                val focusVec = Vec3(spec.focus.first, spec.focus.second, spec.focus.third)
+                val positionVec = Vec3(spec.position.first, spec.position.second, spec.position.third)
+                val focusOffset = inverse.rotate(focusVec - avatarPos)
+                val cameraOffset = inverse.rotate(positionVec - focusVec)
+                val preset = app.linkpoint.core.scene.CameraPreset(
+                    name = "CmdLine",
+                    cameraOffset = CameraOffset(cameraOffset.x, cameraOffset.y, cameraOffset.z),
+                    focusOffset = CameraOffset(focusOffset.x, focusOffset.y, focusOffset.z),
+                    fovRadians = _cameraState.value.fovRadians,
+                    offsetScale = 1f,
+                    zoomFraction = 1f,
+                )
+                saveCameraPreset(preset)
+                applyCameraPreset("CmdLine")
+                CmdLineResult.Consumed("Camera set to $args")
+            }
+            CmdLine.Command.DICE -> {
+                val (dice, faces) = CmdLine.parseDice(args) ?: return CmdLineResult.Consumed("Usage: $word [dice] [faces] (default 1d6)")
+                val rolls = List(dice) { kotlin.random.Random.Default.nextInt(1, faces + 1) }
+                CmdLineResult.Consumed("Rolled ${dice}d$faces: ${rolls.joinToString(" + ")} = ${rolls.sum()}")
+            }
+            CmdLine.Command.BANDWIDTH -> {
+                if (args.isBlank()) return CmdLineResult.Consumed("Bandwidth ${bandwidthKbps()} KBPS")
+                val kbps = args.toIntOrNull() ?: return CmdLineResult.Consumed("Usage: $word [kbps]")
+                CmdLineResult.Consumed("Bandwidth ${setBandwidthKbps(kbps)} KBPS")
+            }
+            CmdLine.Command.ANIMATION_OVERRIDE -> {
+                when (args.lowercase()) {
+                    "on" -> {
+                        setAnimationOverrideEnabled(true)
+                        CmdLineResult.Consumed("Animation override on")
+                    }
+                    "off" -> {
+                        setAnimationOverrideEnabled(false)
+                        CmdLineResult.Consumed("Animation override off")
+                    }
+                    "sit" -> CmdLineResult.Consumed("AO sit is not supported in core yet")
+                    else -> CmdLineResult.Consumed("Usage: $word on|off")
+                }
+            }
+            CmdLine.Command.CLEAR_CHAT -> {
+                clearChat()
+                CmdLineResult.Consumed("Chat cleared")
+            }
+            CmdLine.Command.TELEPORT_TO_CAMERA -> {
+                if (!connected) return notConnected()
+                val cam = _cameraState.value.position
+                teleportHere(cam.x, cam.y, cam.z, "Teleporting to camera (${cam.x}, ${cam.y}, ${cam.z})")
+            }
+            CmdLine.Command.TELEPORT_TO_PERSON -> {
+                if (!connected) return notConnected()
+                val target = findNearbyByPartialName(args) ?: return CmdLineResult.Consumed(
+                    if (args.isBlank()) "Usage: $word <partial name>" else "No one nearby named '$args'",
+                )
+                teleportHere(target.x.toFloat(), target.y.toFloat(), target.z.toFloat(), "Teleporting to ${target.name ?: target.id}")
+            }
+            CmdLine.Command.TOUCH -> {
+                if (!connected) return notConnected()
+                val id = runCatching { Uuid.fromString(args) }.getOrNull()
+                    ?: return CmdLineResult.Consumed("Usage: $word <uuid>")
+                val obj = scene.findByFullId(id) ?: return CmdLineResult.Consumed("No object $id in view")
+                runCatching { touchObject(obj.localId) }.fold(
+                    onSuccess = { CmdLineResult.Consumed("Touched $id") },
+                    onFailure = { CmdLineResult.Consumed("Touch failed: ${it.message}") },
+                )
+            }
+            CmdLine.Command.SIT_ON -> {
+                if (!connected) return notConnected()
+                runCatching { sitOnGround() }.fold(
+                    onSuccess = { CmdLineResult.Consumed("Sitting on the ground") },
+                    onFailure = { CmdLineResult.Consumed("Sit failed: ${it.message}") },
+                )
+            }
+            CmdLine.Command.STAND_UP -> {
+                if (!connected) return notConnected()
+                runCatching { standUp() }.fold(
+                    onSuccess = { CmdLineResult.Consumed("Standing up") },
+                    onFailure = { CmdLineResult.Consumed("Stand failed: ${it.message}") },
+                )
+            }
+        }
+    }
+
     private fun applyViewerMode(state: ViewerModeState) {
         val changed = state.mode != _viewerMode.value.mode
         _viewerMode.value = state
@@ -5223,7 +5807,7 @@ class ViewerSession(
         // U-56: the far value is the active mode's draw distance — the
         // sim streams against it, so a simplified short draw distance
         // must flow through here or the sim keeps sending the full set.
-        circuit?.send(Messages.agentUpdate(agentId, sessionId, x, y, z, farMeters = _viewerMode.value.defaults.drawDistanceMeters, controlFlags = controlFlags or extraFlags, bodyYaw = bodyYaw))
+        circuit?.send(Messages.agentUpdate(agentId, sessionId, x, y, z, farMeters = drawDistanceMeters(), controlFlags = controlFlags or extraFlags, bodyYaw = bodyYaw))
     }
 
     /** The simulator tells us where our avatar is through ordinary object updates; follow it (not while seated on something). */
