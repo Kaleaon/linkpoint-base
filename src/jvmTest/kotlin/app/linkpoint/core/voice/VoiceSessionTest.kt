@@ -11,7 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -85,6 +87,10 @@ class VoiceSessionTest {
         val peers = CopyOnWriteArrayList<FakePeer>()
         var lastIceServers: List<IceServerConfig>? = null
         var configure: (FakePeer) -> Unit = {}
+        val appliedProcessing = CopyOnWriteArrayList<VoiceProcessingSettings>()
+        override fun applyVoiceProcessing(settings: VoiceProcessingSettings) {
+            appliedProcessing += settings
+        }
         override fun createPeerConnection(iceServers: List<IceServerConfig>): VoicePeerConnection {
             lastIceServers = iceServers
             val peer = FakePeer()
@@ -402,6 +408,162 @@ class VoiceSessionTest {
         controller.leave()
         assertEquals(VoiceSessionState.IDLE, controller.state.value)
         sc.cancel()
+    }
+
+    // ---- U-62 moderation verbs, self-mute, and processing settings ----
+
+    private val modCaps = caps + ("SpatialVoiceModerationRequest" to "https://sim/moderate")
+
+    private fun modHttp() = FakeHttp { url, body ->
+        when {
+            url == "https://sim/parcelvoice" -> ok(parcelReply)
+            url == "https://sim/provision" && body.contains("logout") -> ok(emptyMap())
+            url == "https://sim/provision" -> ok(answerReply)
+            url == "https://sim/signaling" -> ok(emptyMap())
+            url == "https://sim/moderate" -> ok(emptyMap())
+            else -> HttpResponse(404, ByteArray(0))
+        }
+    }
+
+    private fun modSession(http: FakeHttp, engine: FakeEngine, sc: CoroutineScope, local: Uuid? = null) =
+        VoiceChannelSession(
+            signaling = VoiceSignaling(http),
+            caps = { modCaps },
+            engine = engine,
+            parentScope = sc,
+            gridKey = { "agni" },
+            trickleFlushIntervalMs = 20,
+            spatialIntervalMs = 20,
+            localAgentId = local,
+        )
+
+    @Test fun moderateVerbsPostTheFourOperands() = runBlocking {
+        val http = modHttp(); val engine = FakeEngine(); val sc = scope()
+        val s = modSession(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        val target = Uuid(21, 22)
+        assertTrue(s.moderateMute(target))
+        assertTrue(s.moderateUnmute(target))
+        assertTrue(s.moderateMuteAll())
+        assertTrue(s.moderateUnmuteAll())
+        val posts = bodies(http, "https://sim/moderate")
+        assertEquals(listOf("mute", "unmute", "mute_all", "unmute_all"), posts.map { it["operand"] })
+        assertEquals(target, posts[0]["agent_id"])
+        assertEquals(target, posts[1]["agent_id"])
+        assertFalse(posts[2].containsKey("agent_id"))
+        assertFalse(posts[3].containsKey("agent_id"))
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun moderateVerbsFalseWithoutTheCap() = runBlocking {
+        val http = http(); val engine = FakeEngine(); val sc = scope()
+        val s = session(http, engine, sc) // class caps: no moderation cap
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        assertFalse(s.moderateMute(Uuid(1, 2)))
+        assertFalse(s.moderateMuteAll())
+        assertTrue(http.requests.none { it.first == "https://sim/moderate" })
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun selfModeratorMuteCutsMicAndEmitsEvent() = runBlocking {
+        val http = modHttp(); val engine = FakeEngine(); val sc = scope()
+        val self = Uuid(31, 32)
+        val s = modSession(http, engine, sc, local = self)
+        val seen = CopyOnWriteArrayList<VoiceEvent>()
+        val collector = launch { s.events.collect { seen += it } }  // test scope, NOT sc: with sc the subscription races the emission and loses under suite load
+        yield()  // let the collector subscribe before any frame arrives: the events flow has replay=0
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        val channel = engine.peers.single().channel
+        channel.open()
+        channel.incoming("{\"$self\":{\"j\":{\"p\":true}}}")
+        eventually { s.participants.value[self] }
+        channel.incoming("{\"m\":{\"$self\":true}}")
+        // The collector runs on the test scope (see above), so this wait
+        // is no longer hostage to the shared Default dispatcher — but it
+        // keeps the suite's 30 s tolerance for VM load all the same.
+        eventually(timeoutMs = 30_000) { seen.firstOrNull { it == VoiceEvent.SelfModeratorMuted(true) } }
+        assertEquals(false, engine.peers.single().micEnabled)
+        assertTrue(s.participants.value[self]!!.muted)
+        channel.incoming("{\"m\":{\"$self\":false}}")
+        eventually(timeoutMs = 30_000) { seen.firstOrNull { it == VoiceEvent.SelfModeratorMuted(false) } }
+        // Unmute never re-enables the microphone: the user presses push-to-talk again.
+        assertEquals(false, engine.peers.single().micEnabled)
+        // A repeat of the same value emits no second event.
+        channel.incoming("{\"m\":{\"$self\":false}}")
+        delay(100)
+        assertEquals(1, seen.count { it == VoiceEvent.SelfModeratorMuted(false) })
+        collector.cancel()
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun moderatorMuteBeforeJoinIsAppliedOnJoin() = runBlocking {
+        val http = modHttp(); val engine = FakeEngine(); val sc = scope()
+        val peer = Uuid(41, 42)
+        val s = modSession(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        val channel = engine.peers.single().channel
+        channel.open()
+        channel.incoming("{\"m\":{\"$peer\":true}}")
+        delay(100)
+        assertNull(s.participants.value[peer]) // no phantom participant
+        channel.incoming("{\"$peer\":{\"j\":{\"p\":true}}}")
+        val p = eventually { s.participants.value[peer]?.takeIf { it.muted } }
+        assertTrue(p.muted)
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun selfMuteBeforeJoinFiresOnJoin() = runBlocking {
+        val http = modHttp(); val engine = FakeEngine(); val sc = scope()
+        val self = Uuid(51, 52)
+        val s = modSession(http, engine, sc, local = self)
+        val seen = CopyOnWriteArrayList<VoiceEvent>()
+        val collector = launch { s.events.collect { seen += it } }  // test scope, NOT sc: with sc the subscription races the emission and loses under suite load
+        yield()  // let the collector subscribe before any frame arrives: the events flow has replay=0
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        val channel = engine.peers.single().channel
+        channel.open()
+        // The moderator muted us before our participant frame arrived.
+        channel.incoming("{\"m\":{\"$self\":true}}")
+        delay(100)
+        assertTrue(seen.none { it is VoiceEvent.SelfModeratorMuted })
+        channel.incoming("{\"$self\":{\"j\":{\"p\":true}}}")
+        // Same test-scope collector as the self-mute test above: 30 s tolerance.
+        eventually(timeoutMs = 30_000) { seen.firstOrNull { it == VoiceEvent.SelfModeratorMuted(true) } }
+        assertEquals(false, engine.peers.single().micEnabled)
+        collector.cancel()
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun moderatorMuteOnMultiagentDoesNotCutMic() = runBlocking {
+        val http = modHttp(); val engine = FakeEngine(); val sc = scope()
+        val self = Uuid(61, 62)
+        val s = modSession(http, engine, sc, local = self)
+        val seen = CopyOnWriteArrayList<VoiceEvent>()
+        val collector = launch { s.events.collect { seen += it } }  // test scope, NOT sc: with sc the subscription races the emission and loses under suite load
+        yield()  // let the collector subscribe before any frame arrives: the events flow has replay=0
+        s.join(VoiceChannelSpec.Multiagent("chan-1", "cred-1"), primary = true, availability = VoiceAvailability.WebRtc)
+        val channel = engine.peers.single().channel
+        channel.open()
+        channel.incoming("{\"$self\":{\"j\":{\"p\":true}}}")
+        eventually { s.participants.value[self] }
+        channel.incoming("{\"m\":{\"$self\":true}}")
+        eventually { s.participants.value[self]?.takeIf { it.muted } }
+        // The proximal-channel rule only: group calls never cut the mic or notify.
+        assertEquals(true, engine.peers.single().micEnabled)
+        assertTrue(seen.none { it is VoiceEvent.SelfModeratorMuted })
+        collector.cancel()
+        s.leave(); sc.cancel()
+    }
+
+    @Test fun voiceProcessingSettingsReachTheEngine() = runBlocking {
+        val http = modHttp(); val engine = FakeEngine(); val sc = scope()
+        val s = modSession(http, engine, sc)
+        s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.WebRtc)
+        assertEquals(listOf(VoiceProcessingSettings.DEFAULT), engine.appliedProcessing)
+        val custom = VoiceProcessingSettings(echoCancellation = false, noiseSuppressionLevel = 1)
+        s.applyVoiceProcessing(custom)
+        assertEquals(listOf(VoiceProcessingSettings.DEFAULT, custom), engine.appliedProcessing)
+        s.leave(); sc.cancel()
     }
 
     companion object {

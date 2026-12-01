@@ -87,6 +87,10 @@ data class RegionInfo(
     /** Region water level in metres, from the region handshake. */
     val waterHeight: Float? = null,
     val terrain: TerrainInfo? = null,
+    /** The region owner, from the RegionHandshake `SimOwner` field (U-62). */
+    val simOwner: Uuid? = null,
+    /** Whether we are an estate manager here, from the RegionHandshake `IsEstateManager` flag (U-62). */
+    val isEstateManager: Boolean = false,
 ) {
     /** Region grid coordinates (region index, not metres) from the region handle. */
     val gridX: Int get() = ((handle ushr 32) / 256).toInt()
@@ -221,6 +225,18 @@ data class ParcelInfo(
     val maxPrims: Int?, val totalPrims: Int?, val musicUrl: String, val mediaUrl: String,
     /** The parcel's media settings, or null when it has no media. */
     val media: ParcelMedia? = null,
+    /**
+     * The ParcelProperties `ParcelFlags` U32 (U-62): bit 29
+     * (`PF_ALLOW_VOICE_CHAT`) says voice is allowed here, bit 30
+     * (`PF_USE_ESTATE_VOICE_CHAN`) says the parcel uses the estate
+     * voice channel. Null when the parcel arrived before this parse
+     * (older fixtures) — the moderation check treats that as unknown.
+     */
+    val parcelFlags: Int? = null,
+    /** The ParcelProperties `GroupID` — the group that owns this parcel, when it is group-owned. */
+    val groupId: Uuid? = null,
+    /** The ParcelProperties `IsGroupOwned` flag. */
+    val isGroupOwned: Boolean = false,
 )
 
 /** A parcel's media: [url] is a stream or page, [mediaId] is the texture the media replaces on objects that use it. */

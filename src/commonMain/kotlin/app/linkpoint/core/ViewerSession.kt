@@ -525,6 +525,10 @@ class ViewerSession(
     private val _cameraPresetSettings = MutableStateFlow(app.linkpoint.core.scene.CameraPresetSettings.DEFAULT)
     val cameraPresetSettings: StateFlow<app.linkpoint.core.scene.CameraPresetSettings> get() = _cameraPresetSettings
 
+    private val _voiceProcessingSettings = MutableStateFlow(app.linkpoint.core.voice.VoiceProcessingSettings.DEFAULT)
+    /** The voice-processing settings (U-62): echo / AGC / noise-suppression level the engine applies. */
+    val voiceProcessingSettings: StateFlow<app.linkpoint.core.voice.VoiceProcessingSettings> get() = _voiceProcessingSettings
+
     /**
      * The camera's state of record (U-61, D61.3): presets resolve into it,
      * the shell drives it for mouselook / flycam / orbit, and the LEAP
@@ -653,6 +657,11 @@ class ViewerSession(
             login = result
             agentId = Uuid.fromString(result.agentId)
             sessionId = Uuid.fromString(result.sessionId)
+            // U-62: the voice session needs our id to recognise a
+            // moderator-mute aimed at us, and the current
+            // voice-processing settings to hand the engine at join.
+            voice.localAgentId = agentId
+            voice.voiceProcessingSettings = { _voiceProcessingSettings.value }
             nameStore.put(app.linkpoint.core.names.AgentName(agentId, result.firstName, result.lastName))
             _inventory.value = InventoryState(
                 rootId = result.inventoryRootId?.let { runCatching { Uuid.fromString(it) }.getOrNull() },
@@ -1101,11 +1110,15 @@ class ViewerSession(
             "ParcelProperties" -> {
                 val d = e.body["ParcelData"].asLlsdList()?.firstOrNull().asLlsdMap() ?: return
                 fun int(k: String) = (d[k] as? Number)?.toInt()
+                fun bool(k: String) = when (val v = d[k]) { is Boolean -> v; is Number -> v.toInt() != 0; else -> false }
                 _parcel.value = ParcelInfo(
                     int("LocalID") ?: -1, d["Name"]?.toString() ?: "", d["Desc"]?.toString() ?: "", int("Area") ?: 0,
                     (d["OwnerID"] as? Uuid)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
                     int("MaxPrims"), int("TotalPrims"), d["MusicURL"]?.toString() ?: "", d["MediaURL"]?.toString() ?: "",
                     media = parcelMediaOf(d, e.body["MediaData"].asLlsdList()?.firstOrNull().asLlsdMap()),
+                    parcelFlags = int("ParcelFlags"),
+                    groupId = (d["GroupID"] as? Uuid)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L },
+                    isGroupOwned = bool("IsGroupOwned"),
                 ).also { info ->
                     val old = _parcelMedia.value
                     _parcelMedia.value = info.media
@@ -1218,11 +1231,11 @@ class ViewerSession(
                 circuit?.send(Messages.agentThrottle(agentId, sessionId, login!!.circuitCode))
                 _region.update {
                     val t = if (m.terrainStartHeights != null && m.terrainHeightRanges != null && m.terrainDetail.size == 4) TerrainInfo(m.terrainDetail, m.terrainStartHeights, m.terrainHeightRanges) else null
-                    RegionInfo(m.regionName, m.simAccess, it?.handle ?: 0, it?.position, m.waterHeight, t)
+                    RegionInfo(m.regionName, m.simAccess, it?.handle ?: 0, it?.position, m.waterHeight, t, m.simOwner, m.isEstateManager ?: false)
                 }
             }
             is Incoming.AgentMovementComplete -> {
-                _region.update { RegionInfo(it?.name, it?.access, m.regionHandle, m.position, it?.waterHeight, it?.terrain) }
+                _region.update { RegionInfo(it?.name, it?.access, m.regionHandle, m.position, it?.waterHeight, it?.terrain, it?.simOwner, it?.isEstateManager ?: false) }
                 movementDone?.complete(Unit)
                 sendAgentUpdate()
                 completeTeleportSession(_region.value?.name)
@@ -2116,6 +2129,73 @@ class ViewerSession(
 
     /** Serializes the current camera preset settings for the shell's per-account file. */
     fun cameraPresetSettingsText(): String = _cameraPresetSettings.value.serialize()
+
+    // ------------------------------------------------------------------
+    // Parcel/group voice moderation + AI noise suppression (U-62) —
+    // the session verbs a shell needs: the voice-processing settings,
+    // the moderation eligibility context, and the client-side trust
+    // rank. The shells themselves (Conversations-floater moderation
+    // menu, nameplate badges) are shell-side; the core owns the cap
+    // POSTs, the eligibility predicate, the settings format, and the
+    // rank model. The engine owns the audio processing.
+    // ------------------------------------------------------------------
+
+    /** Replaces the voice-processing settings (per-account preference; the shell persists them). */
+    fun updateVoiceProcessingSettings(settings: app.linkpoint.core.voice.VoiceProcessingSettings) {
+        _voiceProcessingSettings.value = settings
+        voice.applyVoiceProcessing(settings)
+    }
+
+    /** Loads the voice-processing settings from the shell's per-account file text (null/blank = defaults). */
+    fun loadVoiceProcessingSettings(text: String?) {
+        _voiceProcessingSettings.value =
+            if (text.isNullOrBlank()) app.linkpoint.core.voice.VoiceProcessingSettings.DEFAULT
+            else app.linkpoint.core.voice.VoiceProcessingSettings.parse(text)
+    }
+
+    /** Serializes the current voice-processing settings for the shell's per-account file. */
+    fun voiceProcessingSettingsText(): String = _voiceProcessingSettings.value.serialize()
+
+    /**
+     * Builds the moderation eligibility context from the session's
+     * current state, or null before login (no local id yet). The app
+     * passes the result to [VoiceModeration.isNearbyChatModerator] to
+     * decide whether to show the moderation menu; the verbs themselves
+     * live on [voice]. Godlike is always false here — the login
+     * response carries no god level in this core (open pin O62.1).
+     */
+    fun moderationContext(): app.linkpoint.core.voice.VoiceModeration.Context? {
+        val self = selfId ?: return null
+        val region = _region.value
+        return app.linkpoint.core.voice.VoiceModeration.Context(
+            regionWebRtcEnabled = voice.availability.value is app.linkpoint.core.voice.VoiceAvailability.WebRtc,
+            isSpatialChannel = voice.isSpatialChannel.value,
+            voiceConnected = voice.state.value == app.linkpoint.core.voice.VoiceSessionState.CONNECTED,
+            parcel = app.linkpoint.core.voice.VoiceModeration.ParcelView.from(_parcel.value),
+            isGodlike = false,
+            isEstateManager = region?.isEstateManager ?: false,
+            regionOwnerId = region?.simOwner,
+            localAgentId = self,
+            hasGroupPower = { groupId, power ->
+                _groups.value.firstOrNull { it.id == groupId }?.powers?.and(power) != 0L
+            },
+        )
+    }
+
+    /**
+     * The client-side trust rank for one avatar (U-62), from the
+     * session's own data: friend status from the buddy list, shared
+     * groups from our group list, locally blocked/muted from our mute
+     * list. [ageDays] comes from the avatar's profile (`member_since`
+     * → days); null when the profile was never fetched. The rank is a
+     * display badge plus local defaults — never moderation power.
+     */
+    fun trustRankFor(agentId: Uuid, ageDays: Long?, avatarGroupIds: List<Uuid> = emptyList()): app.linkpoint.core.voice.TrustRank {
+        val isFriend = _friends.value.any { it.id == agentId }
+        val shared = avatarGroupIds.count { gid -> _groups.value.any { it.id == gid } }
+        val blockedOrMuted = muteStore.isMutedAny(agentId, null)
+        return app.linkpoint.core.voice.TrustRank.forAvatar(ageDays, isFriend, shared, blockedOrMuted)
+    }
 
     /**
      * Applies the preset named [name]: resolves it against the session's

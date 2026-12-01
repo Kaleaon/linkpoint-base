@@ -133,6 +133,17 @@ sealed interface VoiceEvent {
 
     /** The engine reported an ICE connection failure; the session has been torn down. */
     object IceConnectionFailed : VoiceEvent
+
+    /**
+     * A moderator muted / unmuted the LOCAL user on the spatial channel
+     * (U-62). The shell maps this onto the viewer's two notifications —
+     * `NearbyVoiceMutedByModerator` / `NearbyVoiceUnmutedByModerator` —
+     * which the viewer only shows in the proximal channel. The
+     * session already cut the microphone on mute; it never re-enables
+     * it on unmute — the user presses push-to-talk again, as in the
+     * viewer (`setMutedInfo` + `setUserPTTState(false)`).
+     */
+    data class SelfModeratorMuted(val muted: Boolean) : VoiceEvent
 }
 
 class VoiceException(message: String) : Exception(message)

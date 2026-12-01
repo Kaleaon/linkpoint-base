@@ -5,7 +5,9 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.Http
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -39,6 +41,25 @@ class VoiceController(
     @Volatile
     var gridKey: String? = null
 
+    /**
+     * The local user's id (U-62): the session needs it to recognise a
+     * moderator-mute aimed at us. Set by the session at login; null
+     * until then (self-mute handling stays disabled).
+     */
+    @Volatile
+    var localAgentId: Uuid? = null
+
+    /**
+     * The voice-processing settings supplier (U-62): the session hands
+     * the current settings to the engine at join time. Defaults to the
+     * viewer defaults; the session replaces it with its settings flow.
+     */
+    var voiceProcessingSettings: () -> VoiceProcessingSettings = { VoiceProcessingSettings.DEFAULT }
+
+    private val _events = MutableSharedFlow<VoiceEvent>(extraBufferCapacity = 16)
+    /** Session events (self-moderator-mute, trickle/ICE failures); the session is the source, this mirrors it. */
+    val events: SharedFlow<VoiceEvent> = _events
+
     private val _availability = MutableStateFlow<VoiceAvailability>(VoiceAvailability.Unknown)
     /** The region's voice gate state, from SimulatorFeatures. */
     val availability: StateFlow<VoiceAvailability> = _availability
@@ -58,6 +79,10 @@ class VoiceController(
     private val _parcelVoice = MutableStateFlow<ParcelVoiceInfo?>(null)
     /** The current parcel's voice info, once asked (by a join or [refreshParcelVoice]). */
     val parcelVoice: StateFlow<ParcelVoiceInfo?> = _parcelVoice
+
+    private val _isSpatialChannel = MutableStateFlow(false)
+    /** Whether the active channel is the spatial (proximal) one — set at join (U-62: moderation is spatial-only). */
+    val isSpatialChannel: StateFlow<Boolean> = _isSpatialChannel
 
     @Volatile
     private var session: VoiceChannelSession? = null
@@ -128,18 +153,22 @@ class VoiceController(
     suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true) {
         val eng = engine ?: throw VoiceException("No voice engine installed")
         leave()
+        _isSpatialChannel.value = spec is VoiceChannelSpec.Local
         val s = VoiceChannelSession(
             signaling = signaling,
             caps = capabilities,
             engine = eng,
             parentScope = scope,
             gridKey = { gridKey },
+            localAgentId = localAgentId,
+            voiceProcessingSettings = voiceProcessingSettings,
         )
         session = s
         mirrorJobs += scope.launch { s.state.collect { _state.value = it } }
         mirrorJobs += scope.launch { s.failure.collect { _failure.value = it } }
         mirrorJobs += scope.launch { s.participants.collect { _participants.value = it } }
         mirrorJobs += scope.launch { s.parcelVoice.collect { if (it != null) _parcelVoice.value = it } }
+        mirrorJobs += scope.launch { s.events.collect { _events.tryEmit(it) } }
         s.setMicrophoneEnabled(!microphoneMuted)
         try {
             s.join(spec, primary, _availability.value)
@@ -154,6 +183,7 @@ class VoiceController(
     suspend fun leave() {
         val s = session ?: return
         session = null
+        _isSpatialChannel.value = false
         mirrorJobs.forEach { it.cancel() }
         mirrorJobs.clear()
         s.leave()
@@ -173,6 +203,30 @@ class VoiceController(
 
     fun setPeerMuted(agentId: Uuid, muted: Boolean) {
         session?.setPeerMuted(agentId, muted)
+    }
+
+    // ------------------------------------------------------------------
+    // Moderation (U-62) — the outbound cap half. The app checks
+    // eligibility first (ViewerSession.moderationContext +
+    // VoiceModeration.isNearbyChatModerator); these only POST, and return
+    // false with no session or no cap.
+    // ------------------------------------------------------------------
+
+    /** Mute one participant's voice (moderator action). */
+    suspend fun moderateMute(agentId: Uuid): Boolean = session?.moderateMute(agentId) ?: false
+
+    /** Unmute one participant's voice (moderator action). */
+    suspend fun moderateUnmute(agentId: Uuid): Boolean = session?.moderateUnmute(agentId) ?: false
+
+    /** Mute everyone's voice (sticky on the server). */
+    suspend fun moderateMuteAll(): Boolean = session?.moderateMuteAll() ?: false
+
+    /** Unmute everyone's voice. */
+    suspend fun moderateUnmuteAll(): Boolean = session?.moderateUnmuteAll() ?: false
+
+    /** Hand new voice-processing settings to the engine mid-session (U-62); no-op with no session. */
+    fun applyVoiceProcessing(settings: VoiceProcessingSettings) {
+        session?.applyVoiceProcessing(settings)
     }
 
     /** [initialJoin] selects the viewer's x200 join scale vs the x220 slider scale. */

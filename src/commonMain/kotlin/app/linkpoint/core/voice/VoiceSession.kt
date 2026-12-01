@@ -48,6 +48,15 @@ class VoiceChannelSession(
     private val gridKey: () -> String?,
     private val trickleFlushIntervalMs: Long = TRICKLE_FLUSH_INTERVAL_MS,
     private val spatialIntervalMs: Long = SlData.POSITION_UPDATE_INTERVAL_MS,
+    /**
+     * The local user's id (U-62): needed to recognise a moderator-mute
+     * aimed at us (self-muted event + mic cut). Null when the caller
+     * does not know it — self-mute handling is then disabled and
+     * `"m"` frames only fold into the participants map.
+     */
+    private val localAgentId: Uuid? = null,
+    /** The voice-processing settings to hand the engine at join time (U-62). */
+    private val voiceProcessingSettings: () -> VoiceProcessingSettings = { VoiceProcessingSettings.DEFAULT },
 ) {
     private val scope: CoroutineScope =
         CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
@@ -91,6 +100,25 @@ class VoiceChannelSession(
     private val pendingIce = ArrayDeque<VoiceCandidate>()
     private val pendingIceLock = SynchronizedObject()
 
+    /** Whether this session joined the spatial (proximal) channel — moderation is spatial-only by construction. */
+    @Volatile
+    private var isSpatial: Boolean = false
+
+    /** Whether a moderator currently has the local user muted (U-62); the event fires only on change. */
+    @Volatile
+    private var moderatorMutedSelf: Boolean = false
+
+    /**
+     * Moderator-mute flags that arrived before their participant's join
+     * frame (U-62 — the viewer's 1.5 s retry, `llvoicewebrtc.cpp:3549-3572`:
+     * an `"m"` frame can arrive before the join frame). Keyed by agent
+     * id, applied when the participant joins; a later frame for the
+     * same id overwrites. The gain frame has the same race in theory;
+     * the viewer retries only `"m"`, so this map is mute-only.
+     */
+    private val pendingModeratorMute = mutableMapOf<Uuid, Boolean>()
+    private val pendingModeratorMuteLock = SynchronizedObject()
+
     private data class SpatialUpdate(
         val sp: SlData.GlobalPos, val sh: SlData.Heading,
         val lp: SlData.GlobalPos, val lh: SlData.Heading,
@@ -122,6 +150,7 @@ class VoiceChannelSession(
             val provisionUrl = caps()["ProvisionVoiceAccountRequest"]
                 ?: throw VoiceException("ProvisionVoiceAccountRequest cap not granted")
             val channelFields = LinkedHashMap<String, Any?>()
+            isSpatial = spec is VoiceChannelSpec.Local
 
             when (spec) {
                 is VoiceChannelSpec.Local -> {
@@ -161,6 +190,12 @@ class VoiceChannelSession(
             val pc = engine.createPeerConnection(IceServerConfig.defaultStunServers(gridKey()))
             peer = pc
             pc.listener = peerListener
+            // Hand the engine the voice-processing settings (U-62): the
+            // engine applies them where its platform allows (WebRTC APM
+            // / OS effect); the default engine implementation is a no-op.
+            try {
+                engine.applyVoiceProcessing(voiceProcessingSettings())
+            } catch (e: Exception) { /* processing is best-effort; the join continues */ }
 
             // SLData BEFORE createOffer, or the offer has no SCTP m-line
             // and the voice server rejects spatial control.
@@ -268,6 +303,43 @@ class VoiceChannelSession(
         sendData(SlData.gainFrame(agentId, volume, initialJoin))
     }
 
+    // ------------------------------------------------------------------
+    // Moderation (U-62) — the outbound cap half. The caller must have
+    // checked eligibility (VoiceModeration.isNearbyChatModerator) first;
+    // these verbs only POST. Each returns false when the region never
+    // granted SpatialVoiceModerationRequest or the POST itself failed —
+    // the viewer likewise only logs the outcome; the result arrives
+    // over SLData as "m" frames.
+    // ------------------------------------------------------------------
+
+    /** Mute one participant's voice (moderator action). */
+    suspend fun moderateMute(agentId: Uuid): Boolean = moderate(VoiceModeration.Operand.MUTE, agentId)
+
+    /** Unmute one participant's voice (moderator action). */
+    suspend fun moderateUnmute(agentId: Uuid): Boolean = moderate(VoiceModeration.Operand.UNMUTE, agentId)
+
+    /** Mute everyone's voice (sticky on the server — late joiners arrive muted). */
+    suspend fun moderateMuteAll(): Boolean = moderate(VoiceModeration.Operand.MUTE_ALL, null)
+
+    /** Unmute everyone's voice. */
+    suspend fun moderateUnmuteAll(): Boolean = moderate(VoiceModeration.Operand.UNMUTE_ALL, null)
+
+    private suspend fun moderate(operand: VoiceModeration.Operand, agentId: Uuid?): Boolean {
+        val cap = caps()["SpatialVoiceModerationRequest"] ?: return false
+        return try {
+            signaling.moderate(cap, operand, agentId).successful
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** Hand new voice-processing settings to the engine mid-session (U-62); best-effort, like the join-time call. */
+    fun applyVoiceProcessing(settings: VoiceProcessingSettings) {
+        try {
+            engine.applyVoiceProcessing(settings)
+        } catch (e: Exception) { /* best-effort */ }
+    }
+
     /**
      * Offer the latest spatial state. Cheap to call at render cadence:
      * one atomicfu AtomicRef swap; the 100 ms ticker does the sending and
@@ -361,20 +433,30 @@ class VoiceChannelSession(
     private fun onInbound(events: List<SlData.Inbound>) {
         for (e in events) {
             when (e) {
-                is SlData.Inbound.PeerJoined ->
+                is SlData.Inbound.PeerJoined -> {
+                    val pending = synchronized(pendingModeratorMuteLock) { pendingModeratorMute.remove(e.agentId) }
                     _participants.update { it + (e.agentId to (it[e.agentId] ?: VoiceParticipant(e.agentId))) }
-                is SlData.Inbound.PeerLeft ->
+                    // A mute that arrived before the join frame (U-62):
+                    // apply it now that the participant exists.
+                    if (pending != null) applyModeratorMute(e.agentId, pending)
+                }
+                is SlData.Inbound.PeerLeft -> {
                     _participants.update { it - e.agentId }
+                    synchronized(pendingModeratorMuteLock) { pendingModeratorMute.remove(e.agentId) }
+                }
                 is SlData.Inbound.PeerLevel ->
                     _participants.update {
                         val p = it[e.agentId] ?: VoiceParticipant(e.agentId)
                         it + (e.agentId to p.copy(level = e.level, speaking = e.speaking))
                     }
-                is SlData.Inbound.ModeratorMute ->
-                    _participants.update {
-                        val p = it[e.agentId] ?: VoiceParticipant(e.agentId)
-                        it + (e.agentId to p.copy(muted = e.muted))
+                is SlData.Inbound.ModeratorMute -> {
+                    if (_participants.value.containsKey(e.agentId)) {
+                        applyModeratorMute(e.agentId, e.muted)
+                    } else {
+                        // No participant yet — hold it for the join frame.
+                        synchronized(pendingModeratorMuteLock) { pendingModeratorMute[e.agentId] = e.muted }
                     }
+                }
                 is SlData.Inbound.ModeratorGain ->
                     _participants.update {
                         val p = it[e.agentId] ?: VoiceParticipant(e.agentId)
@@ -382,6 +464,26 @@ class VoiceChannelSession(
                     }
             }
         }
+    }
+
+    /**
+     * Fold one moderator-mute flag into the participants map, and — when
+     * it targets the local user on the spatial channel (U-62) — cut the
+     * microphone and emit the self-muted event, on change only. The
+     * unmute half never re-enables the microphone: the user presses
+     * push-to-talk again, exactly as the viewer behaves
+     * (`setMutedInfo` + `setUserPTTState(false)`).
+     */
+    private fun applyModeratorMute(agentId: Uuid, muted: Boolean) {
+        _participants.update {
+            val p = it[agentId] ?: VoiceParticipant(agentId)
+            it + (agentId to p.copy(muted = muted))
+        }
+        if (!isSpatial || agentId != localAgentId) return
+        if (moderatorMutedSelf == muted) return
+        moderatorMutedSelf = muted
+        if (muted) setMicrophoneEnabled(false)
+        _events.tryEmit(VoiceEvent.SelfModeratorMuted(muted))
     }
 
     // ------------------------------------------------------------------

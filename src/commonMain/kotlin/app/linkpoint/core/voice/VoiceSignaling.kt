@@ -1,5 +1,6 @@
 package app.linkpoint.core.voice
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
@@ -105,6 +106,24 @@ class VoiceSignaling(private val http: Http) {
         val answerSdp = jsep["sdp"] as? String ?: return null
         val viewerSession = root["viewer_session"] as? String ?: return null
         return ProvisionAnswer(viewerSession, answerSdp, parseIceServers(root["ice_servers"]))
+    }
+
+    /**
+     * POST a moderation action to SpatialVoiceModerationRequest (U-62).
+     * The body is exactly the viewer's (`llnearbyvoicemoderation.cpp`
+     * @ cf586871): `{operand, agent_id?}` — the `_all` forms omit
+     * `agent_id`. Fire-and-forget by design: the viewer only logs
+     * success/failure, and the result arrives over the SLData channel
+     * as `"m"` frames, so the caller checks [Reply.successful] for the
+     * POST itself and nothing more. The caller supplies the cap URL
+     * from the right region: the target avatar's region for individual
+     * mutes, the moderator's own region for `_all`.
+     */
+    suspend fun moderate(capUrl: String, operand: VoiceModeration.Operand, agentId: Uuid?): Reply {
+        val fields = LinkedHashMap<String, Any?>()
+        fields["operand"] = operand.wire
+        if (agentId != null) fields["agent_id"] = agentId
+        return post(capUrl, fields)
     }
 
     /**

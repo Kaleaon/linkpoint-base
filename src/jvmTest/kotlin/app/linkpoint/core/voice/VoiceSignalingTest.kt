@@ -228,4 +228,38 @@ class VoiceSignalingTest {
         assertTrue(SlData.parseInbound("not json").isEmpty())
         assertTrue(SlData.parseInbound("{\"unknown\":{}}").isEmpty())
     }
+
+    // ---- U-62 moderation POST shapes (llnearbyvoicemoderation.cpp @ cf586871) ----
+
+    @Test fun moderateIndividualPostsOperandAndAgentId() = runBlocking {
+        val http = FakeHttp { _, _ -> ok(emptyMap()) }
+        val target = Uuid(9, 10)
+        val reply = VoiceSignaling(http).moderate("https://sim/moderate", VoiceModeration.Operand.MUTE, target)
+        assertTrue(reply.successful)
+        val sent = lastBody(http)
+        assertEquals("mute", sent["operand"])
+        assertEquals(target, sent["agent_id"])
+    }
+
+    @Test fun moderateAllOmitsAgentId() = runBlocking {
+        val http = FakeHttp { _, _ -> ok(emptyMap()) }
+        val reply = VoiceSignaling(http).moderate("https://sim/moderate", VoiceModeration.Operand.MUTE_ALL, null)
+        assertTrue(reply.successful)
+        val sent = lastBody(http)
+        assertEquals("mute_all", sent["operand"])
+        assertFalse(sent.containsKey("agent_id"))
+    }
+
+    @Test fun moderateUnmuteAllPostsUnmuteAll() = runBlocking {
+        val http = FakeHttp { _, _ -> ok(emptyMap()) }
+        assertTrue(VoiceSignaling(http).moderate("https://sim/moderate", VoiceModeration.Operand.UNMUTE_ALL, null).successful)
+        assertEquals("unmute_all", lastBody(http)["operand"])
+    }
+
+    @Test fun moderateReportsHttpFailure() = runBlocking {
+        val http = FakeHttp { _, _ -> HttpResponse(500, ByteArray(0)) }
+        val reply = VoiceSignaling(http).moderate("https://sim/moderate", VoiceModeration.Operand.MUTE, Uuid(1, 2))
+        assertFalse(reply.successful)
+        assertEquals(500, reply.httpCode)
+    }
 }

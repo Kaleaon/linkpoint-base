@@ -36,6 +36,20 @@ package app.linkpoint.core.voice
  */
 interface VoiceEngine {
     fun createPeerConnection(iceServers: List<IceServerConfig>): VoicePeerConnection
+
+    /**
+     * Apply the voice-processing settings (U-62): echo cancellation /
+     * AGC / noise-suppression level (the WebRTC software APM) and, on
+     * platforms that have one, the OS effect (Windows Voice Clarity via
+     * Communications mode + the Deep Noise Suppression toggle; Apple
+     * VoiceProcessingIO). Default no-op: engines that cannot apply
+     * processing leave the call unimplemented and the core never
+     * requires it. The core calls this when the peer connection is
+     * created and again whenever the app changes the settings; the
+     * engine applies the values where its platform allows and ignores
+     * the rest. No DSP lives in commonMain.
+     */
+    fun applyVoiceProcessing(settings: VoiceProcessingSettings) {}
 }
 
 /** One WebRTC peer connection, engine-side. See [VoiceEngine] for the contract. */

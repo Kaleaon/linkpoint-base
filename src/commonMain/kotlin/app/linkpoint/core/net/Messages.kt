@@ -114,6 +114,10 @@ sealed class Incoming {
         val terrainDetail: List<Uuid> = emptyList(),
         /** Terrain start heights and height ranges at the SW, SE, NW, NE corners (message order 00, 01, 10, 11). */
         val terrainStartHeights: FloatArray? = null, val terrainHeightRanges: FloatArray? = null,
+        /** The region owner, from the RegionInfo `SimOwner` field (U-62). */
+        val simOwner: Uuid? = null,
+        /** Whether we are an estate manager here, from the RegionInfo `IsEstateManager` flag (U-62). */
+        val isEstateManager: Boolean = false,
     ) : Incoming()
     data class TerrainLayer(val type: Int, val data: ByteArray) : Incoming()
     data class AvatarProperties(
@@ -1564,7 +1568,7 @@ object Messages {
             Msg.LoadURL -> Incoming.LoadUrl(r.str1(), r.uuid(), r.uuid(), r.bool(), r.str1(), r.str1())
             Msg.RegionHandshake -> {
                 val flags = r.u32(); val access = r.u8(); val name = r.str1()
-                r.uuid(); r.bool()
+                val simOwner = r.uuid().takeIf { it != Uuid.ZERO }; val estateManager = r.bool()
                 val water = r.f32()
                 // The terrain block is optional for our purposes: a short message still names the region.
                 try {
@@ -1573,9 +1577,9 @@ object Messages {
                     val detail = List(4) { r.uuid() }
                     val starts = floatArrayOf(r.f32(), r.f32(), r.f32(), r.f32())
                     val ranges = floatArrayOf(r.f32(), r.f32(), r.f32(), r.f32())
-                    Incoming.RegionHandshake(name, access, flags, water, null, detail, starts, ranges)
+                    Incoming.RegionHandshake(name, access, flags, water, null, detail, starts, ranges, simOwner, estateManager)
                 } catch (_: IllegalArgumentException) {
-                    Incoming.RegionHandshake(name, access, flags, water, null)
+                    Incoming.RegionHandshake(name, access, flags, water, null, simOwner = simOwner, isEstateManager = estateManager)
                 }
             }
             Msg.AgentMovementComplete -> {
