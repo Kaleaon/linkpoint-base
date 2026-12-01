@@ -9,9 +9,9 @@ import platform.Foundation.NSLocale
  * a per-`Locale` / `environment(\.locale)` choice in the shell, not
  * the OS setting, so it never flows through here.
  *
- * UNVERIFIED-ON-APPLE: no Xcode/macOS SDK exists in this sandbox, so
- * this actual is written from the documented API, never compiled here
- * — the same standing label as every other Apple-side file.
+ * First compiled by the Linkpoint-Apple Appetize CI (macOS,
+ * 2026-12-01): `preferredLanguages` is a class method in the
+ * Kotlin/Native binding, so it is called, not read as a property.
  */
 public actual fun systemLanguage(): String =
-    (NSLocale.preferredLanguages.firstOrNull() as? String)?.takeIf { it.isNotBlank() } ?: "en"
+    (NSLocale.preferredLanguages().firstOrNull() as? String)?.takeIf { it.isNotBlank() } ?: "en"
