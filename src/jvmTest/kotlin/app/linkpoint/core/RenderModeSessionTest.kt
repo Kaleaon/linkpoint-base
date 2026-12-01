@@ -170,6 +170,7 @@ class RenderModeSessionTest {
     fun capsWantedListsAvatarRenderInfo() {
         assertTrue(Caps.WANTED.contains("AvatarRenderInfo"))
         // U-62 added SpatialVoiceModerationRequest to the wanted caps.
-        assertEquals(28, Caps.WANTED.size)
+        // U-63 adds UpdateAgentLanguage to the wanted caps.
+        assertEquals(29, Caps.WANTED.size)
     }
 }

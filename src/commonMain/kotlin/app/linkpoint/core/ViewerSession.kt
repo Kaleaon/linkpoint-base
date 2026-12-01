@@ -2,6 +2,7 @@ package app.linkpoint.core
 import kotlin.concurrent.Volatile
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.base.systemLanguage
 import app.linkpoint.core.env.RegionEnvironment
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdList
@@ -14,6 +15,7 @@ import app.linkpoint.core.inventory.HttpAisTransport
 import app.linkpoint.core.inventory.InventoryOrphans
 import app.linkpoint.core.inventory.InventoryRepository
 import app.linkpoint.core.inventory.UdpInventoryDataSource
+import app.linkpoint.core.i18n.*
 import app.linkpoint.core.im.ScriptPermission
 import app.linkpoint.core.im.destinationFolderId
 import app.linkpoint.core.im.offerResponseDialog
@@ -529,6 +531,10 @@ class ViewerSession(
     /** The voice-processing settings (U-62): echo / AGC / noise-suppression level the engine applies. */
     val voiceProcessingSettings: StateFlow<app.linkpoint.core.voice.VoiceProcessingSettings> get() = _voiceProcessingSettings
 
+    /** The UI-language preference (U-63); per-account preference, NOT cleared on connect/disconnect. */
+    private val _languagePreference = MutableStateFlow(LanguagePreference.DEFAULT)
+    val languagePreference: StateFlow<LanguagePreference> get() = _languagePreference
+
     /**
      * The camera's state of record (U-61, D61.3): presets resolve into it,
      * the shell drives it for mouselook / flycam / orbit, and the LEAP
@@ -734,7 +740,7 @@ class ViewerSession(
             destination = destination,
             phase = TeleportPhase.INITIATING,
             stepPercent = 15,
-            statusText = "Resolving $destination...",
+            statusText = t(StringKeys.SESSION_TELEPORT_RESOLVING, mapOf("destination" to destination)),
             startedAt = clock()
         )
         _teleportSession.value = state
@@ -752,7 +758,7 @@ class ViewerSession(
         _teleportSession.value = if (cur == null) {
             TeleportSessionState(
                 active = true,
-                destination = regionName ?: "Destination",
+                destination = regionName ?: t(StringKeys.SESSION_TELEPORT_DESTINATION),
                 regionName = regionName,
                 phase = phase,
                 stepPercent = validPercent,
@@ -774,17 +780,17 @@ class ViewerSession(
         _teleportSession.value = if (cur == null) {
             TeleportSessionState(
                 active = true,
-                destination = "Destination",
+                destination = t(StringKeys.SESSION_TELEPORT_DESTINATION),
                 phase = TeleportPhase.FAILED,
                 stepPercent = 0,
-                statusText = "Teleport failed: $reason",
+                statusText = t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to reason)),
                 error = reason,
                 startedAt = clock()
             )
         } else {
             cur.copy(
                 phase = TeleportPhase.FAILED,
-                statusText = "Teleport failed: $reason",
+                statusText = t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to reason)),
                 error = reason
             )
         }
@@ -795,7 +801,7 @@ class ViewerSession(
         _teleportSession.value = cur.copy(
             phase = TeleportPhase.COMPLETED,
             stepPercent = 100,
-            statusText = "Arrived at destination",
+            statusText = t(StringKeys.SESSION_TELEPORT_ARRIVED),
             regionName = regionName ?: cur.regionName,
             completedAt = clock()
         )
@@ -940,7 +946,7 @@ class ViewerSession(
         // in the gap, emitting it to nobody.
         circuitJobs += scope.launch(start = CoroutineStart.UNDISPATCHED) { fresh.messages.collect { onMessage(it) } }
         if (promoted == null) fresh.start()
-        circuitJobs += scope.launch(start = CoroutineStart.UNDISPATCHED) { fresh.lost.collect { if (it == Msg.UseCircuitCode && !(lastTeleportRequest != null && teleportRetriesLeft > 0)) _notices.tryEmit(ViewerNotice.Error("The simulator did not answer the circuit request")) } }
+        circuitJobs += scope.launch(start = CoroutineStart.UNDISPATCHED) { fresh.lost.collect { if (it == Msg.UseCircuitCode && !(lastTeleportRequest != null && teleportRetriesLeft > 0)) _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CIRCUIT_NO_ANSWER))) } }
         // The region handshake may already have arrived while this simulator was only a neighbour: process it now.
         promoted?.handshake?.let { onMessage(it) }
         if (promoted == null) fresh.send(Messages.useCircuitCode(code, sessionId, agentId))
@@ -993,6 +999,10 @@ class ViewerSession(
                 // Voice gate: SimulatorFeatures are fetched per region
                 // entry; entering a region leaves the old region's voice.
                 launch { voice.onRegionEntered(seed) }
+                // UI language (U-63): the grid learns the agent language
+                // after login / region change, per LLAgentLanguage::update.
+                // No-op when the region does not offer the cap.
+                launch { updateAgentLanguage() }
                 // Game-control gate (U-55): SimulatorFeatures are fetched
                 // per region entry; entering a region re-reads
                 // GameControlEnabled. Fails closed — a region that never
@@ -1033,7 +1043,7 @@ class ViewerSession(
                 throw e
             } catch (e: Exception) {
                 capsSettled.complete(Unit)
-                _notices.tryEmit(ViewerNotice.Error("Could not reach the region's capabilities: ${e.message}"))
+                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CAPS_UNREACHABLE, mapOf("reason" to (e.message ?: "")))))
             }
         }
     }
@@ -1050,8 +1060,8 @@ class ViewerSession(
                 val port = (info["SimPort"] as? Number)?.toInt() ?: return
                 val seed = info["SeedCapability"]?.toString() ?: ""
                 val code = (info["CircuitCode"] as? Number)?.toInt() ?: login!!.circuitCode
-                _notices.tryEmit(ViewerNotice.Teleport("Arriving at the new region…"))
-                updateTeleportProgress(TeleportPhase.ARRIVING, 90, "Arriving at destination...")
+                _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_ARRIVING)))
+                updateTeleportProgress(TeleportPhase.ARRIVING, 90, t(StringKeys.SESSION_TELEPORT_ARRIVING_PROGRESS))
                 val retry = lastTeleportRequest?.takeIf { teleportRetriesLeft > 0 }
                 try {
                     // With a retry available, do not wait the full handshake budget on a connection that is not going to work.
@@ -1060,15 +1070,15 @@ class ViewerSession(
                 } catch (ex: Exception) {
                     if (retry != null && teleportRetriesLeft > 0) {
                         teleportRetriesLeft--
-                        _notices.tryEmit(ViewerNotice.Teleport("The teleport did not complete; trying again…"))
-                        updateTeleportProgress(TeleportPhase.CONTACTING, 40, "The teleport did not complete; trying again…")
+                        _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_RETRYING)))
+                        updateTeleportProgress(TeleportPhase.CONTACTING, 40, t(StringKeys.SESSION_TELEPORT_RETRYING))
                         delay(1_000)
                         teleportAskedAt = clock()
                         retriedAt = clock(); awaitingRetryStart = true
                         circuit?.send(retry)
                     } else {
                         failTeleportSession(ex.message ?: "Teleport failed")
-                        _notices.tryEmit(ViewerNotice.Error("Teleport failed: ${ex.message}"))
+                        _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (ex.message ?: "")))))
                     }
                 }
             }
@@ -1104,7 +1114,7 @@ class ViewerSession(
                     groupStore.forgetSession(sessionId)
                     conversationStore.clearTyping(sessionId)
                     val reason = e.body["reason"]?.toString().orEmpty()
-                    system(if (reason.isBlank()) "The chat session was closed" else "The chat session was closed: $reason")
+                    system(if (reason.isBlank()) t(StringKeys.CHAT_SESSION_CLOSED) else t(StringKeys.CHAT_SESSION_CLOSED_REASON, mapOf("reason" to reason)))
                 }
             }
             "ParcelProperties" -> {
@@ -1151,7 +1161,7 @@ class ViewerSession(
                     )
                 } else null
                 try { enterSimulator(ip, port, rd["SeedCapability"]?.toString() ?: "", initialPosition = pos) } catch (ex: Exception) {
-                    _notices.tryEmit(ViewerNotice.Error("Crossing into the next region failed: ${ex.message}"))
+                    _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_REGION_CROSS_FAILED, mapOf("reason" to (ex.message ?: "")))))
                 }
             }
         }
@@ -1304,26 +1314,26 @@ class ViewerSession(
             }
             is Incoming.TeleportStart -> {
                 awaitingRetryStart = false
-                updateTeleportProgress(TeleportPhase.CONTACTING, 40, "Contacting destination region...")
-                _notices.tryEmit(ViewerNotice.Teleport("Teleport started"))
+                updateTeleportProgress(TeleportPhase.CONTACTING, 40, t(StringKeys.SESSION_TELEPORT_CONTACTING))
+                _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_STARTED)))
             }
             is Incoming.TeleportProgress -> {
                 val currentPct = _teleportSession.value?.stepPercent ?: 40
                 val nextPct = if (currentPct < 65) 65 else currentPct
                 val msg = m.message.ifBlank { "Preparing avatar transfer..." }
                 updateTeleportProgress(TeleportPhase.PREPARING, nextPct, msg)
-                _notices.tryEmit(ViewerNotice.Teleport(m.message.ifBlank { "Teleporting…" }))
+                _notices.tryEmit(ViewerNotice.Teleport(m.message.ifBlank { t(StringKeys.SESSION_TELEPORT_TELEPORTING) }))
             }
             is Incoming.TeleportFailed -> if (awaitingRetryStart && clock() - retriedAt < STALE_FAILURE_WINDOW_MS) {
                 // OpenSim reports the abandoned first attempt as failed before it starts the one we re-requested
                 // (it handles the new request only once the old transfer has timed out).
                 awaitingRetryStart = false
-                updateTeleportProgress(TeleportPhase.CONTACTING, 40, "Continuing with the new teleport request")
-                _notices.tryEmit(ViewerNotice.Teleport("Continuing with the new teleport request"))
+                updateTeleportProgress(TeleportPhase.CONTACTING, 40, t(StringKeys.SESSION_TELEPORT_CONTINUING))
+                _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_CONTINUING)))
             } else {
                 teleportAskedAt = 0
                 failTeleportSession(m.reason)
-                _notices.tryEmit(ViewerNotice.Error("Teleport failed: ${m.reason}"))
+                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to m.reason))))
             }
             is Incoming.TeleportLocal -> {
                 // Same region, new spot: our position (which is also the camera we report) must follow.
@@ -1333,19 +1343,19 @@ class ViewerSession(
                 if (_teleportSession.value != null) {
                     completeTeleportSession()
                 }
-                _notices.tryEmit(ViewerNotice.Teleport("Teleported within the region"))
+                _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_WITHIN_REGION)))
                 processPendingChildren()
             }
             is Incoming.CrossedRegion -> {
                 scope.launch {
                     try { enterSimulator(m.ip, m.port, m.seedCap, initialPosition = m.position) } catch (ex: Exception) {
-                        _notices.tryEmit(ViewerNotice.Error("Crossing into the next region failed: ${ex.message}"))
+                        _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_REGION_CROSS_FAILED, mapOf("reason" to (ex.message ?: "")))))
                     }
                 }
             }
             is Incoming.MapBlocks -> mapReply?.complete(m.blocks)
             is Incoming.KickUser -> {
-                _notices.tryEmit(ViewerNotice.Disconnected(m.reason.ifBlank { "You were disconnected by the simulator" }))
+                _notices.tryEmit(ViewerNotice.Disconnected(m.reason.ifBlank { t(StringKeys.SESSION_DISCONNECTED_BY_SIMULATOR) }))
                 scope.launch { teardown() }
             }
             Incoming.LogoutReply -> logoutDone?.complete(Unit)
@@ -2156,6 +2166,83 @@ class ViewerSession(
     /** Serializes the current voice-processing settings for the shell's per-account file. */
     fun voiceProcessingSettingsText(): String = _voiceProcessingSettings.value.serialize()
 
+    // ------------------------------------------------------------------
+    // i18n — English / French / Japanese UI (U-63) — the session verbs
+    // a shell needs: the language preference, the resolved catalogue
+    // code, and the agent-language cap POST. The shells themselves
+    // (Preferences language picker, xcstrings / values-xx / .resw / .ts
+    // catalogues generated from StringKeys) are shell-side; the core
+    // owns the preference format, the resolve ladder, the grid code,
+    // the cap POST, and the locale seam.
+    // ------------------------------------------------------------------
+
+    /** The resolved UI-language catalogue code for the current preference + this host's system language. */
+    fun resolvedLanguage(): String =
+        LanguageResolver.resolve(_languagePreference.value.language, systemLanguage())
+
+    /**
+     * Renders a core-owned string through the i18n table in the resolved
+     * language (U-63). Variables are `{name}`-substituted; untranslated
+     * keys fall back to English, never to blank.
+     */
+    private fun t(key: String, vars: Map<String, String> = emptyMap()): String =
+        StringsTable.text(key, resolvedLanguage(), vars)
+
+    /** Replaces the language preference (per-account preference; the shell persists it). */
+    fun updateLanguagePreference(preference: LanguagePreference) {
+        val oldResolved = resolvedLanguage()
+        val newResolved = LanguageResolver.resolve(preference.language, systemLanguage())
+        _languagePreference.value =
+            if (newResolved != oldResolved) preference.copy(purgeCacheOnNextStartup = true)
+            else preference
+        if (newResolved != oldResolved) scope.launch { updateAgentLanguage() }
+    }
+
+    /** Loads the language preference from the shell's per-account file text (null/blank = defaults). */
+    fun loadLanguagePreference(text: String?) {
+        _languagePreference.value =
+            if (text.isNullOrBlank()) LanguagePreference.DEFAULT
+            else LanguagePreference.parse(text)
+    }
+
+    /** Serializes the current language preference for the shell's per-account file. */
+    fun languagePreferenceText(): String = _languagePreference.value.serialize()
+
+    /** Clears the cache-purge flag after the shell has purged the inventory-name cache (EXT-8308). */
+    fun markLanguageCachePurged() {
+        _languagePreference.value = _languagePreference.value.copy(purgeCacheOnNextStartup = false)
+    }
+
+    /**
+     * POSTs the agent language to the UpdateAgentLanguage capability
+     * (U-63, official viewer's `LLAgentLanguage::update`):
+     * `{language, language_is_public}` where `language` is the grid code
+     * (first subtag) of the resolved language. Called after login /
+     * region change (from [startCaps]) and on preference change. Returns
+     * false when the region does not offer the cap (OpenSim 0.9.3.0 does
+     * not) or the POST fails — the grid keeps the last language either
+     * way; a failed POST is silent by design.
+     */
+    suspend fun updateAgentLanguage(): Boolean {
+        val cap = _capabilities.value["UpdateAgentLanguage"] ?: return false
+        val pref = _languagePreference.value
+        val body = mapOf<String, Any?>(
+            "language" to LanguageResolver.gridCode(resolvedLanguage()),
+            "language_is_public" to pref.languageIsPublic,
+        )
+        return try {
+            val r = http.post(
+                cap, Llsd.toXml(body).encodeToByteArray(),
+                "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000,
+            )
+            r.ok
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
      * Builds the moderation eligibility context from the session's
      * current state, or null before login (no local id yet). The app
@@ -2207,7 +2294,7 @@ class ViewerSession(
     fun applyCameraPreset(name: String): Boolean {
         val preset = _cameraPresetSettings.value.presetByName(name)
             ?: run {
-                _notices.tryEmit(ViewerNotice.Error("No camera preset named \"$name\""))
+                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.CAMERA_PRESET_NOT_FOUND, mapOf("name" to name))))
                 return false
             }
         val p = _region.value?.position
@@ -2227,7 +2314,7 @@ class ViewerSession(
      */
     fun saveCameraPreset(preset: app.linkpoint.core.scene.CameraPreset): Boolean {
         if (preset.name.isBlank()) {
-            _notices.tryEmit(ViewerNotice.Error("Camera preset needs a name"))
+            _notices.tryEmit(ViewerNotice.Error(t(StringKeys.CAMERA_PRESET_NEEDS_NAME)))
             return false
         }
         _cameraPresetSettings.value = _cameraPresetSettings.value.withCustom(preset)
@@ -2242,7 +2329,7 @@ class ViewerSession(
     fun deleteCameraPreset(name: String): Boolean {
         val settings = _cameraPresetSettings.value
         if (settings.customs.none { it.name == name }) {
-            _notices.tryEmit(ViewerNotice.Error("Built-in camera presets can't be deleted — reset restores the defaults"))
+            _notices.tryEmit(ViewerNotice.Error(t(StringKeys.CAMERA_PRESET_BUILTIN_LOCKED)))
             return false
         }
         val next = settings.withoutCustom(name)
@@ -2384,7 +2471,7 @@ class ViewerSession(
     fun createLandmark(name: String, description: String = ""): Boolean {
         requireConnected()
         val folder = landmarksFolderId() ?: run {
-            _notices.tryEmit(ViewerNotice.Error("The Landmarks folder is not known yet — fetch inventory first"))
+            _notices.tryEmit(ViewerNotice.Error(t(StringKeys.INVENTORY_LANDMARKS_UNKNOWN)))
             return false
         }
         val n = name.trim()
@@ -2454,11 +2541,11 @@ class ViewerSession(
         requireConnected()
         val item = _inventory.value.items.values.flatten().firstOrNull { it.id == itemId }
             ?: run {
-                _notices.tryEmit(ViewerNotice.Error("That gesture is not in the loaded inventory"))
+                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.GESTURE_NOT_IN_INVENTORY)))
                 return false
             }
         val assetId = item.assetId ?: run {
-            _notices.tryEmit(ViewerNotice.Error("That gesture has no asset to play"))
+            _notices.tryEmit(ViewerNotice.Error(t(StringKeys.GESTURE_NO_ASSET)))
             return false
         }
         return playGestureAsset(assetId)
@@ -2476,14 +2563,14 @@ class ViewerSession(
             try {
                 val gesture = runCatching { deferred.await().getOrNull() }.getOrNull()
                 if (gesture == null) {
-                    _notices.tryEmit(ViewerNotice.Error("Could not fetch that gesture"))
+                    _notices.tryEmit(ViewerNotice.Error(t(StringKeys.GESTURE_FETCH_FAILED)))
                     return@launch
                 }
                 gesturePlayer.play(gesture)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _notices.tryEmit(ViewerNotice.Error("Could not play that gesture: ${e.message}"))
+                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.GESTURE_PLAY_FAILED, mapOf("reason" to (e.message ?: "")))))
             }
         }
         return true
@@ -3387,7 +3474,7 @@ class ViewerSession(
         val cap = _capabilities.value["ChatSessionRequest"]
         groupStore.removeInvite(invite.sessionId)
         if (cap == null) {
-            _notices.tryEmit(ViewerNotice.Error("This region does not offer chat session requests"))
+            _notices.tryEmit(ViewerNotice.Error(t(StringKeys.CHAT_SESSION_NO_CAP)))
             return
         }
         groupStore.noteSession(invite.sessionId)
@@ -3395,11 +3482,11 @@ class ViewerSession(
             try {
                 val body = Llsd.toXml(app.linkpoint.core.groups.GroupCapsProtocol.acceptInvitationBody(invite.sessionId))
                 val r = http.post(cap, body.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
-                if (!r.ok) _notices.tryEmit(ViewerNotice.Error("The chat invitation answer was refused (HTTP ${r.status})"))
+                if (!r.ok) _notices.tryEmit(ViewerNotice.Error(t(StringKeys.CHAT_INVITE_REFUSED, mapOf("status" to r.status.toString()))))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _notices.tryEmit(ViewerNotice.Error("Could not answer the chat invitation: ${e.message}"))
+                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.CHAT_INVITE_FAILED, mapOf("reason" to (e.message ?: "")))))
             }
         }
     }
@@ -4445,7 +4532,7 @@ class ViewerSession(
         when (offer) {
             is PendingOffer.Lure -> {
                 val lure = offer.id
-                startTeleportSession(offer.fromName.ifBlank { "Destination" })
+                startTeleportSession(offer.fromName.ifBlank { t(StringKeys.SESSION_TELEPORT_DESTINATION) })
                 scope.launch { settleChildren(); sendTeleportRequest(Messages.teleportLureRequest(agentId, sessionId, lure)) }
             }
             is PendingOffer.Friend -> {
@@ -4583,7 +4670,7 @@ class ViewerSession(
         }
         val cap = _capabilities.value[if (accept) "AcceptGroupInvite" else "DeclineGroupInvite"]
         if (cap == null) {
-            _notices.tryEmit(ViewerNotice.Error("This region cannot answer an offline group invitation"))
+            _notices.tryEmit(ViewerNotice.Error(t(StringKeys.GROUP_INVITE_NO_CAP)))
             return
         }
         scope.launch {
@@ -4592,12 +4679,12 @@ class ViewerSession(
                 val r = http.post(cap, body.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
                 val result = if (r.ok) runCatching { Llsd.parseXml(r.body) as? Map<*, *> }.getOrNull() else null
                 if (!r.ok || result?.get("success") == false) {
-                    _notices.tryEmit(ViewerNotice.Error("The group invitation answer was refused (HTTP ${r.status})"))
+                    _notices.tryEmit(ViewerNotice.Error(t(StringKeys.GROUP_INVITE_REFUSED, mapOf("status" to r.status.toString()))))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _notices.tryEmit(ViewerNotice.Error("Could not answer the group invitation: ${e.message}"))
+                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.GROUP_INVITE_FAILED, mapOf("reason" to (e.message ?: "")))))
             }
         }
     }
@@ -5167,7 +5254,7 @@ class ViewerSession(
             conversationStore.sweepTyping(clock())
             val c = circuit ?: continue
             if (_state.value == ConnectionState.CONNECTED && clock() - c.lastReceivedAt > silenceTimeoutMs) {
-                _notices.tryEmit(ViewerNotice.Disconnected("The simulator stopped responding"))
+                _notices.tryEmit(ViewerNotice.Disconnected(t(StringKeys.SESSION_DISCONNECTED_NO_RESPONSE)))
                 teardown()
                 return
             }
