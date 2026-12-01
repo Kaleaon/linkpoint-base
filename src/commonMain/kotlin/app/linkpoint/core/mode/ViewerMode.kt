@@ -86,7 +86,12 @@ enum class ViewerMode {
     }
 }
 
-/** A third-person camera offset (x = back, y = side, z = up), in metres. */
+/**
+ * A third-person camera offset (x = forward axis — negative = behind the
+ * avatar, y = side — positive = left, z = up), in metres. The values are
+ * the official viewer's, verbatim from its preset files: Rear View
+ * (-3.0, 0, 0.75), Front View (2.2, 0, 0), Side View (-1.0, 0.7, 0.5).
+ */
 data class CameraOffset(val x: Float, val y: Float, val z: Float)
 
 /**

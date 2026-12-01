@@ -521,6 +521,19 @@ class ViewerSession(
     private val _textModeSettings = MutableStateFlow(app.linkpoint.core.mode.TextModeSettings.DEFAULT)
     val textModeSettings: StateFlow<app.linkpoint.core.mode.TextModeSettings> get() = _textModeSettings
 
+    /** The camera preset settings (U-61, D61.2); per-account preference, NOT cleared on connect/disconnect. */
+    private val _cameraPresetSettings = MutableStateFlow(app.linkpoint.core.scene.CameraPresetSettings.DEFAULT)
+    val cameraPresetSettings: StateFlow<app.linkpoint.core.scene.CameraPresetSettings> get() = _cameraPresetSettings
+
+    /**
+     * The camera's state of record (U-61, D61.3): presets resolve into it,
+     * the shell drives it for mouselook / flycam / orbit, and the LEAP
+     * read-out ([leapCameraReply]) answers from it. Cleared to the default
+     * (Rear View at the origin) on disconnect.
+     */
+    private val _cameraState = MutableStateFlow(app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE)
+    val cameraState: StateFlow<app.linkpoint.core.scene.CameraState> get() = _cameraState
+
     /** The RLVa enforcement gate (U-59, D59.2) — U-42 plugs the real gate here later; allow-all until then. */
     private var macroEnforcement: MacroEnforcement = AllowAllMacroEnforcement
 
@@ -630,7 +643,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); gestureFetcher.clear(); ownAnimations.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); gestureFetcher.clear(); ownAnimations.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions(); _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE
         _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
@@ -2079,6 +2092,118 @@ class ViewerSession(
     fun updateTextModeSettings(settings: TextModeSettings) {
         _textModeSettings.value = settings
     }
+
+    // ------------------------------------------------------------------
+    // Camera presets + LEAP-style camera API (U-61) — the session verbs
+    // a shell needs: apply / save / delete / reset presets, drive the
+    // live camera, and read it back the way 26.5's LEAP `getCamera` does.
+    // The shells themselves (native camera floater, FoV slider) are
+    // shell-side; the core owns the preset values, the resolve math, the
+    // settings format, and the reply shape.
+    // ------------------------------------------------------------------
+
+    /** Replaces the camera preset settings (per-account preference; the shell persists them). */
+    fun updateCameraPresetSettings(settings: app.linkpoint.core.scene.CameraPresetSettings) {
+        _cameraPresetSettings.value = settings
+    }
+
+    /** Loads the camera preset settings from the shell's per-account file text (null/blank = defaults). */
+    fun loadCameraPresetSettings(text: String?) {
+        _cameraPresetSettings.value =
+            if (text.isNullOrBlank()) app.linkpoint.core.scene.CameraPresetSettings.DEFAULT
+            else app.linkpoint.core.scene.CameraPresetSettings.parse(text)
+    }
+
+    /** Serializes the current camera preset settings for the shell's per-account file. */
+    fun cameraPresetSettingsText(): String = _cameraPresetSettings.value.serialize()
+
+    /**
+     * Applies the preset named [name]: resolves it against the session's
+     * tracked avatar position (the region position, 128/128/30 when not
+     * yet known — the same fallback `sendAgentUpdate` uses) and body yaw,
+     * installs the resulting state, and makes it the active preset.
+     * Returns false (plus a notice) when no preset of that name exists.
+     */
+    fun applyCameraPreset(name: String): Boolean {
+        val preset = _cameraPresetSettings.value.presetByName(name)
+            ?: run {
+                _notices.tryEmit(ViewerNotice.Error("No camera preset named \"$name\""))
+                return false
+            }
+        val p = _region.value?.position
+        val avatarPosition = app.linkpoint.core.scene.Vec3(
+            p?.get(0) ?: 128f, p?.get(1) ?: 128f, p?.get(2) ?: 30f,
+        )
+        _cameraState.value = preset.resolve(avatarPosition, app.linkpoint.core.scene.Quat.aroundZ(bodyYaw))
+        _cameraPresetSettings.value = _cameraPresetSettings.value.copy(activeName = preset.name)
+        return true
+    }
+
+    /**
+     * Saves a custom preset (replaces a custom of the same name, or a
+     * built-in by name — the official Save floater permits replacing a
+     * default; [resetCameraPresets] restores it). Returns false (plus a
+     * notice) when the name is blank.
+     */
+    fun saveCameraPreset(preset: app.linkpoint.core.scene.CameraPreset): Boolean {
+        if (preset.name.isBlank()) {
+            _notices.tryEmit(ViewerNotice.Error("Camera preset needs a name"))
+            return false
+        }
+        _cameraPresetSettings.value = _cameraPresetSettings.value.withCustom(preset)
+        return true
+    }
+
+    /**
+     * Deletes a custom preset by name. Built-ins cannot be deleted —
+     * returns false (plus a notice); use [resetCameraPresets] to restore
+     * a replaced default. Returns false when no custom of that name exists.
+     */
+    fun deleteCameraPreset(name: String): Boolean {
+        val settings = _cameraPresetSettings.value
+        if (settings.customs.none { it.name == name }) {
+            _notices.tryEmit(ViewerNotice.Error("Built-in camera presets can't be deleted — reset restores the defaults"))
+            return false
+        }
+        val next = settings.withoutCustom(name)
+        _cameraPresetSettings.value =
+            if (next.activeName == name) next.copy(activeName = app.linkpoint.core.scene.CameraPreset.DEFAULT_ACTIVE_NAME) else next
+        return true
+    }
+
+    /** Restores the defaults: Rear View active, no customs; re-resolves the camera at the avatar. */
+    fun resetCameraPresets() {
+        _cameraPresetSettings.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT
+        val p = _region.value?.position
+        val avatarPosition = app.linkpoint.core.scene.Vec3(
+            p?.get(0) ?: 128f, p?.get(1) ?: 128f, p?.get(2) ?: 30f,
+        )
+        _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT
+            .resolve(avatarPosition, app.linkpoint.core.scene.Quat.aroundZ(bodyYaw))
+    }
+
+    /**
+     * Replaces the live camera state (U-61, D61.3): the shell drives this
+     * for mouselook / flycam / orbit / focus changes — the shell owns the
+     * live camera, the core holds the state of record for LEAP + consumers.
+     */
+    fun updateCameraState(state: app.linkpoint.core.scene.CameraState) {
+        _cameraState.value = state
+    }
+
+    /**
+     * The LEAP `getCamera` reply for the current camera state (U-61,
+     * D61.4): `position`, `rotation` [x,y,z,w], `fov` (radians),
+     * `focus_position` — agent coordinates, reals as Double. The LEAP
+     * transport routes this to the request's `reply` pump; the transport
+     * itself does not exist in core.
+     */
+    fun leapCameraReply(): Map<String, Any?> =
+        app.linkpoint.core.scene.LeapCameraApi.getCameraReply(_cameraState.value)
+
+    /** Dispatches a LEAP-style camera request over the current state (see [LeapCameraApi.dispatch]). */
+    fun dispatchLeapCamera(api: String, op: String): Map<String, Any?>? =
+        app.linkpoint.core.scene.LeapCameraApi.dispatch(api, op, _cameraState.value)
 
     /** Animations this session started itself (startAnimation); cleared on disconnect. */
     private val ownAnimations = SynchronizedMap<Uuid, Unit>()
