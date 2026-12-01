@@ -72,6 +72,7 @@ class TextureFetcher(
     private val http: Http,
     private val scope: CoroutineScope,
     private val capability: () -> String?,
+    private val enabled: () -> Boolean = { true },
     private val maxDimension: Int = 512,
     maxConcurrent: Int = 2,
 ) {
@@ -100,8 +101,9 @@ class TextureFetcher(
 
     val pending: Int get() = cache.valuesSnapshot().count { !it.isCompleted }
 
-    /** Start the download if it has not started. Returns false while no capability is known yet. */
+    /** Start the download if it has not started. Returns false while disabled (D60.4) or while no capability is known yet. */
     fun request(id: Uuid): Boolean {
+        if (!enabled()) return false
         if (cache.containsKey(id)) return true
         val cap = capability() ?: return false
         val job = scope.async(Dispatchers.Default) {

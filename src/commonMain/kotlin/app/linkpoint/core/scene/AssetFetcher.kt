@@ -19,6 +19,7 @@ class MeshFetcher(
     private val http: Http,
     private val scope: CoroutineScope,
     private val capability: () -> String?,
+    private val enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
 ) {
     private val gate = Semaphore(maxConcurrent)
@@ -31,8 +32,9 @@ class MeshFetcher(
         return d.getCompleted().getOrNull()
     }
 
-    /** Start (or join) the download. Call every frame for visible meshes; it is cheap once started. */
+    /** Start (or join) the download. Call every frame for visible meshes; it is cheap once started. Null while disabled (D60.4) or while no capability is known yet. */
     fun request(id: Uuid): Deferred<Result<LlMesh.Decoded>>? {
+        if (!enabled()) return null
         cache[id]?.let { return it }
         val cap = capability() ?: return null
         val job = scope.async {
@@ -68,6 +70,7 @@ class MaterialFetcher(
     private val http: Http,
     private val scope: CoroutineScope,
     private val capability: () -> String?,
+    private val enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
 ) {
     private val gate = Semaphore(maxConcurrent)
@@ -80,8 +83,9 @@ class MaterialFetcher(
         return d.getCompleted().getOrNull()
     }
 
-    /** Start (or join) the download. Call every frame for visible materials; it is cheap once started. */
+    /** Start (or join) the download. Call every frame for visible materials; it is cheap once started. Null while disabled (D60.4) or while no capability is known yet. */
     fun request(id: Uuid): Deferred<Result<GltfMaterial>>? {
+        if (!enabled()) return null
         cache[id]?.let { return it }
         val cap = capability() ?: return null
         val job = scope.async {
@@ -115,6 +119,7 @@ class SculptFetcher(
     private val http: Http,
     private val scope: CoroutineScope,
     private val capability: () -> String?,
+    private val enabled: () -> Boolean = { true },
     private val maxDimension: Int = 64,
 ) {
     private val gate = Semaphore(2)
@@ -131,6 +136,7 @@ class SculptFetcher(
     }
 
     fun request(id: Uuid): Boolean {
+        if (!enabled()) return false
         if (cache.containsKey(id)) return true
         val cap = capability() ?: return false
         val job = scope.async(kotlinx.coroutines.Dispatchers.Default) {

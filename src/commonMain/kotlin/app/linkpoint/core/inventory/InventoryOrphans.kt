@@ -56,6 +56,7 @@ object InventoryOrphans {
 
     /** LLFolderType values (llfoldertype.h) the filing rules use. */
     const val FT_NONE = -1
+    const val FT_LANDMARK = 3
     const val FT_ROOT_INVENTORY = 8
     const val FT_LOST_AND_FOUND = 16
 

@@ -802,6 +802,120 @@ object Messages {
         return Outgoing(Msg.ObjectDrop, w.toByteArray(), true)
     }
 
+    /**
+     * One SurfaceInfo entry for the ObjectGrab family (template:
+     * UVCoord / STCoord / FaceIndex S32 / Position / Normal / Binormal,
+     * all LLVector3 except the face). The viewer sends exactly one entry
+     * per grab (LibreMetaverse's ClickObject does the same); a null
+     * surface sends zero entries, which the template's Variable block
+     * also allows. [faceIndex] is the prim face that was picked (0 when
+     * the click had no pick). All vectors are region-space.
+     */
+    data class GrabSurfaceInfo(
+        val uvCoord: FloatArray, val stCoord: FloatArray, val faceIndex: Int,
+        val position: FloatArray, val normal: FloatArray, val binormal: FloatArray,
+    ) {
+        init {
+            require(uvCoord.size == 3 && stCoord.size == 3 && position.size == 3 && normal.size == 3 && binormal.size == 3) {
+                "grab surface vectors are LLVector3 (3 floats each)"
+            }
+        }
+
+        companion object {
+            /** The no-pick click: all-zero vectors, face 0 (libomv's `ClickObject(localID)` default). */
+            val ZERO = GrabSurfaceInfo(
+                floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f), 0,
+                floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f),
+            )
+        }
+    }
+
+    private fun WireWriter.surfaceInfo(surface: GrabSurfaceInfo?) = apply {
+        if (surface == null) {
+            u8(0)
+        } else {
+            u8(1)
+            vec3(surface.uvCoord[0], surface.uvCoord[1], surface.uvCoord[2])
+            vec3(surface.stCoord[0], surface.stCoord[1], surface.stCoord[2])
+            s32(surface.faceIndex)
+            vec3(surface.position[0], surface.position[1], surface.position[2])
+            vec3(surface.normal[0], surface.normal[1], surface.normal[2])
+            vec3(surface.binormal[0], surface.binormal[1], surface.binormal[2])
+        }
+    }
+
+    /**
+     * Grab an object (ObjectGrab, Low 117, zerocoded in the template):
+     * AgentData + ObjectData{LocalID U32, GrabOffset LLVector3} +
+     * SurfaceInfo Variable. [grabOffset] is the region-space offset
+     * from the object's position to the grab point; Zero is what
+     * LibreMetaverse sends and what a plain click uses. The grab is
+     * held until [objectDeGrab]; a touch is grab + de-grab
+     * ([ViewerSession.touchObject]).
+     */
+    fun objectGrab(
+        agentId: Uuid, sessionId: Uuid, localId: Long,
+        grabOffset: FloatArray = floatArrayOf(0f, 0f, 0f),
+        surface: GrabSurfaceInfo? = null,
+    ): Outgoing {
+        require(grabOffset.size == 3) { "grabOffset is an LLVector3 (3 floats)" }
+        return Outgoing(
+            Msg.ObjectGrab,
+            agentData(agentId, sessionId).u32(localId)
+                .vec3(grabOffset[0], grabOffset[1], grabOffset[2])
+                .surfaceInfo(surface).toByteArray(),
+            true,
+        )
+    }
+
+    /**
+     * Move a grabbed object (ObjectGrabUpdate, Low 118, zerocoded):
+     * AgentData + ObjectData{ObjectID LLUUID, GrabOffsetInitial
+     * LLVector3, GrabPosition LLVector3, TimeSinceLast U32} +
+     * SurfaceInfo Variable. Unlike the grab itself this takes the
+     * object's full id, per the template. [timeSinceLastMs] is the
+     * milliseconds since the last update (the sim caps it at 100).
+     */
+    fun objectGrabUpdate(
+        agentId: Uuid, sessionId: Uuid, objectId: Uuid,
+        grabOffsetInitial: FloatArray, grabPosition: FloatArray, timeSinceLastMs: Long,
+        surface: GrabSurfaceInfo? = null,
+    ): Outgoing {
+        require(grabOffsetInitial.size == 3 && grabPosition.size == 3) { "grab vectors are LLVector3 (3 floats each)" }
+        return Outgoing(
+            Msg.ObjectGrabUpdate,
+            agentData(agentId, sessionId).uuid(objectId)
+                .vec3(grabOffsetInitial[0], grabOffsetInitial[1], grabOffsetInitial[2])
+                .vec3(grabPosition[0], grabPosition[1], grabPosition[2])
+                .u32(timeSinceLastMs)
+                .surfaceInfo(surface).toByteArray(),
+            true,
+        )
+    }
+
+    /**
+     * Release a grabbed object (ObjectDeGrab, Low 119, Unencoded):
+     * AgentData + ObjectData{LocalID U32} + SurfaceInfo Variable.
+     * The same surface that went out with the grab goes out here
+     * (LibreMetaverse sends the identical entry in both packets).
+     */
+    fun objectDeGrab(
+        agentId: Uuid, sessionId: Uuid, localId: Long,
+        surface: GrabSurfaceInfo? = null,
+    ) = Outgoing(
+        Msg.ObjectDeGrab,
+        agentData(agentId, sessionId).u32(localId).surfaceInfo(surface).toByteArray(),
+        true,
+    )
+
+    /**
+     * Teleport to a landmark (TeleportLandmarkRequest, Low 65): AgentData
+     * + the landmark item id. The same message with a null landmark is
+     * "home" ([teleportHome]).
+     */
+    fun teleportLandmark(agentId: Uuid, sessionId: Uuid, landmarkId: Uuid) =
+        Outgoing(Msg.TeleportLandmarkRequest, agentData(agentId, sessionId).uuid(landmarkId).toByteArray(), true)
+
     /** One item for a RezMultipleAttachmentsFromInv compound message. */
     data class RezAttachment(
         val itemId: Uuid, val ownerId: Uuid, val point: Int,

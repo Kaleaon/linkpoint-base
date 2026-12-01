@@ -25,6 +25,7 @@ class AnimationFetcher(
     private val http: Http,
     private val scope: CoroutineScope,
     private val capability: () -> String?,
+    private val enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
 ) {
     private val gate = Semaphore(maxConcurrent)
@@ -37,8 +38,9 @@ class AnimationFetcher(
         return d.getCompleted().getOrNull()
     }
 
-    /** Start (or join) the download + decode. Cheap to call repeatedly; it is a no-op once started. */
+    /** Start (or join) the download + decode. Cheap to call repeatedly; it is a no-op once started. Null while disabled (D60.4) or while no capability is known yet. */
     fun request(id: Uuid): Deferred<Result<KeyframeAnimation>>? {
+        if (!enabled()) return null
         cache[id]?.let { return it }
         val cap = capability() ?: return null
         val job = scope.async {

@@ -24,6 +24,7 @@ class SoundFetcher(
     private val http: Http,
     private val scope: CoroutineScope,
     private val capability: () -> String?,
+    private val enabled: () -> Boolean = { true },
     private val maxCacheBytes: Long = 24L * 1024 * 1024,
     private val maxBytesPerSound: Int = 4 * 1024 * 1024,
     private val retryAfterMs: Long = 30_000,
@@ -69,6 +70,7 @@ class SoundFetcher(
     override fun isReady(soundId: Uuid) = peek(soundId) != null
 
     override fun request(soundId: Uuid) {
+        if (!enabled()) return // D60.4: no-asset-fetch — no download, no cache entry.
         val cap = capability() ?: return
         val mine = CompletableDeferred<Result<Sound>>()
         // The entry is the block's return value, not an outer val

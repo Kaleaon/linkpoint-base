@@ -23,6 +23,7 @@ import app.linkpoint.core.im.parseGroupInviteBucket
 import app.linkpoint.core.im.parseTaskOfferBucket
 import app.linkpoint.core.im.toRawBytes
 import app.linkpoint.core.input.*
+import app.linkpoint.core.macro.*
 import app.linkpoint.core.mode.*
 import app.linkpoint.core.model.*
 import app.linkpoint.core.money.MoneyTransaction
@@ -239,6 +240,15 @@ class ViewerSession(
     val animesh = app.linkpoint.core.scene.AnimeshStore()
 
     /**
+     * User-driven macros (U-59, design §14): the Kotlin-native macro
+     * DSL engine. Shells load the automation script file and hand the
+     * text to [runMacro]; the `/lua` console and chat-bar prefix go
+     * through [runMacroCommand]. Callbacks registered by `on ...`
+     * lines live here until [clear] (logout).
+     */
+    val macros = MacroEngine()
+
+    /**
      * Group state beyond the membership list (U-14): notices, profiles,
      * roles, members, titles and chat sessions, fed by the group messages
      * and caps events; see [app.linkpoint.core.groups.GroupStore]. The
@@ -358,15 +368,19 @@ class ViewerSession(
 
     /** Animation asset downloads (AV-5): `.anim` files fetched by Uuid through the ViewerAsset cap. */
     val animationAssets: app.linkpoint.core.scene.AnimationFetcher =
-        app.linkpoint.core.scene.AnimationFetcher(http, scope, { _capabilities.value["ViewerAsset"] })
+        app.linkpoint.core.scene.AnimationFetcher(http, scope, { _capabilities.value["ViewerAsset"] }, { !_textModeSettings.value.noAssetFetch })
 
     /** prim.mat material asset downloads (U-29, design §6 step 2): parsed glTF materials fetched by Uuid through the ViewerAsset cap. */
     val materialFetcher: app.linkpoint.core.scene.MaterialFetcher =
-        app.linkpoint.core.scene.MaterialFetcher(http, scope, { _capabilities.value["ViewerAsset"] })
+        app.linkpoint.core.scene.MaterialFetcher(http, scope, { _capabilities.value["ViewerAsset"] }, { !_textModeSettings.value.noAssetFetch })
 
     /** Mesh asset downloads (U-30): LLMesh assets fetched by Uuid through the GetMesh2 cap (GetMesh as fallback), decoded for rigged attachments. */
     val meshFetcher: app.linkpoint.core.scene.MeshFetcher =
-        app.linkpoint.core.scene.MeshFetcher(http, scope, { _capabilities.value["GetMesh2"] ?: _capabilities.value["GetMesh"] })
+        app.linkpoint.core.scene.MeshFetcher(http, scope, { _capabilities.value["GetMesh2"] ?: _capabilities.value["GetMesh"] }, { !_textModeSettings.value.noAssetFetch })
+
+    /** Gesture asset downloads (U-60): v2 gesture assets fetched by Uuid through the ViewerAsset cap, parsed on arrival. */
+    val gestureFetcher: app.linkpoint.core.scene.GestureFetcher =
+        app.linkpoint.core.scene.GestureFetcher(http, scope, { _capabilities.value["ViewerAsset"] }, { !_textModeSettings.value.noAssetFetch })
 
     /** Outbound ModifyMaterialParams writes (U-29, design §6 step 7): queued updates flushed as one LLSD array per POST. */
     val materialWriter: app.linkpoint.core.scene.MaterialWriter =
@@ -499,6 +513,31 @@ class ViewerSession(
     private val _animeshSettings = MutableStateFlow(AnimeshSettings.DEFAULT)
     val animeshSettings: StateFlow<AnimeshSettings> get() = _animeshSettings
 
+    /** The macro settings (U-59); per-account preference, NOT cleared on connect/disconnect. */
+    private val _macroSettings = MutableStateFlow(MacroSettings.DEFAULT)
+    val macroSettings: StateFlow<MacroSettings> get() = _macroSettings
+
+    /** The text-mode settings (U-60, D60.4); per-account preference, NOT cleared on connect/disconnect. */
+    private val _textModeSettings = MutableStateFlow(app.linkpoint.core.mode.TextModeSettings.DEFAULT)
+    val textModeSettings: StateFlow<app.linkpoint.core.mode.TextModeSettings> get() = _textModeSettings
+
+    /** The RLVa enforcement gate (U-59, D59.2) — U-42 plugs the real gate here later; allow-all until then. */
+    private var macroEnforcement: MacroEnforcement = AllowAllMacroEnforcement
+
+    /** The macro engine's view of this session's action surface (D59.8). */
+    private val macroActions = object : MacroActions {
+        override suspend fun say(text: String, chatType: Int) = sendChat(text, chatType)
+        override suspend fun im(toId: Uuid, text: String) = sendInstantMessage(toId, text)
+        override suspend fun teleport(region: String, x: Float, y: Float, z: Float) =
+            this@ViewerSession.teleport(region, x, y, z)
+        override suspend fun teleportHome() = this@ViewerSession.teleportHome()
+        override suspend fun sit() = sitOnGround()
+        override suspend fun stand() = standUp()
+        override suspend fun moveItem(itemId: Uuid, folderId: Uuid, newName: String) =
+            moveInventoryItem(itemId, folderId, newName)
+        override fun log(text: String) { /* the run result carries the log; nothing to surface here */ }
+    }
+
     /** The region's reported complexity per avatar id (AvatarRenderInfo GET). */
     private val _reportedComplexity = MutableStateFlow<Map<Uuid, Int>>(emptyMap())
     val reportedComplexity: StateFlow<Map<Uuid, Int>> get() = _reportedComplexity
@@ -591,7 +630,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
+        _chat.value = emptyList(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); gestureFetcher.clear(); ownAnimations.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
         _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
@@ -2027,6 +2066,222 @@ class ViewerSession(
     fun sendOwnAnimations(toggles: List<AoToggle>) {
         if (toggles.isEmpty()) return
         circuit?.send(Messages.agentAnimation(agentId, sessionId, toggles.map { it.animationId to it.start }))
+    }
+
+    // ------------------------------------------------------------------
+    // Text-only client mode (U-60) — the session verbs a text shell
+    // needs: touch / grab, landmarks, animation + gesture playback,
+    // and the no-asset-fetch option. The shells themselves (native
+    // SwiftUI text shell, Kotlin/JVM CLI shell) are shell-side.
+    // ------------------------------------------------------------------
+
+    /** Replaces the text-mode settings (per-account preference; the shell persists them). */
+    fun updateTextModeSettings(settings: TextModeSettings) {
+        _textModeSettings.value = settings
+    }
+
+    /** Animations this session started itself (startAnimation); cleared on disconnect. */
+    private val ownAnimations = SynchronizedMap<Uuid, Unit>()
+
+    /** The gesture player's view of this session's action surface (D60.3). */
+    private val gesturePlayer = app.linkpoint.core.scene.GesturePlayer(object : app.linkpoint.core.scene.GestureActions {
+        override suspend fun startAnimation(id: Uuid) {
+            this@ViewerSession.startAnimation(id)
+        }
+
+        override suspend fun stopAnimation(id: Uuid) {
+            this@ViewerSession.stopAnimation(id)
+        }
+
+        override suspend fun say(text: String) {
+            sendChat(text, 1, 0)
+        }
+
+        override suspend fun triggerSound(id: Uuid) {
+            val p = _region.value?.position
+            val at = if (p != null) app.linkpoint.core.scene.Vec3(p[0], p[1], p[2])
+                else app.linkpoint.core.scene.Vec3(0f, 0f, 0f)
+            _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Trigger(id, agentId, agentId, at, 1f))
+        }
+
+        override suspend fun sleepMs(ms: Long) {
+            delay(ms)
+        }
+
+        override fun isAnimationPlaying(id: Uuid): Boolean =
+            id in animationOverride.signaledIds || id in animationOverride.playing ||
+                ownAnimations.keysSnapshot().contains(id)
+    })
+
+    /**
+     * Touches an object (U-60, ObjectGrab + ObjectDeGrab): the
+     * LibreMetaverse ClickObject shape — a grab with the given surface,
+     * then the matching de-grab 50 ms later, both on the live circuit.
+     * Fire-and-forget (launched in the session scope); the default
+     * surface is one zeroed entry, exactly libomv's `ClickObject(localID)`.
+     */
+    fun touchObject(localId: Long, surface: Messages.GrabSurfaceInfo? = Messages.GrabSurfaceInfo.ZERO) {
+        requireConnected()
+        scope.launch {
+            circuit?.send(Messages.objectGrab(agentId, sessionId, localId, surface = surface))
+            delay(50)
+            circuit?.send(Messages.objectDeGrab(agentId, sessionId, localId, surface))
+        }
+    }
+
+    /**
+     * Grabs an object and holds it (U-60, ObjectGrab, Low 117):
+     * [grabOffset] is the region-space offset from the object's
+     * position to the grab point (Zero for a plain grab). The grab is
+     * held until [releaseGrab]; drag updates go through
+     * [moveGrabbedObject].
+     */
+    fun grabObject(localId: Long, grabOffset: FloatArray? = null, surface: Messages.GrabSurfaceInfo? = Messages.GrabSurfaceInfo.ZERO) {
+        requireConnected()
+        circuit?.send(Messages.objectGrab(agentId, sessionId, localId, grabOffset ?: floatArrayOf(0f, 0f, 0f), surface))
+    }
+
+    /**
+     * Moves a grabbed object (U-60, ObjectGrabUpdate, Low 118): takes
+     * the object's full id, per the template (the shell resolves the
+     * local id via SceneStore). [timeSinceLastMs] is the milliseconds
+     * since the last update (the sim caps it at 100).
+     */
+    fun moveGrabbedObject(objectId: Uuid, grabOffsetInitial: FloatArray, grabPosition: FloatArray, timeSinceLastMs: Long, surface: Messages.GrabSurfaceInfo? = Messages.GrabSurfaceInfo.ZERO) {
+        requireConnected()
+        circuit?.send(Messages.objectGrabUpdate(agentId, sessionId, objectId, grabOffsetInitial, grabPosition, timeSinceLastMs, surface))
+    }
+
+    /**
+     * Releases a grabbed object (U-60, ObjectDeGrab, Low 119): the
+     * same surface that went out with the grab goes out here.
+     */
+    fun releaseGrab(localId: Long, surface: Messages.GrabSurfaceInfo? = Messages.GrabSurfaceInfo.ZERO) {
+        requireConnected()
+        circuit?.send(Messages.objectDeGrab(agentId, sessionId, localId, surface))
+    }
+
+    /** The Landmarks system folder's id, or null until inventory knows it. */
+    fun landmarksFolderId(): Uuid? =
+        _inventory.value.folders.values.firstOrNull { it.typeDefault == InventoryOrphans.FT_LANDMARK }?.id
+
+    /**
+     * Creates a landmark at the agent's current position (U-60):
+     * CreateInventoryItem (Low 305) with Type = AT_LANDMARK (3) and
+     * InvType = IT_LANDMARK (3) into the Landmarks folder, TransactionID
+     * all-zero — the simulator builds the landmark asset from where the
+     * agent stands (Lumiya's DoCreateNewLandmark), so no asset data and
+     * no position are sent. Returns true on send, false when the folder
+     * is not known yet (the shell fetches inventory first) or the name
+     * is blank. The created item's id is sim-assigned and arrives via
+     * UpdateCreateInventoryItem / the folder's next fetch — never invented.
+     */
+    fun createLandmark(name: String, description: String = ""): Boolean {
+        requireConnected()
+        val folder = landmarksFolderId() ?: run {
+            _notices.tryEmit(ViewerNotice.Error("The Landmarks folder is not known yet — fetch inventory first"))
+            return false
+        }
+        val n = name.trim()
+        if (n.isEmpty()) return false
+        circuit?.send(
+            Messages.createInventoryItem(agentId, sessionId, folder, Uuid.ZERO, 0x7FFFFFFF, 3, 3, 0, n, description),
+        )
+        return true
+    }
+
+    /** The landmarks in the Landmarks folder, from inventory state (empty until the shell fetches it). */
+    fun landmarks(): List<InventoryItem> {
+        val folder = landmarksFolderId() ?: return emptyList()
+        return _inventory.value.items[folder].orEmpty()
+    }
+
+    /** Teleports to a landmark by its inventory item id (U-60, TeleportLandmarkRequest, Low 65). */
+    fun teleportToLandmark(landmarkId: Uuid) {
+        requireConnected()
+        circuit?.send(Messages.teleportLandmark(agentId, sessionId, landmarkId))
+    }
+
+    /**
+     * Starts an animation on our own avatar (U-60): one AgentAnimation
+     * toggle out (the same batched codec the AO engine uses). The
+     * animation is remembered in [ownAnimations] so [stopAllAnimations]
+     * can stop it later.
+     */
+    fun startAnimation(animId: Uuid) {
+        requireConnected()
+        ownAnimations.putIfAbsent(animId, Unit)
+        sendOwnAnimations(listOf(AoToggle(animId, true)))
+    }
+
+    /** Stops an animation on our own avatar (U-60): one AgentAnimation toggle out. */
+    fun stopAnimation(animId: Uuid) {
+        requireConnected()
+        ownAnimations.remove(animId)
+        sendOwnAnimations(listOf(AoToggle(animId, false)))
+    }
+
+    /**
+     * Stops every animation on our own avatar (U-60, Radegast's "stop
+     * all animations"): one batched AgentAnimation with an off toggle
+     * for each animation we started, each AO animation currently
+     * playing, and each animation the sim last signaled. A pulse, not
+     * an AO disable — the AO engine re-asserts its animations on the
+     * next motion signal.
+     */
+    fun stopAllAnimations() {
+        requireConnected()
+        val ids = (ownAnimations.keysSnapshot() + animationOverride.playing + animationOverride.signaledIds).toSet()
+        if (ids.isEmpty()) return
+        sendOwnAnimations(ids.map { AoToggle(it, false) })
+        ownAnimations.clear()
+    }
+
+    /**
+     * Plays a gesture by its inventory item id (U-60): resolves the
+     * item to its asset id, fetches the v2 asset through the ViewerAsset
+     * cap, and plays it in the session scope. Returns true when the
+     * playback started, false (plus a notice) when the item is not in
+     * the loaded inventory or has no asset id. A fetch failure is
+     * reported the same way; the play itself runs asynchronously.
+     */
+    fun playGesture(itemId: Uuid): Boolean {
+        requireConnected()
+        val item = _inventory.value.items.values.flatten().firstOrNull { it.id == itemId }
+            ?: run {
+                _notices.tryEmit(ViewerNotice.Error("That gesture is not in the loaded inventory"))
+                return false
+            }
+        val assetId = item.assetId ?: run {
+            _notices.tryEmit(ViewerNotice.Error("That gesture has no asset to play"))
+            return false
+        }
+        return playGestureAsset(assetId)
+    }
+
+    /**
+     * Plays a gesture by its asset id (U-60): fetches the v2 asset and
+     * plays it in the session scope. Returns false when the fetch cannot
+     * start (no-asset-fetch is on, or no ViewerAsset cap yet).
+     */
+    fun playGestureAsset(assetId: Uuid): Boolean {
+        requireConnected()
+        val deferred = gestureFetcher.request(assetId) ?: return false
+        scope.launch {
+            try {
+                val gesture = runCatching { deferred.await().getOrNull() }.getOrNull()
+                if (gesture == null) {
+                    _notices.tryEmit(ViewerNotice.Error("Could not fetch that gesture"))
+                    return@launch
+                }
+                gesturePlayer.play(gesture)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notices.tryEmit(ViewerNotice.Error("Could not play that gesture: ${e.message}"))
+            }
+        }
+        return true
     }
 
     /**
@@ -4575,6 +4830,43 @@ class ViewerSession(
         return true
     }
 
+    // ---- User-driven macros (U-59, design §14) ----
+
+    /** Replaces the macro settings (per-account preference; the shell persists them). */
+    fun updateMacroSettings(settings: MacroSettings) {
+        _macroSettings.value = settings
+    }
+
+    /** Installs the RLVa enforcement gate (D59.2) — U-42 plugs the real gate here later. */
+    fun setMacroEnforcement(enforcement: MacroEnforcement) {
+        macroEnforcement = enforcement
+    }
+
+    /**
+     * Runs macro [text] to completion from [source] (D59.8): the
+     * automation script file (LOCAL_FILE), the `/lua` console
+     * (CONSOLE), a chat-bar line (CHAT_LINE), or a shell UI action
+     * (UI_CALLBACK). Parse errors, budget exhaustion, denials, and
+     * action failures all come back in the result — nothing throws
+     * out of here except a cancelled scope.
+     */
+    suspend fun runMacro(text: String, source: MacroSource = MacroSource.CONSOLE): MacroRunResult =
+        macros.executeText(text, source, macroActions, _macroSettings.value, macroEnforcement)
+
+    /**
+     * Runs one `/lua ...` line from [source] — the console, the
+     * chat bar, or an in-world object via `llOwnerSay` (LSL). The
+     * configured command prefix is stripped when present; the rest is
+     * one command or one `on` registration. LSL lines are refused
+     * while the channel is OFF (D59.3).
+     */
+    suspend fun runMacroCommand(line: String, source: MacroSource): MacroRunResult {
+        val settings = _macroSettings.value
+        val prefix = if (source == MacroSource.LSL) settings.lslCommandPrefix else settings.commandPrefix
+        val body = line.trim().removePrefix(prefix).trim()
+        return macros.executeText(body, source, macroActions, settings, macroEnforcement)
+    }
+
     private fun applyViewerMode(state: ViewerModeState) {
         val changed = state.mode != _viewerMode.value.mode
         _viewerMode.value = state
@@ -4680,5 +4972,13 @@ class ViewerSession(
     private fun requireConnected() = check(_state.value == ConnectionState.CONNECTED) { "Not connected to Second Life" }
     private fun nextId() = ids.getAndIncrement()
     private fun system(text: String) = addChat(ChatEntry(nextId(), ChatKind.SYSTEM, null, "System", text, 1, null, false, clock()))
-    private fun addChat(e: ChatEntry) { _chat.update { (it + e).takeLast(1000) } }
+    private fun addChat(e: ChatEntry) {
+        _chat.update { (it + e).takeLast(1000) }
+        // U-59 (D59.7): inbound chat/IM lines fire `on chat` / `on im`
+        // macro callbacks. Outbound, SYSTEM, and history rows never
+        // fire — a macro must not trigger itself.
+        if (e.kind != ChatKind.SYSTEM && !e.outgoing && !e.history) {
+            scope.launch { macros.fire(e, macroActions, _macroSettings.value, macroEnforcement) }
+        }
+    }
 }
