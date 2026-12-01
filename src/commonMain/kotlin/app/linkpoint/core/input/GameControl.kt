@@ -45,7 +45,7 @@ import kotlinx.datetime.Clock
  * - Per-platform adapters (iOS GameController framework, Android gamepad APIs,
  *   PC XInput-or-SDL) are shell-side. This file is the seam they feed:
  *   canonical axes in SDL convention + canonical buttons.
- * - There is no camera model in core, so turn/look amplitudes and the flycam
+ * - There is a camera model in core (`scene/Camera.kt`, U-61), so turn/look amplitudes and the flycam
  *   channels are EXPOSED (on [GameControlActions] / the session surface) for
  *   shells to consume; the server-side turn comes from the YAW/PITCH control
  *   flags. bodyYaw is not integrated from yaw amplitude here — that needs a

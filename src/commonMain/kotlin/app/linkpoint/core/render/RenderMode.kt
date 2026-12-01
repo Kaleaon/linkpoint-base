@@ -329,8 +329,8 @@ fun updateImpostorRendering(maxNonImpostorsSetting: Int): Pair<Int, Boolean> {
  * affect animeshes, so the only-myself filter must not either.
  * [visibilityRank] is the shell-supplied visibility rank (self = 1;
  * visible avatars 2, 3, 4… in instance order; invisible avatars
- * `maxNonImpostors × 5`) — the core has no camera model (U-61), so
- * the shell owns the rank.
+ * `maxNonImpostors × 5`) — the core's camera model (U-61) does not
+ * carry a visibility rank, so the shell owns the rank.
  */
 fun decideRender(
     inputs: RenderDecisionInputs,

@@ -2,6 +2,7 @@ package app.linkpoint.core.scene
 
 import app.linkpoint.core.mode.CameraOffset
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.sqrt
 
 /**
@@ -58,10 +59,10 @@ import kotlin.math.sqrt
  * the Kokua dev tree has no `app_settings/camera` directory, no
  * `llfloatercamerapresets.cpp`, and zero "Nearer" code-search hits, so
  * their values are not in this chunk; a follow-up pins them from a
- * Kokua 6.4.2-era tree or RLV defaults. The orbit controller is U-66's
- * job ([CameraMode.Orbit] exists as a mode value only). The LEAP
- * transport (child process, stdin/stdout LLSD pumps) does not exist in
- * core — [LeapCameraApi] is the compatibility read-out surface.
+ * Kokua 6.4.2-era tree or RLV defaults. The orbit controller is
+ * [OrbitController] (U-66). The LEAP transport (child process,
+ * stdin/stdout LLSD pumps) does not exist in core — [LeapCameraApi] is
+ * the compatibility read-out surface.
  */
 
 /** Which camera mode the camera is in. Mouselook is a mode, not a preset (D56.4). */
@@ -72,7 +73,7 @@ enum class CameraMode {
     Mouselook,
     /** Free-fly camera (not attached to the avatar). */
     Flycam,
-    /** Orbit camera around a focus point — controller is U-66's job. */
+    /** Orbit camera around a focus point — see [OrbitController] (U-66). */
     Orbit,
 }
 
@@ -134,7 +135,54 @@ data class CameraState(
                 }
             }
         }
+
+        /**
+         * The zero-roll look-at with [rollRadians] composed onto it
+         * (U-66, F368.4 — Aurora's Director keyframes keep "the full
+         * rotation with its roll"): a roll quaternion about the view
+         * forward axis, applied after the look-at. Roll 0 reproduces
+         * [lookAt] exactly. The roll never changes the forward
+         * direction — it rotates the up around it.
+         */
+        fun lookAt(eye: Vec3, target: Vec3, rollRadians: Float): Quat {
+            val base = lookAt(eye, target)
+            if (rollRadians == 0f) return base
+            val forward = base.rotate(Vec3(1f, 0f, 0f))
+            return Quat.aroundAxis(forward, rollRadians) * base
+        }
     }
+
+    /**
+     * Returns this state with [rollRadians] composed onto its rotation
+     * (U-66): the view turns around its own forward axis; position,
+     * focus and fov are unchanged.
+     */
+    fun withRoll(rollRadians: Float): CameraState {
+        if (rollRadians == 0f) return this
+        val forward = rotation.rotate(Vec3(1f, 0f, 0f))
+        return copy(rotation = Quat.aroundAxis(forward, rollRadians) * rotation)
+    }
+
+    /** The state's roll around its view-forward axis, in radians (U-66; 0 for a zero-roll look-at). */
+    fun rollRadians(): Float = rollOf(rotation)
+}
+
+/**
+ * The roll of a camera rotation around its view-forward axis, in
+ * radians (U-66, D66.15): the angle between the world-up projected
+ * onto the plane perpendicular to the forward direction and the
+ * rotation's own up projected the same way. Positive = right-hand
+ * rotation about the forward axis. Round-trips
+ * `CameraState.lookAt(eye, target, roll)` for non-vertical views.
+ */
+fun rollOf(rotation: Quat): Float {
+    val forward = rotation.rotate(Vec3(1f, 0f, 0f)).normalized()
+    val up = rotation.rotate(Vec3(0f, 0f, 1f))
+    val worldUp = if (abs(forward.z) > 0.999f) Vec3(0f, 1f, 0f) else Vec3(0f, 0f, 1f)
+    val ref = (worldUp - forward * forward.dot(worldUp)).normalized()
+    val measured = (up - forward * forward.dot(up)).normalized()
+    val cross = ref.cross(measured)
+    return atan2(cross.dot(forward), ref.dot(measured))
 }
 
 /**

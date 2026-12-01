@@ -202,10 +202,10 @@ object CmdLine {
 
     /**
      * A camera copy/paste spec: `x,y,z|x,y,z|roll` (Firestorm's
-     * `pos|focus|roll`). Roll is always 0 in Linkpoint's camera model
-     * (U-61's [CameraState] has no roll — its `lookAt` never rolls),
-     * so `cpcampos` reports 0 and `pstcampos` ignores the roll
-     * component; both are recorded, not silently dropped.
+     * `pos|focus|roll`). Roll is the live view's roll around its
+     * forward axis (U-66: [CameraState.lookAt] takes a roll and
+     * [CameraState.withRoll] composes one) — `cpcampos` reports it and
+     * `pstcampos` applies it onto the resolved preset.
      */
     data class CameraSpec(
         val position: Triple<Float, Float, Float>,

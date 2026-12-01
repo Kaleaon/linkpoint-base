@@ -569,6 +569,51 @@ class ViewerSession(
     private val _cameraState = MutableStateFlow(app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE)
     val cameraState: StateFlow<app.linkpoint.core.scene.CameraState> get() = _cameraState
 
+    /** The Director track published by the shell (U-66, the document); the machine plays a snapshot of it. Cleared on disconnect. */
+    private val _directorTrack = MutableStateFlow<app.linkpoint.core.scene.DirectorTrack?>(null)
+    val directorTrack: StateFlow<app.linkpoint.core.scene.DirectorTrack?> get() = _directorTrack
+
+    /** The Director playback state (U-66): idle / delay / playing / stop-hold / end-hold. */
+    private val _directorState = MutableStateFlow(app.linkpoint.core.scene.DirectorPlaybackState.IDLE)
+    val directorState: StateFlow<app.linkpoint.core.scene.DirectorPlaybackState> get() = _directorState
+
+    /**
+     * The Director lock resolver (U-66, D66.14): avatar joints resolve to
+     * the avatar's root position + the joint's rest offset from the
+     * skeleton chain, rotated by body yaw; objects resolve to their scene
+     * position. A worn body counts as its wearer — the SHELL maps an
+     * attachment click to the wearer before building the lock target; the
+     * core never looks a name up. Null when the target is gone (the
+     * segment plays free, never aborts).
+     */
+    private val directorLockResolver = object : app.linkpoint.core.scene.DirectorLockResolver {
+        override fun resolveTarget(target: app.linkpoint.core.scene.DirectorLockTarget): app.linkpoint.core.scene.Vec3? {
+            return when (target.kind) {
+                app.linkpoint.core.scene.DirectorLockTarget.Kind.OBJECT ->
+                    scene.findByFullId(target.id)?.position
+                app.linkpoint.core.scene.DirectorLockTarget.Kind.AVATAR -> {
+                    val joint = target.joint ?: return null
+                    val root = avatarRootPosition(target.id) ?: return null
+                    val offset = target.jointWorldOffset()
+                    root + app.linkpoint.core.scene.Quat.aroundZ(bodyYaw).rotate(offset)
+                }
+            }
+        }
+
+        /** v1: no dance-state signal exists in core (follow-up) — the lock always smooths at 0.15 s. */
+        override fun isDancing(target: app.linkpoint.core.scene.DirectorLockTarget): Boolean = false
+    }
+
+    /** The Director playback machine (U-66): track + sampler + pace + lock + RLVa gate + frame clock. */
+    private val directorMachine = app.linkpoint.core.scene.DirectorPlaybackMachine(
+        clock = app.linkpoint.core.scene.DirectorClock { clock() },
+        enforcement = { macroEnforcement },
+        lockResolver = directorLockResolver,
+    )
+
+    /** The ticker driving the playback machine (~33 ms while active). */
+    private var directorTicker: Job? = null
+
     /** The RLVa enforcement gate (U-59, D59.2) — U-42 plugs the real gate here later; allow-all until then. */
     private var macroEnforcement: MacroEnforcement = AllowAllMacroEnforcement
 
@@ -678,7 +723,7 @@ class ViewerSession(
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
-        _chat.value = emptyList(); _filterLog.value = emptyList(); drawDistanceOverrideMeters = null; bandwidthKbps = defaultBandwidthKbps(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); gestureFetcher.clear(); ownAnimations.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions(); _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE
+        _chat.value = emptyList(); _filterLog.value = emptyList(); drawDistanceOverrideMeters = null; bandwidthKbps = defaultBandwidthKbps(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); gestureFetcher.clear(); ownAnimations.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions(); _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE; directorMachine.reset(); _directorTrack.value = null; _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE; directorTicker?.cancel(); directorTicker = null
         _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
@@ -760,6 +805,9 @@ class ViewerSession(
     }
 
     fun startTeleportSession(destination: String): TeleportSessionState {
+        // U-66 (D66.1): a teleport ends Director playback — positions are
+        // global, and the camera returns to its pre-play view.
+        endDirectorPlayback()
         val state = TeleportSessionState(
             active = true,
             destination = destination,
@@ -1277,7 +1325,12 @@ class ViewerSession(
                 }
             }
             is Incoming.AgentMovementComplete -> {
+                val oldHandle = _region.value?.handle ?: 0L
                 _region.update { RegionInfo(it?.name, it?.access, m.regionHandle, m.position, it?.waterHeight, it?.terrain, it?.simOwner, it?.isEstateManager ?: false) }
+                // U-66 (D66.1): a region crossing ends Director playback.
+                // The initial login (old handle 0) also lands here, when
+                // nothing plays — the call is a no-op then.
+                if (m.regionHandle != 0L && m.regionHandle != oldHandle) endDirectorPlayback()
                 movementDone?.complete(Unit)
                 sendAgentUpdate()
                 completeTeleportSession(_region.value?.name)
@@ -2460,6 +2513,152 @@ class ViewerSession(
     /** Dispatches a LEAP-style camera request over the current state (see [LeapCameraApi.dispatch]). */
     fun dispatchLeapCamera(api: String, op: String): Map<String, Any?>? =
         app.linkpoint.core.scene.LeapCameraApi.dispatch(api, op, _cameraState.value)
+
+    // ---- Director (U-66) ----
+
+    /**
+     * Publishes a Director track (the document). The track is validated
+     * first; an invalid track is rejected with a notice and nothing
+     * changes. Publishing while playing stops playback and returns the
+     * camera to its pre-play view (D66.22) — the playing snapshot is
+     * always the current document.
+     */
+    fun setDirectorTrack(track: app.linkpoint.core.scene.DirectorTrack): Boolean {
+        if (!track.isValid()) {
+            _notices.tryEmit(ViewerNotice.Error("Director track is not valid: ${track.validate().firstOrNull()}"))
+            return false
+        }
+        directorMachine.setTrack(track)?.let { _cameraState.value = it }
+        _directorTrack.value = track
+        _directorState.value = directorMachine.state
+        return true
+    }
+
+    /**
+     * Captures a keyframe from the live camera at [timeSeconds] (D66.16:
+     * the U-65 CmdLine `pos|focus|roll` spec — [DirectorKeyframe.fromCameraState]).
+     * The first keyframe stays at 0 and a capture never lands past a
+     * neighbour (the track validates). Publishing stops playback
+     * (D66.22); the captured frame is in the document for the next play.
+     */
+    fun captureDirectorKeyframe(timeSeconds: Double, durationSeconds: Double = app.linkpoint.core.scene.DirectorKeyframe.DEFAULT_SEGMENT_SECONDS): Boolean {
+        val track = _directorTrack.value ?: run {
+            _notices.tryEmit(ViewerNotice.Error("No Director track"))
+            return false
+        }
+        val keyframe = app.linkpoint.core.scene.DirectorKeyframe.fromCameraState(_cameraState.value, timeSeconds, durationSeconds)
+        val next = track.addKeyframe(keyframe, timeSeconds)
+        if (!next.isValid()) {
+            _notices.tryEmit(ViewerNotice.Error("Keyframe at $timeSeconds s is not valid: ${next.validate().firstOrNull()}"))
+            return false
+        }
+        return setDirectorTrack(next)
+    }
+
+    /** Starts playback of the published track from the current camera view (2 s delay holding the first view, D66.8's RLVa gate inside). */
+    fun playDirectorTrack(loop: Boolean = false, startDelayMs: Long = app.linkpoint.core.scene.DirectorPlaybackMachine.DEFAULT_START_DELAY_MS): Boolean {
+        val track = _directorTrack.value ?: run {
+            _notices.tryEmit(ViewerNotice.Error("No Director track"))
+            return false
+        }
+        directorMachine.setTrack(track)?.let { _cameraState.value = it }
+        if (!directorMachine.play(_cameraState.value, loop, startDelayMs)) {
+            _notices.tryEmit(ViewerNotice.Error(directorMachine.lastDenial ?: "Director track is not valid"))
+            return false
+        }
+        _directorState.value = directorMachine.state
+        ensureDirectorTicker()
+        return true
+    }
+
+    /** Ends playback (Escape) and returns the camera to its pre-play view. */
+    fun stopDirectorPlayback() {
+        directorMachine.stop()?.let { _cameraState.value = it }
+        _directorState.value = directorMachine.state
+    }
+
+    /**
+     * Scrubs to [timeSeconds] (RLVa-gated) and publishes the sampled
+     * view when idle. When playing, the scrub re-anchors the playing
+     * track at the new time and the ticker keeps it moving.
+     */
+    fun scrubDirectorTo(timeSeconds: Double): Boolean {
+        if (directorMachine.track == null) {
+            val track = _directorTrack.value ?: return false
+            directorMachine.setTrack(track)
+        }
+        val frame = directorMachine.scrubTo(timeSeconds, _cameraState.value) ?: run {
+            directorMachine.lastDenial?.let { _notices.tryEmit(ViewerNotice.Error(it)) }
+            return false
+        }
+        _cameraState.value = frame
+        _directorState.value = directorMachine.state
+        ensureDirectorTicker()
+        return true
+    }
+
+    /** Resumes from a stop-hold (the keyframe's hold is over; playback continues from the next segment). */
+    fun resumeDirectorPlayback(): Boolean {
+        if (!directorMachine.resume()) return false
+        _directorState.value = directorMachine.state
+        ensureDirectorTicker()
+        return true
+    }
+
+    /**
+     * Sets the live lock (U-66 (11)): with no keyframe, the user's own
+     * camera follows [target] (avatar joint / object) with 0.15 s
+     * smoothing; null clears it. RLVa-gated; a denial leaves the
+     * previous lock untouched.
+     */
+    fun setDirectorLiveLock(target: app.linkpoint.core.scene.DirectorLockTarget?): Boolean {
+        if (!directorMachine.setLiveLock(target)) {
+            directorMachine.lastDenial?.let { _notices.tryEmit(ViewerNotice.Error(it)) }
+            return false
+        }
+        _directorState.value = directorMachine.state
+        if (target != null) ensureDirectorTicker()
+        return true
+    }
+
+    /**
+     * The recorder seam (U-66 (10), D66.6): the frame index the shell's
+     * encoder should stamp at [nowMs] for [fps], or -1 when nothing is
+     * playing. The core paces frames in real time; a late frame is
+     * repeated, never skipped.
+     */
+    fun directorFrameIndexAt(nowMs: Long, fps: Int): Long = directorMachine.frameIndexAt(nowMs, fps)
+
+    /** Ends Director playback for a teleport / region crossing (D66.1) and returns the camera to its pre-play view. */
+    private fun endDirectorPlayback() {
+        directorMachine.endForTeleport()?.let { _cameraState.value = it }
+        _directorState.value = directorMachine.state
+    }
+
+    /** Starts the ~33 ms ticker while the machine is active or a live lock is set; it stops itself when both end. */
+    private fun ensureDirectorTicker() {
+        if (directorTicker?.isActive == true) return
+        directorTicker = scope.launch {
+            while (currentCoroutineContext().isActive) {
+                val next = directorMachine.tick(_cameraState.value)
+                if (next != null) _cameraState.value = next
+                _directorState.value = directorMachine.state
+                if (!directorMachine.isActive && directorMachine.liveLock() == null) break
+                delay(33)
+            }
+            directorTicker = null
+        }
+    }
+
+    /** An avatar's root (region) position: self from the region record, others from the nearby list. */
+    private fun avatarRootPosition(id: Uuid): app.linkpoint.core.scene.Vec3? {
+        if (id == agentId) {
+            val p = _region.value?.position ?: return null
+            return app.linkpoint.core.scene.Vec3(p[0], p[1], p[2])
+        }
+        val n = _nearby.value.firstOrNull { it.id == id } ?: return null
+        return app.linkpoint.core.scene.Vec3(n.x.toFloat(), n.y.toFloat(), n.z.toFloat())
+    }
 
     /** Animations this session started itself (startAnimation); cleared on disconnect. */
     private val ownAnimations = SynchronizedMap<Uuid, Unit>()
@@ -4909,6 +5108,7 @@ class ViewerSession(
         _avatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _loginFirstLogin.value = null // U-56: per-login; the mode state itself survives (per-account preference).
         jobs.forEach { it.cancel() }; jobs.clear()
+        directorTicker?.cancel(); directorTicker = null; directorMachine.reset(); _directorTrack.value = null; _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE
         chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear()
         capsJob?.cancel()
         circuitJobs.forEach { it.cancel() }; circuitJobs.clear()
@@ -5649,7 +5849,7 @@ class ViewerSession(
                 val state = _cameraState.value
                 CmdLineResult.Consumed(CmdLine.formatCameraSpec(
                     Triple(state.position.x, state.position.y, state.position.z),
-                    Triple(state.focus.x, state.focus.y, state.focus.z), 0f,
+                    Triple(state.focus.x, state.focus.y, state.focus.z), state.rollRadians(),
                 ))
             }
             CmdLine.Command.CAMERA_PASTE -> {
@@ -5657,8 +5857,9 @@ class ViewerSession(
                 val avatarPos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
                 // Invert U-61's resolve: focus offset = yaw^-1 * (focus - avatar),
                 // camera offset = yaw^-1 * (position - focus), at zoom 1 / scale 1.
-                // Roll is always 0 in Linkpoint's camera model — the
-                // pasted roll is recorded, not applied (D65.9's note).
+                // Roll is applied onto the resolved preset (U-66, D66.15 —
+                // the D65.9 "recorded, not applied" note is superseded:
+                // the preset carries no roll, the live state does).
                 val inverse = Quat.aroundZ(bodyYaw).inversed()
                 val focusVec = Vec3(spec.focus.first, spec.focus.second, spec.focus.third)
                 val positionVec = Vec3(spec.position.first, spec.position.second, spec.position.third)
@@ -5674,6 +5875,7 @@ class ViewerSession(
                 )
                 saveCameraPreset(preset)
                 applyCameraPreset("CmdLine")
+                if (spec.roll != 0f) _cameraState.value = _cameraState.value.withRoll(spec.roll)
                 CmdLineResult.Consumed("Camera set to $args")
             }
             CmdLine.Command.DICE -> {
@@ -5803,7 +6005,12 @@ class ViewerSession(
     /** Keep the camera at our avatar so the simulator streams the objects around us. */
     private fun sendAgentUpdate(extraFlags: Long = 0L) {
         val p = _region.value?.position
-        val x = p?.get(0) ?: 128f; val y = p?.get(1) ?: 128f; val z = p?.get(2) ?: 30f
+        // U-66 (D66.9): while the Director plays, the camera centre follows
+        // the playback camera (the official viewer's AgentUpdate behaviour —
+        // the sim streams objects around the view, so a far-flung keyframe
+        // still streams); otherwise the avatar position, unchanged.
+        val cam = if (directorMachine.isActive) _cameraState.value.position else null
+        val x = cam?.x ?: p?.get(0) ?: 128f; val y = cam?.y ?: p?.get(1) ?: 128f; val z = cam?.z ?: p?.get(2) ?: 30f
         // U-56: the far value is the active mode's draw distance — the
         // sim streams against it, so a simplified short draw distance
         // must flow through here or the sim keeps sending the full set.
