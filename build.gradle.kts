@@ -83,11 +83,40 @@ kotlin {
         val posixMain by creating {
             dependsOn(nativeMain)
         }
-        val appleMain by getting {
+        // appleMain / linuxMain are hierarchy intermediates, not target
+        // leaf sets — like nativeMain they are not auto-registered here
+        // (Appetize CI run #6, 2026-12-01: "KotlinSourceSet with name
+        // 'appleMain' not found"), so create them explicitly.
+        val appleMain by creating {
             dependsOn(posixMain)
         }
-        val linuxMain by getting {
+        val linuxMain by creating {
             dependsOn(posixMain)
+        }
+        // Without the default hierarchy template applying, the per-target
+        // leaf sets would depend only on commonMain and never see the
+        // nativeMain/posixMain/appleMain chain (and its actuals). Wire each
+        // leaf into its family intermediate explicitly.
+        val iosArm64Main by getting {
+            dependsOn(appleMain)
+        }
+        val iosSimulatorArm64Main by getting {
+            dependsOn(appleMain)
+        }
+        val macosArm64Main by getting {
+            dependsOn(appleMain)
+        }
+        val macosX64Main by getting {
+            dependsOn(appleMain)
+        }
+        val linuxX64Main by getting {
+            dependsOn(linuxMain)
+        }
+        val linuxArm64Main by getting {
+            dependsOn(linuxMain)
+        }
+        val mingwX64Main by getting {
+            dependsOn(nativeMain)
         }
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
