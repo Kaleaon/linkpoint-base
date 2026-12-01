@@ -26,6 +26,14 @@ kotlin {
     linuxArm64()
 
     sourceSets {
+        // Kotlin 2.4 KGP: the bare `commonMain` / `nativeMain` properties on
+        // the container are NamedDomainObjectProvider<KotlinSourceSet>, and
+        // dependsOn(...) wants a KotlinSourceSet — the first real Gradle run
+        // (Linkpoint-Apple Appetize CI, macOS, 2026-12-01) failed script
+        // compilation at the two dependsOn(commonMain/nativeMain) lines.
+        // Binding them with `by getting` gives KotlinSourceSet-typed locals.
+        val commonMain by getting
+        val nativeMain by getting
         // Java-API intermediate set (androidMain population, 2026-11-28):
         // the default hierarchy keeps androidMain and jvmMain as siblings
         // under commonMain, so the JVM actuals did not reach Android.
