@@ -2188,7 +2188,62 @@ order.*
   viewer's live camera adds `mThirdPersonHeadOffset` on top of the frame
   centre, which the core does not model (resolve starts from the avatar
   root position). Next §14 entry: U-62 (in rank order after U-61).
-- **U-62 Parcel/group voice moderation + AI noise suppression (design §14) — IN PROGRESS (main session, 2026-11-30)** — core side: `SpatialVoiceModerationRequest` cap + four operand POSTs, moderator-eligibility computation (parcel flags `PF_USE_ESTATE_VOICE_CHAN` 1<<30 / `PF_ALLOW_VOICE_CHAT` 1<<29, `GP_SESSION_MODERATOR` 1<<37, estate-manager + region owner from RegionHandshake), self-muted event + mic cut, three voice-processing settings, client-side trust ranks (display only). Shell UI + engine APM are follow-up.
+- **U-62 Parcel/group voice moderation + AI noise suppression (design §14) — LANDED 2026-12-01
+  (main session), CORE SIDE. Remote main `17c9be78` (local `606dee9`,
+  tree `2df47a4c`), claim `b23b359b` (local `b05cee6`). Suite 1218 → 1260
+  (+42: VoiceModerationTest 20 + VoiceProcessingSettingsTest 5 +
+  TrustRankTest 6 + VoiceSignalingTest 4 + VoiceSessionTest 7); konanc
+  linux_x64 clean on the final tree (136 sources).** Official viewer 26.2
+  moderation (`voice/VoiceModeration.kt`): `isNearbyChatModerator` verbatim
+  from `llnearbyvoicemoderation.cpp:197-224` @ cf586871 — WebRTC region +
+  spatial channel only + voice-connected; restricted parcel → owner with
+  `GP_SESSION_MODERATOR` 1<<37 (`roles_constants.h:146`), else estate
+  manager / region owner (`llviewerregion.cpp:942-947`); parcel flags
+  `PF_ALLOW_VOICE_CHAT` 1<<29 / `PF_USE_ESTATE_VOICE_CHAN` 1<<30
+  (`llparcelflags.h:62-63`). `SpatialVoiceModerationRequest` cap (WANTED
+  27 → 28) with the four operand POSTs (`mute`/`unmute` + `agent_id`,
+  `mute_all`/`unmute_all` without; fire-and-forget, result over SLData
+  `"m"` frames); self-moderator-mute event (`VoiceEvent.SelfModeratorMuted`)
+  + PTT cut, unmute never re-enables the mic; the `"m"`-before-join race
+  held in a pending map, applied on join, no phantom participant.
+  RegionHandshake now keeps `SimOwner` + `IsEstateManager` (the decode was
+  discarding both); ParcelProperties `ParcelData` carries `ParcelFlags` +
+  `GroupID` + `IsGroupOwned` into `ParcelInfo`. Voice-processing settings
+  (`voice/VoiceProcessingSettings.kt`): echo cancellation / AGC / noise
+  suppression 0..4, viewer APM defaults (1/1/4 = VeryHigh,
+  `llwebrtc.cpp:579-612`), `# linkpoint-voice-processing-settings v1`
+  tolerant format, `VoiceEngine.applyVoiceProcessing` default no-op, applied
+  at join and on update — the APM itself is the engine's (U-32's half),
+  never faked here. Trust ranks (`voice/TrustRank.kt`): VRChat's ladder as
+  a client-side display badge + local defaults from account age / friends /
+  shared groups / locally muted; thresholds are Linkpoint-chosen, labelled
+  so; never moderation power. Session surface (D56.5/D60.4 pattern):
+  `voiceProcessingSettings` StateFlow + load/update/serialize,
+  `moderationContext()` from live session state (`isSpatialChannel`
+  tracked at join, never hardcoded), `trustRankFor()`, moderate verbs on
+  session + controller. Verification: targeted 76/76; full suite 1260 run,
+  55 failures — ALL 55 the identical known scripted-handshake 30 s timeout
+  flake, verified message-by-message, zero U-62 failures (the self-mute
+  event test needed three rounds: caps count 28, 30 s waits, then the real
+  cause — the events flow has replay=0, so the collector must subscribe
+  before the emission, test-scope launch + `yield()`; the in-suite
+  starvation traces to leaked scopes from failing session tests saturating
+  Default — a suite-hygiene follow-up). Live leg LIVE-LEG-OK vs local
+  OpenSim: login ok (first attempt "already logged in", retry ok), agent
+  602328bc-15b7-4a9b-b81a-27005d389ff4, 13 caps, no moderation cap (OpenSim
+  has none — the honest limit); RegionHandshake SimOwner/IsEstateManager
+  carried through; availability resolved to WebRtc; estate branch through
+  the real predicate; verbs false with no cap; settings round-trip; trust
+  ranks from live session data. Honest limits: shell UI (Conversations
+  moderation menu, nameplate badge, settings UI) is follow-up; the engine
+  APM (WebRTC AudioProcessing::Config, Windows Voice Clarity, Apple
+  VoiceProcessingIO) is U-32's half; OpenSim cannot prove moderation —
+  pending a real grid; god level is open (O62.1 — no wire source in this
+  core); the base never requests parcel properties (no ParcelProperties
+  event arrived in 10 s live — follow-up: send ParcelPropertiesRequest on
+  region entry); availability resolves asynchronously (connect launches
+  onRegionEntered without awaiting it). Next §14 entry: U-63 (in rank
+  order after U-62).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
