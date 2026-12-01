@@ -2294,6 +2294,7 @@ order.*
   native-speaker review; appearance-parameter names, EventQueue error
   strings, and German (first community catalogue) are follow-ups. Next
   §14 entry: U-64 (in rank order after U-63).
+- **U-64 In-viewer account creation (design §14) — IN PROGRESS (main session, 2026-12-01)** — core side: the four Join/ToS URLs + forgot-password URL as constants, `secondlife:///app/floaterjoin/` scheme/action parser (5 actions, password never logged), system-grid gating predicate, credential-prefill contract (`CredentialPrefill`, mirroring `LLPanelLogin::setCredentialFields`). Web frame itself is shell follow-up.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
