@@ -5,6 +5,8 @@ Linkpoint platform app is built on: the Second Life / OpenSim protocol
 core (login, circuit, messaging, inventory, session state) with no user
 interface and no platform code of its own.
 
+**Releases:** [github.com/Kaleaon/linkpoint-base/releases](https://github.com/Kaleaon/linkpoint-base/releases)
+
 ## The language
 
 **Kotlin**, built as a Kotlin Multiplatform module. Each platform app
