@@ -2084,7 +2084,64 @@ order.*
   NOT portable to/from Cool VL Lua; no background threads. Shell-side
   remainder (automation-script file + `/lua` console UI) is follow-up, never
   faked. Next §14 entry: U-60 (in rank order after U-59).
-- **U-60 Text-only client mode (design §14) — IN PROGRESS 2026-11-30 (main session, U-60 builder).** Core side only, per Apple session 332 survey: touch/grab verbs (ObjectGrab / ObjectDeGrab / ObjectGrabUpdate, template-pinned) + landmark verbs (create / list / teleport-to via CreateInventoryItem AT_LANDMARK / IT_LANDMARK) + gesture / animation-start verbs (AgentAnimation toggles + gesture-asset player, libomv v2 format) + a "no-asset-fetch" session option that keeps the nearby / scene flows alive. The two shells (native SwiftUI text shell, Kotlin/JVM CLI shell) stay shell-side.
+- **U-60 Text-only client mode (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `f6c88047` (local `e6d25d0`,
+  tree `cb4ae1e0`), claim `289e44a1` (local `fa73026`). Suite 1161 → 1189
+  (+28: MessagesGrab + Gesture + GesturePlayer + TextModeSession);
+  konanc linux_x64 clean on the final tree (131 sources).** The three
+  small additive session verbs Apple session 332 named as gaps, pinned
+  against the template (never invented): (1) touch/grab —
+  `Messages.objectGrab` (Low 117, zerocoded) / `objectGrabUpdate` (Low
+  118) / `objectDeGrab` (Low 119, Unencoded), SurfaceInfo variable
+  block (1-byte count + UVCoord/STCoord/FaceIndex S32/Position/Normal/
+  Binormal entries), `ViewerSession.touchObject` = the libomv
+  `ClickObject` shape (grab + de-grab 50 ms apart), plus `grabObject` /
+  `moveGrabbedObject` (full object id) / `releaseGrab`; (2) landmarks —
+  `Messages.createInventoryItem` (Low 305) with Type = AT_LANDMARK (3),
+  InvType = IT_LANDMARK (3), TransactionID all-zero, NextOwnerMask
+  0x7FFFFFFF into the Landmarks folder (the sim builds the asset from
+  the agent's position; no asset data, no position sent),
+  `createLandmark` / `landmarks()` / `teleportToLandmark`
+  (TeleportLandmarkRequest, Low 65); (3) gesture / animation-start —
+  `startAnimation` / `stopAnimation` / `stopAllAnimations` over the
+  proven `sendOwnAnimations` + `Messages.agentAnimation` (High 5, one
+  batched message; stop-all is a pulse — the AO engine re-asserts on
+  the next motion signal), `Gesture.parse` (LibreMetaverse v2, one
+  field per line; strict — bad version / truncated / negative count /
+  unknown step → null), `GestureFetcher` (ViewerAsset cap) +
+  `GesturePlayer` (sequential steps; WaitForAnimation polls the
+  sim-signaled set, capped at 30 s), `playGesture` / `playGestureAsset`.
+  Plus the survey's open question, resolved: `TextModeSettings`
+  (`# linkpoint-text-mode-settings v1`, per-account, shell persists) —
+  every asset fetcher gains `enabled: () -> Boolean`, wired to
+  `{!noAssetFetch}` for the session-owned fetchers; it gates DOWNLOADS
+  only, ObjectUpdate → SceneStore → `nearby` keeps flowing. Verification:
+  targeted 28/28, then 41/41 on the merged tree (28 U-60 + 13
+  VoiceSignalingTest); full suite 1189 run, 47 failures — all the known
+  scripted-handshake 30 s timeout flake (the U-59 set of 38 + all 9
+  TextModeSessionTest), 9/9 in isolation, zero U-60 failures. Live leg
+  LIVE-LEG-OK vs local OpenSim: login ok (first attempt "already logged
+  in", retry ok), agent 602328bc-15b7-4a9b-b81a-27005d389ff4, 13 caps,
+  touch / grab / move / release + landmark + animation toggles on the
+  live circuit, gate ON → playGestureAsset false with zero asset GETs,
+  gate OFF → the fetch fired and the unknown asset failed cleanly with
+  a notice, session alive after. **This push also restored the U-59
+  macro code and kept the voice gate:** commit 5569886f (built from the
+  stale e7c58b0 snapshot) had wiped MacroDsl/MacroEngine + both macro
+  tests off main, so main claimed U-59 LANDED while the code was gone
+  (honest suite on main 1136, not 1161); the voice-gate hunks
+  (VoiceTypes.kt + VoiceSignalingTest.kt) were applied to the working
+  tree — never the ViewerSession.kt hunk, which would have clobbered
+  the macro wiring — and the code push carried the 4 macro files as
+  restorations alongside the 15 U-60 files (remote tree == local tree
+  `cb4ae1e0`, verified by independent readback). Honest limits: the two
+  shells (native SwiftUI text shell, Kotlin/JVM CLI shell) are
+  shell-side follow-up, never faked; no gesture trigger table yet
+  (playback by explicit item id only); no drag-path helper; `playGesture`
+  needs the item in loaded inventory; the live leg proves the gesture
+  fetch-failure path for an unknown asset — real gesture playback is
+  proven in the scripted session test. Next §14 entry: U-61 (in rank
+  order after U-60).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
