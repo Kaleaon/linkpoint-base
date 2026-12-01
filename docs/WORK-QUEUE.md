@@ -2336,7 +2336,83 @@ order.*
   http as shipped; the gate is the host check, not a grid-manager
   system-grid list. Firestorm 7.2.5 re-checked: no join floater (its
   base predates 26.5). Next §14 entry: U-65 (in rank order after U-64).
-- **U-65 Omnifilter + CmdLine (design §14) — IN PROGRESS (main session, 2026-12-01)** — core side: `MessageRule` + matcher (13 types, first-match-wins), chat/IM replace-or-drop hook, offer/dialog auto-answer (label→index + textbox + delay, RLVa-gated), CmdLine pre-send interceptor (teleport/camera/AO/bandwidth words first). Ships OFF for auto-replies; take/package family, /media, /music, rezplat deferred.
+- **U-65 Omnifilter + CmdLine (design §14) — LANDED 2026-12-01
+  (main session), CORE SIDE. Remote main `679aebeb` (local `aeda00d`,
+  tree `d71b5b92`), claim `aa976260` (local `3062b74`). Suite 1306 →
+  1362 (+56); konanc linux_x64 clean on the final tree (147 sources).**
+  Firestorm 7.2.5's Omnifilter (Zi Ree, 2025) + CmdLine (Phoenix
+  inheritance), core side only, both halves pinned from Firestorm's
+  own source (re-read 2026-12-01): `core/filter/MessageRule.kt` —
+  needle model + `MessageRuleEngine` (first enabled rule in user
+  order wins, one match per message; 13 types with Firestorm eType
+  ordinals; sender regex = FULL match, content regex = partial/search;
+  empty content matches anything; empty type set matches ANY type;
+  case-insensitive lowercases both sides for Exact/Substring, regex
+  icase on the originals; invalid regex never matches; new-rule
+  defaults = Firestorm `newNeedle`; dialog haystack carries
+  `\nbutton_name=<label>` lines; `parseOfferRegion` splits the
+  SLURL description on "/" (7 tokens, region = token -4,
+  URL-unescaped) and reads `located at <region> <` on OpenSim;
+  ScriptError has an enum value + no hook — dropped, D65.2),
+  `core/filter/OmnifilterSettings.kt` (LLSD XML store, `# linkpoint-omnifilter`
+  v1, `enabled` + `selected` + `rule_sets`, "Default" always exists,
+  cannot be removed; parse tolerant, fails safe to OFF), `core/filter/OmnifilterNotecard.kt`
+  (Firestorm notecard import/export, header + version ≤ 4 validated;
+  owner always read — Firestorm's owner-only-when-enabled quirk NOT
+  reproduced; duplicate names rejected), `core/cmdline/CmdLine.kt`
+  (word table = Firestorm 7.2.5 shipped defaults; first-word/args
+  parsing; `gtp` position parse; `rolld` 1d6 default, dice 1..100,
+  faces 2..1000; small arithmetic evaluator for `calc`; camera
+  `pos|focus|roll` spec; `CmdLineSettings` `# linkpoint-cmdline` v1,
+  empty word disables that command). `ViewerSession.kt` hooks:
+  chat/IM replace-or-drop on ChatFromSimulator (local/object) + IM
+  dialogs 0/17/19 (dropped lines never reach chat history / `_chat` /
+  macro callbacks, D65.3); auto-answer for ScriptDialog (label→index,
+  exact then case-insensitive; textbox dialogs answered as chat on
+  the dialog's channel, empty → "true"), inventory offers, group
+  invites, lures, friendship offers, LoadURL suppression; group
+  notices auto-answer the attachment ONLY, notice always lands
+  (D65.6); ScriptPermissions never auto-answered (D65.5); TP Request
+  (dialog 26) has a model type but no v1 hook (D65.4). RLVa gate:
+  `macroEnforcement.check("omnifilter-reply")` beside the match, fail
+  closed. CmdLine verbs: `runChatCommand` (20 v1 words: gtp/gth/flr/
+  tph/mapto/dd/key2name/offertp/calc/cpcampos/pstcampos/rolld/bw/cao/
+  clrchat/tp2cam/tp2//touch//siton//standup), `sendChatLine` (channel-0
+  only, D65.15; consumed reports go out as `system()` lines, D65.13),
+  `setDrawDistance`/`drawDistanceMeters` (16..1024 m, per-login,
+  pushed via AgentUpdate, D65.10), `setBandwidthKbps`/`bandwidthKbps`
+  (50..3000 KBPS, rescales DEFAULT_THROTTLE, pushed via AgentThrottle;
+  handshake arms re-send current target, D65.11), `clearChat`,
+  `importOmnifilterRuleSet` (duplicate names rejected),
+  `exportOmnifilterRuleSet`, `clearFilterLog`. Camera paste inverts
+  U-61's resolve at zoom 1 / scale 1 into a "CmdLine" preset; roll
+  recorded, not applied. `offerTeleport` gained an internal report
+  flag so `offertp` reports in its own words. Delayed auto-answers
+  (0–3 s) fire only while still connected. Ships OFF (Omnifilter) /
+  ON (CmdLine). Deferred: take/package family, /media, /music,
+  rezplat, /zoffset*, trkpos (D65.14). Verification: targeted 56/56;
+  full suite 1362 run, 77 failures — ALL 77 the identical known
+  scripted-handshake 30 s timeout flake at `enterSimulator:987`
+  (16 are the new OmnifilterSessionTest tests, which fail at
+  `session.connect()` before any U-65 code runs and pass in
+  isolation), zero U-65 logic failures; konanc linux_x64 rc=0, 0
+  errors, 147 sources. Live leg LIVE-LEG-OK vs local OpenSim: login
+  ok (first attempt "already logged in", retry ok), agent
+  602328bc-15b7-4a9b-b81a-27005d389ff4; drop rule kept the spam line
+  out of chat (filter log recorded it); replace rule rewrote the line
+  as `Omnifilter Replacement: [filtered]`; filter off, the line
+  passes through unchanged; `dd 300` set the draw distance with
+  AgentUpdate far=300 on the wire; `tph` sent TeleportLandmarkRequest;
+  `calc 2 + 3 * 4 = 14`. Honest limits: script-dialog auto-answer
+  rests on unit tests (the live grid cannot produce a dialog on
+  demand); scripted socket never transmits (JVM UDP sends refused in
+  this VM); region name stays null on the hybrid so live rules don't
+  gate on region; `calc` is a small evaluator, not Firestorm's full
+  engine; camera roll recorded not applied; CmdLine/filter reports
+  not yet in the U-63 i18n table; Apple actuals UNVERIFIED-ON-APPLE;
+  shell follow-up on all five platforms (rule editor + rule-set
+  manager UI, filter-log surface, CmdLine settings UI, notecard
+  inventory write). Next §14 entry: U-66 (in rank order after U-65).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
