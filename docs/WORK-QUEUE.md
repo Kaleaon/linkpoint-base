@@ -2244,7 +2244,56 @@ order.*
   region entry); availability resolves asynchronously (connect launches
   onRegionEntered without awaiting it). Next §14 entry: U-63 (in rank
   order after U-62).
-- **U-63 i18n — English / French / Japanese UI (design §14) — IN PROGRESS (main session, 2026-12-01)** — core side: key extraction over the 22 screens, `LanguagePreference` + resolve ladder + `gridCode`, `UpdateAgentLanguage` cap + cap POST, locale seam (`systemLanguage()` expect/actual). Per-shell catalogues are follow-up.
+- **U-63 i18n — English / French / Japanese UI (design §14) — LANDED 2026-12-01
+  (main session), CORE SIDE. Remote main `b72d1104` (local `821856c`,
+  tree `e2d3b62e`), claim `f16bce33` (local `1051e68`). Suite 1260 → 1291
+  (+31: LanguagePreferenceTest 6 + LanguageResolverTest 10 +
+  StringsTableTest 9 + LanguageSessionTest 6); konanc linux_x64 clean on
+  the final tree (142 sources).** Strings inventory extracted over the 22
+  mockup screens (145 screen candidates + 268 shared, hand-curated):
+  **346 keys**, en/fr/ja complete with variable parity asserted by the
+  generator. Core table is hand-rolled (`core/i18n/StringsTable.kt`,
+  D63.1 — zero new dependency; Lyricist would pull KSP and is
+  Compose-first, moko-resources 0.27.1 would add a third-party
+  dependency). `LanguagePreference` (`# linkpoint-language-preference v1`,
+  ViewerMode precedent — stored catalogue code, `"default"` = system) +
+  `LanguageResolver` (exact → parent → same-language region → English;
+  zh-CN → zh-Hans, zh-TW → zh-Hant, pt-PT reads pt-BR, no/nn → nb) +
+  `gridCode`. `UpdateAgentLanguage` in Caps WANTED (28 → 29) +
+  `ViewerSession.updateAgentLanguage()` POSTs `{language,
+  language_is_public}` after login / region change / preference change;
+  language change sets `PurgeCacheOnNextStartup` (EXT-8308).
+  Locale seam (`base/Locale.kt` expect + JVM/Android/native/Apple
+  actuals; Apple UNVERIFIED-ON-APPLE). 40 emission sites routed through
+  `t()` (all 27 inventoried core-owned messages + teleport status texts +
+  force-closed chat system message); en text word-for-word the old
+  literals. fr/ja are hand-written first-pass (D63.5 — not machine
+  output); native-speaker review owed before release. Verification:
+  targeted 37/37; full suite 1291 run, 61 failures — ALL 61 the identical
+  known scripted-handshake 30 s timeout flake, verified
+  message-by-message, zero U-63 failures (the routed-notice test needed
+  two rounds: first it took the first error notice — a flaked handshake's
+  circuit error — then the specific-notice wait timed out because a plain
+  `launch` + `yield()` does not guarantee the collector has subscribed
+  before `tryEmit` on the replay=0 flow; fixed with `launch(start =
+  CoroutineStart.UNDISPATCHED)`, the MockGridSoundTest precedent). Live
+  leg LIVE-LEG-OK vs local OpenSim: login ok (first attempt "already
+  logged in", retry ok), agent 602328bc-15b7-4a9b-b81a-27005d389ff4, **14
+  caps — OpenSim 0.9.3.0 DOES offer UpdateAgentLanguage once requested**
+  (the old "13 caps, no language cap" baseline was a request gap, not a
+  grid gap); the cap POST to the real cap URL answers true (2xx) — the
+  post path is proven live, not only by unit tests; preference round-trip
+  (defaults → fr → serialize → load → clear) on the live session; purge
+  flag set on change, cleared by the shell verb; table through the
+  resolved language (en/fr/ja); routed notice en-identical. Side finding:
+  a routed notice follows the resolved language — with the preference on
+  ja the preset error renders in Japanese, which is the live switch
+  working as designed. Honest limits: per-shell catalogues (Apple
+  xcstrings, Android values-fr/values-ja, WinUI .resw, Qt .ts) are
+  follow-up; Apple locale actual unverified; fr/ja first-pass pending
+  native-speaker review; appearance-parameter names, EventQueue error
+  strings, and German (first community catalogue) are follow-ups. Next
+  §14 entry: U-64 (in rank order after U-63).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
