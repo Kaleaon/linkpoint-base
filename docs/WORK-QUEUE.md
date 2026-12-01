@@ -2188,6 +2188,7 @@ order.*
   viewer's live camera adds `mThirdPersonHeadOffset` on top of the frame
   centre, which the core does not model (resolve starts from the avatar
   root position). Next §14 entry: U-62 (in rank order after U-61).
+- **U-62 Parcel/group voice moderation + AI noise suppression (design §14) — IN PROGRESS (main session, 2026-11-30)** — core side: `SpatialVoiceModerationRequest` cap + four operand POSTs, moderator-eligibility computation (parcel flags `PF_USE_ESTATE_VOICE_CHAN` 1<<30 / `PF_ALLOW_VOICE_CHAT` 1<<29, `GP_SESSION_MODERATOR` 1<<37, estate-manager + region owner from RegionHandshake), self-muted event + mic cut, three voice-processing settings, client-side trust ranks (display only). Shell UI + engine APM are follow-up.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
