@@ -2244,6 +2244,7 @@ order.*
   region entry); availability resolves asynchronously (connect launches
   onRegionEntered without awaiting it). Next §14 entry: U-63 (in rank
   order after U-62).
+- **U-63 i18n — English / French / Japanese UI (design §14) — IN PROGRESS (main session, 2026-12-01)** — core side: key extraction over the 22 screens, `LanguagePreference` + resolve ladder + `gridCode`, `UpdateAgentLanguage` cap + cap POST, locale seam (`systemLanguage()` expect/actual). Per-shell catalogues are follow-up.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
