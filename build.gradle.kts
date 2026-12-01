@@ -33,7 +33,14 @@ kotlin {
         // compilation at the two dependsOn(commonMain/nativeMain) lines.
         // Binding them with `by getting` gives KotlinSourceSet-typed locals.
         val commonMain by getting
-        val nativeMain by getting
+        // nativeMain is NOT auto-registered as a source set in Kotlin 2.4
+        // until the default hierarchy is applied (run #5 of the Appetize CI
+        // failed with "KotlinSourceSet with name 'nativeMain' not found"),
+        // so create it explicitly, chained to commonMain. The hierarchy
+        // template reuses an existing set of this name.
+        val nativeMain by creating {
+            dependsOn(commonMain)
+        }
         // Java-API intermediate set (androidMain population, 2026-11-28):
         // the default hierarchy keeps androidMain and jvmMain as siblings
         // under commonMain, so the JVM actuals did not reach Android.
