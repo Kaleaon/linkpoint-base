@@ -9,9 +9,12 @@ import kotlinx.cinterop.usePinned
 import platform.Foundation.NSData
 import platform.Foundation.NSError
 import platform.Foundation.NSLocale
+import platform.Foundation.NSMutableData
+import platform.Foundation.NSMutableDictionary
 import platform.Foundation.NSMutableURLRequest
-import platform.Foundation.NSObject
+import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequest
+import platform.Foundation.NSURLRequestReloadIgnoringLocalCacheData
 import platform.Foundation.NSURLResponse
 import platform.Foundation.NSURLSession
 import platform.Foundation.NSURLSessionConfiguration
@@ -20,43 +23,61 @@ import platform.Foundation.NSURLSessionDataTask
 import platform.Foundation.NSURLSessionResponseAllow
 import platform.Foundation.NSURLSessionResponseDisposition
 import platform.Foundation.NSURLSessionTask
+import platform.darwin.NSObject
 
 /**
- * TEMPORARY interop probe — added for the Appetize CI (2026-12-01) to
- * learn which Foundation spellings the Kotlin 2.4.21 binding against
- * the current iOS SDK actually resolves, after the property-style
- * spellings in HttpNSURLSession.kt all failed. Each function uses one
- * candidate spelling; the compiler's per-line errors say which live.
- * DELETE this file once HttpNSURLSession.kt is rewritten.
+ * TEMPORARY interop probe, round 2 — Appetize CI (2026-12-01).
+ * Round 1 results: setTimeoutInterval, sessionWithConfiguration
+ * (1-arg and 3-arg delegate form) and the NSURLSessionDataDelegate
+ * override signatures resolve; the NSMutableURLRequest HTTP members
+ * (property and setXxx forms), NSData.dataWithBytes,
+ * NSLocale.preferredLanguages and the data-task completion handler
+ * do not. This round probes constructor/KVC/NSMutableData/NSLocale
+ * alternatives. DELETE once HttpNSURLSession.kt is rewritten.
  */
-public fun probeSetHTTPMethod(r: NSMutableURLRequest) {
-    r.setHTTPMethod("GET")
+public fun probeInitWithCachePolicy(u: NSURL): NSMutableURLRequest =
+    NSMutableURLRequest(
+        URL = u,
+        cachePolicy = NSURLRequestReloadIgnoringLocalCacheData,
+        timeoutInterval = 5.0,
+    )
+
+public fun probeFactory3Arg(u: NSURL): NSMutableURLRequest =
+    NSMutableURLRequest.requestWithURL(
+        u,
+        cachePolicy = NSURLRequestReloadIgnoringLocalCacheData,
+        timeoutInterval = 5.0,
+    )
+
+public fun probeReadMethod(r: NSURLRequest): String? = r.HTTPMethod
+
+public fun probeSetAllHeaderFields(r: NSMutableURLRequest) {
+    r.setAllHTTPHeaderFields(null)
 }
 
-public fun probeSetTimeoutInterval(r: NSMutableURLRequest) {
-    r.setTimeoutInterval(5.0)
+public fun probeSetValueForKey(r: NSMutableURLRequest) {
+    r.setValue("POST", forKey = "HTTPMethod")
 }
 
-public fun probeSetHTTPShouldHandleCookies(r: NSMutableURLRequest) {
-    r.setHTTPShouldHandleCookies(false)
+public fun probeSetValueHeader(r: NSMutableURLRequest) {
+    r.setValue("v", forHTTPHeaderField = "X-Test")
 }
 
-public fun probeSetHTTPBody(r: NSMutableURLRequest) {
-    r.setHTTPBody(NSData())
+public fun probeMutableDictionary(d: NSMutableDictionary) {
+    d.setObject("v", forKey = "k")
 }
 
-public fun probeAddValue(r: NSMutableURLRequest) {
-    r.addValue("v", forHTTPHeaderField = "X-Test")
+public fun probeMutableDataAppend(b: ByteArray): NSData {
+    val d = NSMutableData()
+    b.usePinned { pinned -> d.appendBytes(pinned.addressOf(0), b.size.convert()) }
+    return d
 }
 
-public fun probeDataTaskWithHandler(s: NSURLSession, r: NSURLRequest) {
-    s.dataTaskWithRequest(r, completionHandler = { _: NSData?, _: NSURLResponse?, _: NSError? -> })
-}
+public fun probeCurrentLocaleLanguage(): String? = NSLocale.currentLocale.languageCode
 
-public fun probeDataWithBytes(b: ByteArray): NSData =
-    b.usePinned { pinned -> NSData.dataWithBytes(pinned.addressOf(0), b.size.convert()) }
+public fun probeCurrentLocaleIdentifier(): String = NSLocale.currentLocale.localeIdentifier
 
-public fun probePreferredLanguages(): List<*> = NSLocale.preferredLanguages()
+public fun probeSharedSession(): NSURLSession = NSURLSession.sharedSession
 
 public fun probeSessionWithDelegate(c: NSURLSessionConfiguration): NSURLSession =
     NSURLSession.sessionWithConfiguration(c, null, null)
