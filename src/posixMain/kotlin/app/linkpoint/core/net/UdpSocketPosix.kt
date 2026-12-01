@@ -21,7 +21,6 @@ import platform.posix.connect
 import platform.posix.freeaddrinfo
 import platform.posix.getaddrinfo
 import platform.posix.getsockname
-import platform.posix.ntohs
 import platform.posix.recvfrom
 import platform.posix.send
 import platform.posix.setsockopt
@@ -107,7 +106,7 @@ internal class PosixUdpSocket : UdpSocket {
                 val bindRc = when (ai.ai_family) {
                     AF_INET -> {
                         val addr = alloc<sockaddr_in> {
-                            sin_family = AF_INET.toUShort()
+                            sin_family = AF_INET.convert()
                             sin_port = 0u
                             sin_addr.s_addr = INADDR_ANY
                         }
@@ -115,7 +114,7 @@ internal class PosixUdpSocket : UdpSocket {
                     }
                     AF_INET6 -> {
                         val addr = alloc<sockaddr_in6> {
-                            sin6_family = AF_INET6.toUShort()
+                            sin6_family = AF_INET6.convert()
                             sin6_port = 0u
                             // sin6_addr stays all-zero (alloc zero-inits)
                             // — that is in6addr_any.
@@ -197,12 +196,24 @@ internal class PosixUdpSocket : UdpSocket {
         }
         if (getsockname(fd, addr.ptr.reinterpret(), len.ptr) != 0) return@memScoped -1
         when (addr.ss_family.toInt()) {
-            AF_INET -> ntohs(addr.ptr.reinterpret<sockaddr_in>().pointed.sin_port).toInt()
-            AF_INET6 -> ntohs(addr.ptr.reinterpret<sockaddr_in6>().pointed.sin6_port).toInt()
+            AF_INET -> networkToHostShort(addr.ptr.reinterpret<sockaddr_in>().pointed.sin_port).toInt()
+            AF_INET6 -> networkToHostShort(addr.ptr.reinterpret<sockaddr_in6>().pointed.sin6_port).toInt()
             else -> -1
         }
     }
 }
+
+/**
+ * `ntohs` for a port read out of a sockaddr. `platform.posix.ntohs`
+ * does not resolve on the Darwin targets (it is a macro there, not an
+ * importable function — the first real Kotlin/Native compile,
+ * Linkpoint-Apple Appetize CI, 2026-12-01, reported it unresolved),
+ * so swap by hand: every target this file serves (Apple + Linux,
+ * arm64/x86_64) is little-endian, and on a little-endian host ntohs is
+ * exactly a byte swap.
+ */
+private fun networkToHostShort(v: UShort): UShort =
+    (((v.toInt() and 0xFF) shl 8) or (v.toInt() ushr 8)).toUShort()
 
 /**
  * Render a sockaddr as (IP literal, port). The host is always the
@@ -224,12 +235,12 @@ private fun MemScope.sockaddrToHost(addr: CPointer<sockaddr_storage>): Pair<Stri
         AF_INET -> {
             val sin = addr.reinterpret<sockaddr_in>().pointed
             val b = sin.sin_addr.ptr.reinterpret<UByteVar>()
-            "${b[0]}.${b[1]}.${b[2]}.${b[3]}" to ntohs(sin.sin_port).toInt()
+            "${b[0]}.${b[1]}.${b[2]}.${b[3]}" to networkToHostShort(sin.sin_port).toInt()
         }
         AF_INET6 -> {
             val sin6 = addr.reinterpret<sockaddr_in6>().pointed
             val b = sin6.sin6_addr.ptr.reinterpret<UByteVar>()
-            formatIpv6(b) to ntohs(sin6.sin6_port).toInt()
+            formatIpv6(b) to networkToHostShort(sin6.sin6_port).toInt()
         }
         else -> "" to -1
     }
