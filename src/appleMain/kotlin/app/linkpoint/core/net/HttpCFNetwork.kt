@@ -17,20 +17,19 @@ import kotlinx.coroutines.withContext
 import platform.CFNetwork.CFHTTPMessageCreateRequest
 import platform.CFNetwork.CFHTTPMessageGetResponseStatusCode
 import platform.CFNetwork.CFHTTPMessageRef
-import platform.CFNetwork.__CFHTTPMessage
 import platform.CFNetwork.CFHTTPMessageSetBody
 import platform.CFNetwork.CFHTTPMessageSetHeaderFieldValue
-import platform.CFNetwork.CFReadStreamClose
-import platform.CFNetwork.CFReadStreamCopyError
-import platform.CFNetwork.CFReadStreamCopyProperty
 import platform.CFNetwork.CFReadStreamCreateForHTTPRequest
-import platform.CFNetwork.CFReadStreamOpen
-import platform.CFNetwork.CFReadStreamRead
-import platform.CFNetwork.CFReadStreamRef
-import platform.CFNetwork.CFReadStreamSetProperty
 import platform.CFNetwork.kCFStreamPropertyHTTPResponseHeader
 import platform.CFNetwork.kCFStreamPropertyHTTPShouldAutoredirect
 import platform.CoreFoundation.CFDataCreate
+import platform.CoreFoundation.CFReadStreamClose
+import platform.CoreFoundation.CFReadStreamCopyError
+import platform.CoreFoundation.CFReadStreamCopyProperty
+import platform.CoreFoundation.CFReadStreamOpen
+import platform.CoreFoundation.CFReadStreamRead
+import platform.CoreFoundation.CFReadStreamRef
+import platform.CoreFoundation.CFReadStreamSetProperty
 import platform.CoreFoundation.CFDataRef
 import platform.CoreFoundation.CFErrorCopyDescription
 import platform.CoreFoundation.CFRelease
@@ -57,8 +56,10 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
  * members in any spelling — property, `setXxx` and KVC forms of the
  * method/body/header setters all failed to resolve across three
  * probe rounds, as did the data-task completion handler and
- * `NSData.dataWithBytes` — while the CFNetwork C bindings are
- * complete. CFNetwork is also the layer NSURLSession itself is built
+ * `NSData.dataWithBytes` — while the CFNetwork/CoreFoundation C
+ * bindings are complete (the read-stream half of CFStream lives in
+ * `platform.CoreFoundation`, the HTTP message half in
+ * `platform.CFNetwork`). CFNetwork is also the layer NSURLSession itself is built
  * on, and its HTTP stream handles https (TLS with the system trust
  * settings) and redirects natively.
  *
@@ -229,7 +230,7 @@ class CFNetworkHttp : Http {
         val header = CFReadStreamCopyProperty(stream, kCFStreamPropertyHTTPResponseHeader)
             ?: return 0
         return try {
-            CFHTTPMessageGetResponseStatusCode(header.reinterpret<__CFHTTPMessage>()).toInt()
+            CFHTTPMessageGetResponseStatusCode(header as CFHTTPMessageRef).toInt()
         } finally {
             CFRelease(header)
         }
