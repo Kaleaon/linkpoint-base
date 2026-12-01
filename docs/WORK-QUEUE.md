@@ -2142,7 +2142,52 @@ order.*
   fetch-failure path for an unknown asset — real gesture playback is
   proven in the scripted session test. Next §14 entry: U-61 (in rank
   order after U-60).
-- **U-61 Camera presets + LEAP-style camera API (design §14) — IN PROGRESS (main session, 2026-11-30)** — core side: `CameraPreset` + `CameraState` pure-data types, built-in presets (official Front/Side/Rear + Penny Patton over-the-shoulder), session preset surface, `# linkpoint-camera-presets v1` format, LEAP `getCamera` read-out (LLAgent API, pinned from official viewer 26.5.1 a29aae20). Shell UI is follow-up.
+- **U-61 Camera presets + LEAP-style camera API (design §14) — LANDED 2026-11-30
+  (main session), CORE SIDE. Remote main `fe95aaba` (local `c32d129`,
+  tree `9e63fb91`), claim `ce004606` (local `a117d74`). Suite 1189 → 1218
+  (+29: CameraTest 20 + CameraSessionTest 9); konanc linux_x64 clean on
+  the final tree (133 sources).** Official viewer 6.4.2 presets as pure
+  data (`scene/Camera.kt`): Front (2.2, 0, 0)/(0, 0, 0), Rear (-3.0, 0,
+  0.75)/(1.0, 0, 1.0), Side (-1.0, 0.7, 0.5)/(1.5, 0.7, 1.0) — pinned
+  from the viewer preset files at cf586871 — plus Penny Patton
+  over-the-shoulder Left/Centre/Right (scale 1.5, Inara tutorial table);
+  FoV 1.047197551 rad (60°), zoomFraction 0.90322577953338623, offsetScale
+  1.0. Resolve follows the viewer's third-person math
+  (`llagentcamera.cpp` 26.5.1, `calcCameraPositionTargetGlobal`): camera
+  offset × zoomFraction × offsetScale, rotated into the avatar frame;
+  focus offset unscaled. The `CameraOffset` KDoc is clarified (x =
+  forward axis, negative = behind — the stored values were already
+  verbatim). Session surface (D56.5/D60.4 pattern): `cameraPresetSettings`
+  + `cameraState` StateFlows, apply/save/delete/reset, live-camera drive,
+  `# linkpoint-camera-presets v1` format (shell owns the file, core owns
+  the format); default active preset "Rear View". LEAP read-out
+  (`scene/LeapCamera.kt`): `LLAgent` / `getCamera` reply map — `position`,
+  `rotation` [x,y,z,w], `fov` (radians), `focus_position` — pinned from
+  official viewer 26.5.1 (a29aae20). Survey corrections established in
+  this chunk and recorded in KDoc/DESIGN.md: `getCamera` exists at
+  cf586871 too (3 hits in `llagentlistener.cpp`) — it is NOT 26.5-new in
+  code, 26.5's note announced it; the preset-file zoomFraction is
+  0.90322577953338623 (the survey's 0.9 is the rounded settings default);
+  first-person default resolved as D56.4 (mouselook is a mode, avatar
+  visibility follows `ViewerMode.firstPersonAvatarVisible`). Verification:
+  targeted 29/29; full suite 1218 run, 55 failures — 54 the known
+  scripted-handshake 30 s timeout flake + 1 timing-sensitive Inventory
+  UUID assertion, verified message-by-message, 60/60 in isolation across
+  the 12 failing classes, zero U-61 failures. Live leg LIVE-LEG-OK vs
+  local OpenSim: login ok (first attempt "already logged in", retry ok),
+  agent 602328bc-15b7-4a9b-b81a-27005d389ff4, 13 caps; presets resolved at
+  the live region position (Rear/Side/Front/Penny Patton), LEAP
+  `getCamera` read-back over the live state, custom save/apply/delete/
+  reset. Honest limits: the two shells (camera floater, FoV slider) are
+  shell-side follow-up, never faked; the LEAP transport (child process,
+  stdin/stdout LLSD pumps) does not exist in core; Kokua's five extra
+  presets (Left/Right/Top/FPS/Nearer) are unpinned — 6+ failed pin
+  attempts, follow-up from a Kokua 6.4.2-era tree or RLV defaults, values
+  never invented; orbit controller is U-66's job; `setCameraParams` /
+  `removeCameraParams` (follow-cam, permission-gated) not in scope; the
+  viewer's live camera adds `mThirdPersonHeadOffset` on top of the frame
+  centre, which the core does not model (resolve starts from the avatar
+  root position). Next §14 entry: U-62 (in rank order after U-61).
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
