@@ -2486,6 +2486,8 @@ order.*
   bars + rule-of-thirds overlay, green-screen key color, free-camera +
   photo-window integration, undo/redo 100 steps, recorder UI). Next §14
   entry: U-67 (in rank order after U-66).
+- **Automated bug/log reporting — core diagnostics package (Joe's order, Dec 1, 2026) — IN PROGRESS (Apple goal session 381, 2026-12-01), CORE SIDE.**
+  Spec: bug-reporting-spec.md (Android goal hidden_files) + queued mirror target in MIRROR-STATE.md. Lands immediately after U-66 (remote main `7336281c`, local `de2298c`, tree `343d9758` — re-read fresh this session). Additive-only new package `app.linkpoint.core.diagnostics`: `LogBuffer` (300-line atomicfu ring) + `LpLog` facade, `BugReport` schema v1 (@Serializable), `ReportRedactor` (strips password/token/secret assignments, Authorization headers, session-id/secure-session-id before queueing), `DiagnosticsReporter` over the core `Http` seam (`capture` synchronous/non-suspending, `flush` POSTs JSON and drops only on 2xx, `pendingJson`/`restorePending` shell persistence seam; default endpoint the public Vercel ingest `https://linkpoint-reports.vercel.app/report`). Code + `DiagnosticsTest` (9 tests) pre-written + verified by the mirror parent, staged at Android goal `hidden_files/bug-reporting-core/`; this session re-verifies against the post-U-66 tree, then lands. Mirror cycle (five shells, PC bridge leg first) starts after cycle 32 closes AND this package is on base main.
 - **U-29 PBR material overrides end-to-end (design §14) — LANDED 2026-11-29
   (main session), CORE SIDE. Remote main `6cb5e181` (local `c944928`,
   tree `a5566e46`), claim `a49448f7`. Suite 761 → 823 (+62: 58 U-29
