@@ -25,6 +25,19 @@ kotlin {
     linuxX64()
     linuxArm64()
 
+    // Framework binaries for the Apple targets. Without a declared
+    // framework binary, KMP generates no link*Framework* tasks at all —
+    // the Appetize CI (2026-12-01, run #7) failed with "task
+    // 'linkReleaseFrameworkIosSimulatorArm64' not found". baseName pins
+    // the module name the Swift shells import: `import linkpoint_base`.
+    // Static, so the unsigned simulator build needs no embed/sign step.
+    listOf(iosArm64(), iosSimulatorArm64(), macosArm64(), macosX64()).forEach {
+        it.binaries.framework {
+            baseName = "linkpoint_base"
+            isStatic = true
+        }
+    }
+
     sourceSets {
         // Kotlin 2.4 KGP: the bare `commonMain` / `nativeMain` properties on
         // the container are NamedDomainObjectProvider<KotlinSourceSet>, and
