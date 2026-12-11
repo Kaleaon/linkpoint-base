@@ -2,6 +2,8 @@ package app.linkpoint.core
 
 import app.linkpoint.core.image.J2kDecoder
 import app.linkpoint.core.image.J2kException
+import app.linkpoint.core.image.J2kHeader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
@@ -89,5 +91,110 @@ class J2kDecoderTest {
             repeat(4) { bad[100 + rnd.nextInt(bad.size - 100)] = rnd.nextInt(256).toByte() }
             try { J2kDecoder.decode(bad) } catch (_: J2kException) { }
         }
+    }
+
+    private fun ByteArrayOutputStream.u16(v: Int) { write((v ushr 8) and 0xFF); write(v and 0xFF) }
+    private fun ByteArrayOutputStream.u32(v: Int) { u16(v ushr 16); u16(v) }
+
+    private fun buildCodestream(
+        w: Int,
+        h: Int,
+        precincts: Boolean = false,
+        levels: Int = 0,
+        ppx: Int = 15,
+        ppy: Int = 15,
+        psot: Int = 0,
+        includeCodQcd: Boolean = true,
+        includeSodEoc: Boolean = true,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.u16(0xFF4F) // SOC
+        // SIZ (1 component, 8-bit unsigned)
+        out.u16(0xFF51)
+        out.u16(38 + 3)
+        out.u16(0) // Rsiz
+        out.u32(w); out.u32(h) // Xsiz, Ysiz
+        out.u32(0); out.u32(0) // XOsiz, YOsiz
+        out.u32(w); out.u32(h) // XTsiz, YTsiz
+        out.u32(0); out.u32(0) // XTOsiz, YTOsiz
+        out.u16(1) // Csiz
+        out.write(7); out.write(1); out.write(1) // 8-bit unsigned, xr=1, yr=1
+        if (includeCodQcd) {
+            // COD
+            out.u16(0xFF52)
+            out.u16(12 + if (precincts) levels + 1 else 0)
+            out.write(if (precincts) 1 else 0) // Scod
+            out.write(0) // LRCP
+            out.u16(1) // layers
+            out.write(0) // mct
+            out.write(levels)
+            out.write(4); out.write(4) // xcb, ycb
+            out.write(0) // style
+            out.write(1) // reversible 5/3
+            if (precincts) repeat(levels + 1) { out.write(((ppy and 0xF) shl 4) or (ppx and 0xF)) }
+            // QCD
+            out.u16(0xFF5C)
+            out.u16(4)
+            out.write(0x40) // style 0, 2 guard bits
+            out.write(0x40) // epsilon 8
+        }
+        // SOT
+        out.u16(0xFF90)
+        out.u16(10)
+        out.u16(0) // tile 0
+        out.u32(psot)
+        out.write(0); out.write(1) // tpIndex=0, numParts=1
+        if (includeSodEoc) {
+            out.u16(0xFF93) // SOD
+            out.u16(0xFFD9) // EOC
+        }
+        return out.toByteArray()
+    }
+
+    @Test(timeout = 3000)
+    fun malformedJp2ExtendedBoxLengthIsRejected() {
+        // 16-byte JP2 box with LBox=1, TBox='jP  ', XLBox=0x00000001_00000000 (len.toInt() == 0)
+        val jp2Loop = byteArrayOf(
+            0x00, 0x00, 0x00, 0x01, 0x6A, 0x50, 0x20, 0x20,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        )
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(jp2Loop, 0) }
+        assertNull(J2kHeader.size(jp2Loop))
+
+        // Truncated extended-length box header (< 16 bytes)
+        val truncatedExt = byteArrayOf(
+            0x00, 0x00, 0x00, 0x01, 0x6A, 0x50, 0x20, 0x20,
+            0x00, 0x00, 0x00, 0x00,
+        )
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(truncatedExt, 0) }
+        assertNull(J2kHeader.size(truncatedExt))
+
+        // LBox == 0 (extends to EOF) on jp2c remains supported
+        val cs = File(dir, "rev5.j2k").readBytes()
+        val jp2ZeroLen = byteArrayOf(0, 0, 0, 0) + "jp2c".toByteArray() + cs
+        assertEquals(61 to 37, J2kHeader.size(jp2ZeroLen))
+        assertArrayEquals(J2kDecoder.decode(cs).data, J2kDecoder.decode(jp2ZeroLen).data)
+    }
+
+    @Test(timeout = 3000)
+    fun malformedSotPsotIsRejected() {
+        // SOT with psot = -45 jumping partEnd back to SOC (offset 0)
+        val sotNegativePsot = buildCodestream(w = 8, h = 8, psot = -45, includeCodQcd = false, includeSodEoc = false)
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(sotNegativePsot, 0) }
+
+        // SOT with psot = -45 after full main header
+        val sotNegativeAfterHeader = buildCodestream(w = 8, h = 8, psot = -45, includeCodQcd = true, includeSodEoc = true)
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(sotNegativeAfterHeader, 0) }
+
+        // SOT with non-zero psot smaller than SOT marker segment (Lsot + 2 = 12)
+        val sotTooShort = buildCodestream(w = 8, h = 8, psot = 4, includeCodQcd = true, includeSodEoc = true)
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(sotTooShort, 0) }
+    }
+
+    @Test(timeout = 3000)
+    fun excessivePrecinctCountThrowsJ2kExceptionInsteadOfOom() {
+        // 4096x4096 SIZ + COD (precincts=true, levels=0, ppx=0, ppy=0 -> 16,777,216 precincts)
+        val precinctOom = buildCodestream(w = 4096, h = 4096, precincts = true, levels = 0, ppx = 0, ppy = 0, psot = 0)
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(precinctOom, 0) }
     }
 }

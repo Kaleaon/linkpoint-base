@@ -145,10 +145,15 @@ object J2kHeader {
             while (p + 8 <= b.size) {
                 var len = u32(p).toLong() and 0xFFFFFFFFL
                 val type = u32(p + 4)
-                val header = if (len == 1L) 16 else 8
-                if (len == 1L) len = ((u32(p + 8).toLong() and 0xFFFFFFFFL) shl 32) or (u32(p + 12).toLong() and 0xFFFFFFFFL)
-                if (len == 0L) len = (b.size - p).toLong()
-                if (len < header) return null
+                var header = 8
+                if (len == 1L) {
+                    if (p + 16 > b.size) return null
+                    len = ((u32(p + 8).toLong() and 0xFFFFFFFFL) shl 32) or (u32(p + 12).toLong() and 0xFFFFFFFFL)
+                    header = 16
+                }
+                val remaining = (b.size - p).toLong()
+                if (len == 0L) len = remaining
+                if (len < header || len > remaining) return null
                 if (type == 0x6A703263) { p += header; break }
                 p += len.toInt()
             }
