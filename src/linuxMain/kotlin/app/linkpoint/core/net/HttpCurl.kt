@@ -34,6 +34,7 @@ import libcurl.CURLOPT_NOSIGNAL
 import libcurl.CURLOPT_POST
 import libcurl.CURLOPT_POSTFIELDS
 import libcurl.CURLOPT_POSTFIELDSIZE
+import libcurl.CURLOPT_REDIR_PROTOCOLS_STR
 import libcurl.CURLOPT_TIMEOUT_MS
 import libcurl.CURLOPT_URL
 import libcurl.CURLOPT_WRITEDATA
@@ -69,7 +70,10 @@ import libcurl.curl_slist_free_all
  *   cookies — none are enabled — and no connection-reuse
  *   contract).
  * - Redirects are followed (CURLOPT_FOLLOWLOCATION), capped at
- *   20 like HttpURLConnection's default http.maxRedirects. The
+ *   20 like HttpURLConnection's default http.maxRedirects, and
+ *   restricted via CURLOPT_REDIR_PROTOCOLS_STR to `"https"` for
+ *   HTTPS requests and `"http,https"` for HTTP requests so
+ *   HTTPS→HTTP downgrades and non-HTTP schemes are refused. The
  *   header callback resets the body buffer at each new response's
  *   status line, so the returned body is the FINAL response's
  *   body, as on the JVM — redirect responses' bodies never leak
@@ -127,10 +131,7 @@ class CurlHttp : Http {
     private suspend fun exchange(
         url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
-        val lower = url.lowercase()
-        require(lower.startsWith("http://") || lower.startsWith("https://")) {
-            "Only http(s) URLs are supported"
-        }
+        HttpValidation.validateRequest(url, method, headers, contentType)
         CurlRuntime.ensureStarted()
         val handle = curl_easy_init()
             ?: throw HttpException("libcurl could not create a request handle")
@@ -145,6 +146,8 @@ class CurlHttp : Http {
             curl_easy_setopt(handle, CURLOPT_HEADERDATA, collectorRef.asCPointer())
             curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1L)
             curl_easy_setopt(handle, CURLOPT_MAXREDIRS, 20L)
+            val redirProtocols = if (url.startsWith("https://", ignoreCase = true)) "https" else "http,https"
+            curl_easy_setopt(handle, CURLOPT_REDIR_PROTOCOLS_STR, redirProtocols)
             curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L)
             curl_easy_setopt(handle, CURLOPT_TIMEOUT_MS, timeoutMs.toLong())
             curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, timeoutMs.toLong())
