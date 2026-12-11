@@ -106,21 +106,34 @@ import platform.windows.GetLastError
  */
 class WinHttpClient : Http {
     override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "GET", null, null, headers, timeoutMs)
+        exchange(url, "GET", null, null, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
+        exchange(url, "GET", null, null, headers, timeoutMs, maxResponseBytes)
 
     override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "POST", body, contentType, headers, timeoutMs)
+        exchange(url, "POST", body, contentType, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
+        exchange(url, "POST", body, contentType, headers, timeoutMs, maxResponseBytes)
 
     override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs)
+        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
+        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs, maxResponseBytes)
 
     /** [body] == null sends no body; the verb is [method], passed verbatim to WinHttpOpenRequest (U-22). */
     private suspend fun exchange(
-        url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+        url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>,
+        timeoutMs: Int, maxResponseBytes: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
         val lower = url.lowercase()
         require(lower.startsWith("http://") || lower.startsWith("https://")) {
             "Only http(s) URLs are supported"
+        }
+        require(maxResponseBytes > 0) {
+            "maxResponseBytes must be positive, was $maxResponseBytes"
         }
         val session = WinHttpSession.handle
             ?: throw HttpException("WinHTTP session could not be opened")
@@ -190,38 +203,45 @@ class WinHttpClient : Http {
                 }
                 value.value.toInt()
             }
-            HttpResponse(status, readBody(request))
+            HttpResponse(status, readBody(request, maxResponseBytes, status))
         } finally {
             request?.let { WinHttpCloseHandle(it) }
             connect?.let { WinHttpCloseHandle(it) }
         }
     }
 
-    /** Reads the response body to completion (WinHTTP chunked loop). */
-    private fun readBody(request: HINTERNET): ByteArray = memScoped {
+    /** Reads the response body to completion (WinHTTP chunked loop), bounded to [maxResponseBytes]. */
+    private fun readBody(request: HINTERNET, maxResponseBytes: Int, status: Int): ByteArray = memScoped {
         val chunks = ArrayList<ByteArray>()
-        var total = 0
+        var total = 0L
         val scratch = allocArray<ByteVar>(16 * 1024)
+        val available = alloc<UIntVar>()
+        val read = alloc<UIntVar>()
         while (true) {
-            val available = alloc<UIntVar>()
             if (WinHttpQueryDataAvailable(request, available.ptr) == 0) {
                 fail("WinHttpQueryDataAvailable")
             }
-            var remaining = available.value.toInt()
-            if (remaining == 0) break
-            while (remaining > 0) {
-                val read = alloc<UIntVar>()
-                if (WinHttpReadData(request, scratch.reinterpret(), minOf(remaining, 16 * 1024).convert(), read.ptr) == 0) {
+            var remaining = available.value.toLong()
+            if (remaining == 0L) break
+            while (remaining > 0L) {
+                val toRead = minOf(remaining, 16L * 1024L).toInt()
+                if (WinHttpReadData(request, scratch.reinterpret(), toRead.convert(), read.ptr) == 0) {
                     fail("WinHttpReadData")
                 }
                 val got = read.value.toInt()
                 if (got == 0) break
+                total += got.toLong()
+                if (total > maxResponseBytes.toLong()) {
+                    throw HttpException(
+                        "HTTP response exceeded limit of $maxResponseBytes bytes",
+                        status,
+                    )
+                }
                 chunks += scratch.readBytes(got)
-                total += got
-                remaining -= got
+                remaining -= got.toLong()
             }
         }
-        val out = ByteArray(total)
+        val out = ByteArray(total.toInt())
         var at = 0
         for (chunk in chunks) {
             chunk.copyInto(out, at)
