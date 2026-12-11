@@ -55,7 +55,9 @@ object OmnifilterNotecard {
         if (version > VERSION) return null
         val name = root["name"] as? String ?: return null
         val ruleMap = root["rule_set"].asLlsdMap() ?: return null
-        return OmnifilterRuleSet(name, rulesFromLlsd(ruleMap))
+        val rules = rulesFromLlsd(ruleMap)
+        if (rules.any { !MessageRuleEngine.hasSafeRegexPatterns(it) }) return null
+        return OmnifilterRuleSet(name, rules)
     }
 
     /** Serializes one rule set to a notecard body (version [VERSION]). */
