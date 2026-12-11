@@ -243,4 +243,130 @@ class InventorySessionTest {
         assertEquals("Renamed Anyway", session.inventory.value.items[root]?.single()?.name)
         scope.cancel()
     }
+
+    @Test fun largeFolderFetchAndChildrenLookupBenchmark() = runBlocking {
+        val folderCount = 4_000
+        val itemCount = 5_000
+        val lnf = Uuid(2000L, 1L)
+        val targetFolder = Uuid(2000L, 2L)
+        val carriedOk = Uuid(2000L, 3L)
+        val carriedOrphan = Uuid(2000L, 4L)
+        val missingParent = Uuid(2000L, 999_999L)
+        val lostOnlyFolder = Uuid(2000L, 5L)
+
+        // Build a large login skeleton with nested folders under root.
+        val skeleton = ArrayList<app.linkpoint.core.model.InventoryFolder>(folderCount + 3)
+        skeleton.add(app.linkpoint.core.model.InventoryFolder(root, null, "My Inventory", 8, 1))
+        skeleton.add(app.linkpoint.core.model.InventoryFolder(lnf, root, "Lost and Found", 16, 1))
+        skeleton.add(app.linkpoint.core.model.InventoryFolder(targetFolder, root, "Big Folder", -1, 1))
+        for (i in 0 until folderCount) {
+            val id = Uuid(3000L, i.toLong() + 1L)
+            val parent = if (i < 100) root else Uuid(3000L, (i % 100).toLong() + 1L)
+            skeleton.add(app.linkpoint.core.model.InventoryFolder(id, parent, "Folder_${folderCount - i}", -1, 1))
+        }
+
+        // Build a large descendents reply with thousands of items, duplicate carried category (latest wins),
+        // one orphaned carried category, and a folder containing only a lost item (must not be marked loaded).
+        val largeItems = (0 until itemCount).map { i ->
+            mapOf(
+                "item_id" to Uuid(4000L, i.toLong() + 1L),
+                "parent_id" to targetFolder,
+                "name" to "Item_${(itemCount - i).toString().padStart(5, '0')}",
+                "type" to 6, "inv_type" to 6, "desc" to "", "asset_id" to asset,
+            )
+        }
+        val largeReplyXml = Llsd.toXml(
+            mapOf(
+                "folders" to listOf(
+                    mapOf(
+                        "folder_id" to targetFolder,
+                        "owner_id" to agent,
+                        "categories" to listOf(
+                            // First copy has a missing parent; second copy has a valid parent (latest must win).
+                            mapOf("category_id" to carriedOk, "parent_id" to missingParent, "name" to "DupOld", "type_default" to -1, "version" to 1),
+                            mapOf("category_id" to carriedOk, "parent_id" to targetFolder, "name" to "DupLatest", "type_default" to -1, "version" to 2),
+                            mapOf("category_id" to carriedOrphan, "parent_id" to missingParent, "name" to "CarriedOrphan", "type_default" to -1, "version" to 1),
+                        ),
+                        "items" to largeItems,
+                    ),
+                    mapOf(
+                        "folder_id" to lostOnlyFolder,
+                        "owner_id" to agent,
+                        "categories" to emptyList<Any>(),
+                        "items" to listOf(
+                            mapOf(
+                                "item_id" to Uuid(4000L, 999_999L),
+                                "parent_id" to Uuid.ZERO,
+                                "name" to "StrayItem",
+                                "type" to 6, "inv_type" to 6, "desc" to "", "asset_id" to asset,
+                            )
+                        ),
+                    ),
+                )
+            )
+        ).encodeToByteArray()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val socket = ScriptedSocket()
+        val caps = mapOf<String, Any?>("FetchInventoryDescendents2" to "http://test/fetch")
+        val http = FakeHttp { url, body ->
+            when {
+                url == "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
+                url == "http://test/fetch" && body.contains(Uuid.ZERO.toString()) ->
+                    HttpResponse(200, Llsd.toXml(mapOf("folders" to emptyList<Any>())).encodeToByteArray())
+                url == "http://test/fetch" -> HttpResponse(200, largeReplyXml)
+                else -> HttpResponse(200, ByteArray(0))
+            }
+        }
+        val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
+        val session = ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit })
+
+        socket.enqueue(
+            packet(1, Msg.AgentMovementComplete, WireWriter().uuid(agent).uuid(sessionId)
+                .vec3(128f, 128f, 30f).vec3(0f, 1f, 0f).u64(0L).toByteArray()),
+        )
+        session.connect(
+            LoginResult(
+                agentId = agent.toString(), sessionId = sessionId.toString(),
+                secureSessionId = sessionId.toString(), circuitCode = 4242,
+                simIp = "127.0.0.1", simPort = 9000, seedCapability = "http://test/seed",
+                firstName = "Linkpoint", lastName = "Tester", regionX = 0, regionY = 0,
+                message = "", buddies = emptyList(),
+                inventoryRootId = root.toString(), mfaHash = null, raw = emptyMap(),
+                inventorySkeleton = skeleton,
+            ),
+        )
+        await("capabilities settled") { session.capabilities.value.containsKey("FetchInventoryDescendents2") }
+
+        val fetchStartNs = System.nanoTime()
+        session.fetchInventoryFolder(targetFolder)
+        val fetchElapsedMs = (System.nanoTime() - fetchStartNs) / 1_000_000.0
+
+        val state = session.inventory.value
+        assertEquals(itemCount, state.items[targetFolder]?.size)
+        assertEquals("Item_00001", state.items[targetFolder]?.first()?.name)
+        assertEquals("Item_05000", state.items[targetFolder]?.last()?.name)
+        assertTrue(targetFolder in state.loaded)
+        assertFalse(lostOnlyFolder in state.loaded)
+        assertEquals("DupLatest", state.folders[carriedOk]?.name)
+        assertEquals(targetFolder, state.folders[carriedOk]?.parentId)
+        assertEquals(lnf, state.folders[carriedOrphan]?.parentId)
+        assertEquals(listOf(carriedOrphan), session.orphanedFolders.value.map { it.id })
+
+        val lookupStartNs = System.nanoTime()
+        var totalChildren = 0
+        repeat(20) {
+            totalChildren += state.children(root).size
+            for (i in 0 until 100) {
+                totalChildren += state.children(Uuid(3000L, i.toLong() + 1L)).size
+            }
+        }
+        val lookupElapsedMs = (System.nanoTime() - lookupStartNs) / 1_000_000.0
+        assertTrue(totalChildren > 0)
+        println(
+            "BENCHMARK largeFolderFetchAndChildrenLookup: fetch=${"%.2f".format(fetchElapsedMs)}ms, " +
+                "childrenLookups(2020)=${"%.2f".format(lookupElapsedMs)}ms"
+        )
+        scope.cancel()
+    }
 }
