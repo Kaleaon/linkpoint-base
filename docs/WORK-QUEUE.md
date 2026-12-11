@@ -3117,3 +3117,26 @@ order.*
   this repo stays labelled unverified.
 - Platform shells' first screens (login) per the design, in their own
   repos, against the base.
+
+## Base consolidation (Joe's order, 2026-12-10 17:53 CST)
+
+Shared/important logic sorts through linkpoint-base commonMain first;
+shells re-implement against it. Ordered queue + audit:
+`base-consolidation-queue-2026-12-10.md` in the Android goal's
+hidden_files (BC-1..BC-9). Claim BC items here before starting.
+
+- **BC-1 Canonical notecard codec — LANDED 2026-12-10**
+  (goal:linkpoint-viewer-new-version-continual-development).
+  Android core `inventory/NotecardParser` (the live upload encoder)
+  moved to commonMain; Charsets converted to common encode/decode.
+  CR decision pinned by test: encode does NOT normalize CR (live
+  Android behaviour), decode normalizes CRLF to LF; the dead
+  CR-normalizing `NotecardEncoder` twin on Android is superseded.
+  Verified standalone (kotlinc 2.4.21): harness 5/5 PASS and a
+  SHA-256 differential corpus byte-identical to the Android
+  original. Native compile unverified. Shell follow-up: consume
+  this codec, delete local encoders; Android loop retires the twin.
+- Next: BC-2 ObjectMedia decode/cap, BC-3 saved-password contract,
+  BC-4 presence/QuickPrefs verbs, BC-5 live-unpack verbs,
+  BC-6 payment surface contract, BC-7 pure policy files,
+  BC-8 diverged-file reconciliation, BC-9 feature clusters.
