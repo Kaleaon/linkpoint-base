@@ -4,7 +4,11 @@ import app.linkpoint.core.login.*
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.HttpResponse
+import app.linkpoint.core.net.UrlConnectionHttp
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -177,6 +181,147 @@ class LoginTest {
         val xml = ok("""<methodResponse><fault><value><struct><member><name>faultCode</name><value><int>4</int></value></member><member><name>faultString</name><value><string>boom</string></value></member></struct></value></fault></methodResponse>""")
         val e = runCatching { LoginClient.login(FakeHttp { _, _ -> xml }, req) }.exceptionOrNull() as LoginFailure
         assertTrue(e.message.contains("boom"))
+    }
+
+    private fun indeterminate(nextUrl: String) = ok("""<?xml version="1.0"?><methodResponse><params><param><value><struct>
+        <member><name>login</name><value><string>indeterminate</string></value></member>
+        <member><name>next_url</name><value><string>$nextUrl</string></value></member>
+        <member><name>next_options</name><value><array><data><value><string>buddy-list</string></value></data></array></value></member>
+      </struct></value></param></params></methodResponse>""")
+
+    private fun minimalSuccess(agentId: String = UUID.randomUUID().toString(), sessionId: String = UUID.randomUUID().toString()) =
+        ok("""<?xml version="1.0"?><methodResponse><params><param><value><struct>
+            <member><name>login</name><value><string>true</string></value></member>
+            <member><name>agent_id</name><value><string>$agentId</string></value></member>
+            <member><name>session_id</name><value><string>$sessionId</string></value></member>
+          </struct></value></param></params></methodResponse>""")
+
+    private fun assertInvalidRedirect(initialUrl: String, nextUrl: String) {
+        val e = assertThrows(LoginFailure::class.java) {
+            LoginClient.validateRedirectUrl(initialUrl, nextUrl)
+        }
+        assertEquals("invalid_redirect", e.code)
+        assertFalse(e.mfaRequired)
+    }
+
+    @Test fun indeterminateSameOriginRedirectSucceeds() = runBlocking {
+        val localGrid = Grid("local", "Local OpenSim", "http://127.0.0.1:9000/login")
+        val localReq = req.copy(grid = localGrid)
+        var calls = 0
+        val http = FakeHttp { _, _ ->
+            calls++
+            if (calls == 1) indeterminate("HTTP://127.0.0.1:9000/login/step2") else minimalSuccess()
+        }
+        val result = LoginClient.login(http, localReq)
+        assertTrue(result.agentId.isNotEmpty())
+        assertEquals(2, http.requests.size)
+        assertEquals("http://127.0.0.1:9000/login", http.requests[0].first)
+        assertEquals("HTTP://127.0.0.1:9000/login/step2", http.requests[1].first)
+    }
+
+    @Test fun indeterminateSecondLifeHttpsSubdomainRedirectSucceeds() = runBlocking {
+        var calls = 0
+        val http = FakeHttp { _, _ ->
+            calls++
+            if (calls == 1) indeterminate("https://login.secondlife.com/cgi-bin/login.cgi") else minimalSuccess()
+        }
+        val result = LoginClient.login(http, req)
+        assertTrue(result.agentId.isNotEmpty())
+        assertEquals(2, http.requests.size)
+        assertEquals("https://login.secondlife.com/cgi-bin/login.cgi", http.requests[1].first)
+    }
+
+    @Test fun validateRedirectUrlNormalizesSchemesDefaultPortsAndIpv6() {
+        // Explicit default ports and uppercase scheme/host
+        LoginClient.validateRedirectUrl("https://grid.example.com/login", "HTTPS://GRID.EXAMPLE.COM:443/next")
+        LoginClient.validateRedirectUrl("https://grid.example.com:443/login", "https://grid.example.com/next")
+        LoginClient.validateRedirectUrl("http://login.osgrid.org/", "HTTP://LOGIN.OSGRID.ORG:80/next")
+        LoginClient.validateRedirectUrl("http://login.osgrid.org:80/", "http://login.osgrid.org/next")
+        // Local dev / mock grids
+        LoginClient.validateRedirectUrl(Grid.MOCK.loginUrl, "http://10.0.2.2:9000/next")
+        // Second Life HTTPS subdomains
+        LoginClient.validateRedirectUrl(Grid.AGNI.loginUrl, "HTTPS://LOGIN2.AGNI.LINDENLAB.COM:443/cgi-bin/login.cgi")
+        // Bracketed IPv6 hosts
+        LoginClient.validateRedirectUrl("http://[::1]:9000/login", "http://[::1]:9000/next")
+        LoginClient.validateRedirectUrl("http://[2001:DB8::1]/login", "HTTP://[2001:db8::1]:80/next")
+        LoginClient.validateRedirectUrl("https://[2001:db8::1]/login", "https://[2001:DB8::1]:443/next")
+    }
+
+    @Test fun validateRedirectUrlRejectsHttpsDowngrade() = runBlocking {
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "http://login.agni.lindenlab.com/cgi-bin/login.cgi")
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "http://login.agni.lindenlab.com:443/cgi-bin/login.cgi")
+        assertInvalidRedirect("https://grid.example.com/login", "http://grid.example.com/login")
+        assertInvalidRedirect("https://grid.example.com:8443/login", "http://grid.example.com:8443/login")
+
+        val http = FakeHttp { _, _ -> indeterminate("http://login.agni.lindenlab.com/cgi-bin/login.cgi") }
+        val e = runCatching { LoginClient.login(http, req) }.exceptionOrNull() as LoginFailure
+        assertEquals("invalid_redirect", e.code)
+        assertEquals(1, http.requests.size)
+    }
+
+    @Test fun validateRedirectUrlRejectsCrossHostAndCrossPort() = runBlocking {
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "https://lindenlab.com.evil.example/login")
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "https://notlindenlab.com/login")
+        assertInvalidRedirect("http://127.0.0.1:9000/login", "http://localhost:9000/login")
+        assertInvalidRedirect("http://127.0.0.1:9000/login", "http://127.0.0.1:9001/login")
+        assertInvalidRedirect("https://grid.example.com/login", "https://grid.example.com:8443/login")
+        assertInvalidRedirect("http://[::1]:9000/login", "http://[::1]:9001/login")
+
+        val http = FakeHttp { _, _ -> indeterminate("https://evil.example/steal") }
+        val e = runCatching { LoginClient.login(http, req) }.exceptionOrNull() as LoginFailure
+        assertEquals("invalid_redirect", e.code)
+        assertEquals(1, http.requests.size)
+    }
+
+    @Test fun validateRedirectUrlRejectsUserinfoNonHttpAndMalformedUrls() {
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "https://login.agni.lindenlab.com@evil.example/login")
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "https://user:pass@login.agni.lindenlab.com/login")
+        assertInvalidRedirect("http://127.0.0.1:9000/login", "http://user@127.0.0.1:9000/login")
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "file:///etc/passwd")
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "ftp://login.agni.lindenlab.com/login")
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "/relative/path")
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "https:///empty-host")
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "https://:443/empty-host")
+        assertInvalidRedirect("http://[::1]:9000/login", "http://[]/empty-ipv6")
+        assertInvalidRedirect("http://[::1]:9000/login", "http://[::1]evil:9000/login")
+        assertInvalidRedirect(Grid.AGNI.loginUrl, "https://login.agni.lindenlab.com\\@evil.example/login")
+        assertInvalidRedirect("http://127.0.0.1:9000/login", "http://127.0.0.1:99999/login")
+    }
+
+    @Test fun crossOriginIndeterminateRedirectNeverContactsSink() = runBlocking {
+        val originHits = AtomicInteger(0)
+        val sinkHits = AtomicInteger(0)
+        val sinkServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val originServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            sinkServer.createContext("/cross-origin-sink") { exchange ->
+                sinkHits.incrementAndGet()
+                val body = minimalSuccess().body
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            sinkServer.start()
+
+            val sinkUrl = "http://127.0.0.1:${sinkServer.address.port}/cross-origin-sink"
+            originServer.createContext("/login") { exchange ->
+                originHits.incrementAndGet()
+                val body = indeterminate(sinkUrl).body
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            originServer.start()
+
+            val originUrl = "http://localhost:${originServer.address.port}/login"
+            val testReq = req.copy(grid = Grid("test-origin", "Test Origin", originUrl))
+            val e = runCatching { LoginClient.login(UrlConnectionHttp(), testReq) }.exceptionOrNull()
+            assertTrue("Expected LoginFailure, got $e", e is LoginFailure)
+            assertEquals("invalid_redirect", (e as LoginFailure).code)
+            assertEquals(1, originHits.get())
+            assertEquals(0, sinkHits.get())
+        } finally {
+            originServer.stop(0)
+            sinkServer.stop(0)
+        }
     }
 
     // llsdRoundTrip and llsdRejectsDoctype moved to commonTest (LlsdXmlTest)

@@ -164,6 +164,84 @@ object LoginClient {
         return hostPort.substringBefore(':').ifEmpty { null }
     }
 
+    private data class ParsedHttpUrl(val scheme: String, val host: String, val port: Int)
+
+    private fun parseHttpUrl(url: String): ParsedHttpUrl? {
+        if (url.any { it.code < 0x20 || it.code == 0x7f }) return null
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd <= 0) return null
+        val scheme = url.substring(0, schemeEnd).lowercase()
+        val defaultPort = when (scheme) {
+            "http" -> 80
+            "https" -> 443
+            else -> return null
+        }
+        val authority = url.substring(schemeEnd + 3).takeWhile { it != '/' && it != '?' && it != '#' }
+        if (authority.isEmpty()) return null
+        if ('@' in authority || '\\' in authority || authority.any { it.code <= 0x20 }) return null
+
+        val host: String
+        val port: Int
+        if (authority.startsWith('[')) {
+            val close = authority.indexOf(']')
+            if (close <= 1) return null
+            host = authority.substring(1, close).lowercase()
+            val rest = authority.substring(close + 1)
+            port = when {
+                rest.isEmpty() -> defaultPort
+                rest.startsWith(':') -> parsePort(rest.substring(1)) ?: return null
+                else -> return null
+            }
+        } else {
+            if ('[' in authority || ']' in authority) return null
+            val colon = authority.indexOf(':')
+            if (colon == -1) {
+                host = authority.lowercase()
+                port = defaultPort
+            } else {
+                host = authority.substring(0, colon).lowercase()
+                port = parsePort(authority.substring(colon + 1)) ?: return null
+            }
+        }
+        if (host.isEmpty()) return null
+        return ParsedHttpUrl(scheme, host, port)
+    }
+
+    private fun parsePort(portStr: String): Int? {
+        if (portStr.isEmpty() || !portStr.all { it in '0'..'9' }) return null
+        return portStr.toIntOrNull()?.takeIf { it in 1..65535 }
+    }
+
+    /**
+     * Validates an `indeterminate` login redirect target ([nextUrl]) against the initial
+     * [initialUrl] before re-POSTing credentials. Throws [LoginFailure] with code
+     * `"invalid_redirect"` if the target is malformed, contains userinfo, downgrades HTTPS to
+     * HTTP, or leaves the allowed host/port scope.
+     */
+    fun validateRedirectUrl(initialUrl: String, nextUrl: String) {
+        fun reject(detail: String): Nothing = throw LoginFailure(
+            reason = "invalid_redirect",
+            code = "invalid_redirect",
+            mfaRequired = false,
+            message = "The login server redirected to an untrusted URL: $detail",
+        )
+
+        val initial = parseHttpUrl(initialUrl) ?: reject("invalid initial login URL")
+        val next = parseHttpUrl(nextUrl) ?: reject("invalid redirect URL")
+        if (initial.scheme == "https" && next.scheme != "https") {
+            reject("HTTPS downgrade is not allowed")
+        }
+        if (isSecondLifeLoginServer(initialUrl)) {
+            if (next.scheme != "https" || !isSecondLifeLoginServer(nextUrl)) {
+                reject("redirect left Second Life HTTPS login servers")
+            }
+        } else {
+            if (next.host != initial.host || next.port != initial.port) {
+                reject("redirect left initial login host or port")
+            }
+        }
+    }
+
     private fun isHostOrSubdomain(host: String, domain: String): Boolean =
         host.equals(domain, ignoreCase = true) || host.endsWith(".$domain", ignoreCase = true)
 
@@ -258,6 +336,7 @@ object LoginClient {
                 "indeterminate" -> {
                     // The grid redirects the login to another service, with extra options to request.
                     val next = map["next_url"]?.toString() ?: throw describeFailure(map)
+                    validateRedirectUrl(req.grid.loginUrl, next)
                     url = next
                     val extra = (map["next_options"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
                     params = params + ("options" to extra.ifEmpty { OPTIONS })
