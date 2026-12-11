@@ -2,6 +2,8 @@
 
 package app.linkpoint.core.net
 
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
@@ -83,14 +85,18 @@ import platform.windows.GetLastError
  *   IOException throws; no message the tests assert on originates
  *   in a client.
  *
- * Statelessness: the client holds one `WinHttpOpen` session handle
- * per instance (created once, never closed — the JVM actual's
- * per-request `HttpURLConnection` is the analogue, and a session
- * is the WinHTTP unit that carries proxy configuration); every
- * connect/request handle is opened per call and closed in the
- * finally. Cookies are disabled on the session
- * (WINHTTP_DISABLE_COOKIES), so the client never accepts or sends
- * a cookie — the JVM client has no cookie handling either.
+ * Statelessness and keep-alive reuse: the client holds one
+ * `WinHttpOpen` session handle (created once, never closed — a
+ * session is the WinHTTP unit that carries proxy configuration) and
+ * caches `WinHttpConnect` handles per `(host, port)` in a bounded
+ * LRU map ([MAX_CONNECT_CACHE_SIZE] entries) so WinHTTP reuses
+ * persistent HTTP/1.1 keep-alive connections across calls. Only the
+ * per-call `WinHttpOpenRequest` handle is closed in `finally` after
+ * draining the response body; evicted or failed connect handles are
+ * closed safely once no in-flight request references them. Cookies
+ * are disabled on the session (WINHTTP_DISABLE_COOKIES), so the
+ * client remains observably stateless — no cookies, no auth
+ * persistence.
  *
  * Threading (the design leaves the choice to this chunk): the
  * blocking transfer runs in `withContext(Dispatchers.IO)`, the
@@ -105,6 +111,17 @@ import platform.windows.GetLastError
  * Linux. See the step-7 landing note in docs/HTTP-SEAM-DESIGN.md.
  */
 class WinHttpClient : Http {
+    private data class HostPort(val host: String, val port: Int)
+
+    private class ConnectEntry(
+        val handle: HINTERNET,
+        var inFlight: Int = 0,
+        var retired: Boolean = false,
+    )
+
+    private val connectLock = SynchronizedObject()
+    private val connectCache = LinkedHashMap<HostPort, ConnectEntry>()
+
     override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
         exchange(url, "GET", null, null, headers, timeoutMs)
 
@@ -113,6 +130,76 @@ class WinHttpClient : Http {
 
     override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
         exchange(url, method.uppercase(), body, contentType, headers, timeoutMs)
+
+    /**
+     * Checks out a cached `WinHttpConnect` handle for `(host, port)`
+     * (promoting it to MRU and incrementing `inFlight`), or opens a
+     * new one outside [connectLock] and inserts it with bounded LRU
+     * eviction. Evicted handles with `inFlight == 0` are closed
+     * outside [connectLock]; active evicted handles are closed by
+     * [releaseConnect] when their last in-flight request finishes.
+     */
+    private fun acquireConnect(session: HINTERNET, key: HostPort, host: String): ConnectEntry {
+        val cached = synchronized(connectLock) {
+            val existing = connectCache.remove(key)
+            if (existing != null) {
+                connectCache[key] = existing
+                existing.inFlight++
+            }
+            existing
+        }
+        if (cached != null) return cached
+
+        val opened = WinHttpConnect(session, host, key.port.toUShort(), 0u)
+            ?: fail("WinHttpConnect")
+        val handlesToClose = ArrayList<HINTERNET>(1)
+        val entry = synchronized(connectLock) {
+            val raced = connectCache.remove(key)
+            if (raced != null) {
+                connectCache[key] = raced
+                raced.inFlight++
+                handlesToClose += opened
+                raced
+            } else {
+                val created = ConnectEntry(opened, inFlight = 1, retired = false)
+                connectCache[key] = created
+                while (connectCache.size > MAX_CONNECT_CACHE_SIZE) {
+                    val iter = connectCache.entries.iterator()
+                    val evicted = iter.next().value
+                    iter.remove()
+                    evicted.retired = true
+                    if (evicted.inFlight == 0) {
+                        handlesToClose += evicted.handle
+                    }
+                }
+                created
+            }
+        }
+        for (handle in handlesToClose) {
+            WinHttpCloseHandle(handle)
+        }
+        return entry
+    }
+
+    /**
+     * Releases one in-flight reference on [entry]. On failure,
+     * retires [entry] from [connectCache] so subsequent requests
+     * open a fresh connect handle. Closes [entry.handle] outside
+     * [connectLock] only once `retired && inFlight == 0`.
+     */
+    private fun releaseConnect(key: HostPort, entry: ConnectEntry, failed: Boolean) {
+        val handleToClose = synchronized(connectLock) {
+            if (failed && connectCache[key] === entry) {
+                connectCache.remove(key)
+                entry.retired = true
+            }
+            entry.inFlight--
+            if (entry.retired && entry.inFlight == 0) entry.handle else null
+        }
+        if (handleToClose != null) {
+            WinHttpCloseHandle(handleToClose)
+        }
+    }
 
     /** [body] == null sends no body; the verb is [method], passed verbatim to WinHttpOpenRequest (U-22). */
     private suspend fun exchange(
@@ -125,13 +212,14 @@ class WinHttpClient : Http {
         val session = WinHttpSession.handle
             ?: throw HttpException("WinHTTP session could not be opened")
         val cracked = crackUrl(url)
-        var connect: HINTERNET? = null
+        val key = HostPort(cracked.host.lowercase(), cracked.port)
+        var connectEntry: ConnectEntry? = null
         var request: HINTERNET? = null
+        var healthy = false
         try {
-            connect = WinHttpConnect(session, cracked.host, cracked.port.toUShort(), 0u)
-                ?: fail("WinHttpConnect")
+            connectEntry = acquireConnect(session, key, cracked.host)
             request = WinHttpOpenRequest(
-                connect,
+                connectEntry.handle,
                 method,
                 cracked.path,
                 null,
@@ -190,11 +278,17 @@ class WinHttpClient : Http {
                 }
                 value.value.toInt()
             }
-            HttpResponse(status, readBody(request))
+            val response = HttpResponse(status, readBody(request))
+            healthy = true
+            response
         } finally {
             request?.let { WinHttpCloseHandle(it) }
-            connect?.let { WinHttpCloseHandle(it) }
+            connectEntry?.let { releaseConnect(key, it, failed = !healthy) }
         }
+    }
+
+    private companion object {
+        const val MAX_CONNECT_CACHE_SIZE = 16
     }
 
     /** Reads the response body to completion (WinHTTP chunked loop). */

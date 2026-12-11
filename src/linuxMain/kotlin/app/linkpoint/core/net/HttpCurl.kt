@@ -2,6 +2,8 @@
 
 package app.linkpoint.core.net
 
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
@@ -43,6 +45,7 @@ import libcurl.curl_easy_cleanup
 import libcurl.curl_easy_getinfo
 import libcurl.curl_easy_init
 import libcurl.curl_easy_perform
+import libcurl.curl_easy_reset
 import libcurl.curl_easy_setopt
 import libcurl.curl_easy_strerror
 import libcurl.curl_global_init
@@ -63,11 +66,13 @@ import libcurl.curl_slist_free_all
  * - Only http/https URLs, rejected before sending, same message.
  * - `timeoutMs` is both the connect timeout
  *   (CURLOPT_CONNECTTIMEOUT_MS) and the transfer timeout
- *   (CURLOPT_TIMEOUT_MS), honoured per request — a fresh easy
- *   handle per call, exactly as the JVM actual opens a fresh
- *   HttpURLConnection per call (the client is stateless: no
- *   cookies — none are enabled — and no connection-reuse
- *   contract).
+ *   (CURLOPT_TIMEOUT_MS), honoured per request. Idle easy handles
+ *   are pooled up to [MAX_POOL_SIZE] and reset via
+ *   `curl_easy_reset` on checkout so per-request options (URL,
+ *   headers, verb, body, timeouts) never leak across calls while
+ *   libcurl's internal connection, DNS, and TLS caches are reused
+ *   (the client remains observably stateless: no cookies are
+ *   enabled, no auth persistence).
  * - Redirects are followed (CURLOPT_FOLLOWLOCATION), capped at
  *   20 like HttpURLConnection's default http.maxRedirects. The
  *   header callback resets the body buffer at each new response's
@@ -108,6 +113,9 @@ import libcurl.curl_slist_free_all
  * note in docs/HTTP-SEAM-DESIGN.md.
  */
 class CurlHttp : Http {
+    private val poolLock = SynchronizedObject()
+    private val idleHandles = ArrayDeque<COpaquePointer>()
+
     override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
         exchange(url, "GET", null, null, headers, timeoutMs)
 
@@ -116,6 +124,47 @@ class CurlHttp : Http {
 
     override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
         exchange(url, method.uppercase(), body, contentType, headers, timeoutMs)
+
+    /**
+     * Checks out a pooled easy handle (resetting all per-request
+     * options via `curl_easy_reset` while preserving libcurl's live
+     * connection, DNS, and TLS caches) or creates a new one if the
+     * pool is empty. Never holds [poolLock] across libcurl calls.
+     */
+    private fun acquireHandle(): COpaquePointer {
+        val pooled = synchronized(poolLock) {
+            if (idleHandles.isNotEmpty()) idleHandles.removeLast() else null
+        }
+        if (pooled != null) {
+            curl_easy_reset(pooled)
+            return pooled
+        }
+        return curl_easy_init()
+            ?: throw HttpException("libcurl could not create a request handle")
+    }
+
+    /**
+     * Returns a healthy handle to the pool up to [MAX_POOL_SIZE], or
+     * destroys errored/excess handles with `curl_easy_cleanup`
+     * outside [poolLock].
+     */
+    private fun releaseHandle(handle: COpaquePointer, healthy: Boolean) {
+        val discard = if (healthy) {
+            synchronized(poolLock) {
+                if (idleHandles.size < MAX_POOL_SIZE) {
+                    idleHandles.addLast(handle)
+                    false
+                } else {
+                    true
+                }
+            }
+        } else {
+            true
+        }
+        if (discard) {
+            curl_easy_cleanup(handle)
+        }
+    }
 
     /**
      * [body] == null sends no body. The verb is [method]: POST uses
@@ -132,11 +181,11 @@ class CurlHttp : Http {
             "Only http(s) URLs are supported"
         }
         CurlRuntime.ensureStarted()
-        val handle = curl_easy_init()
-            ?: throw HttpException("libcurl could not create a request handle")
+        val handle = acquireHandle()
         var headerList: CPointer<curl_slist>? = null
         val collector = ResponseCollector()
         val collectorRef = StableRef.create(collector)
+        var healthy = false
         try {
             curl_easy_setopt(handle, CURLOPT_URL, url)
             curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, writeCallback)
@@ -190,12 +239,18 @@ class CurlHttp : Http {
                 curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, responseCode.ptr)
                 responseCode.value
             }
-            HttpResponse(status.toInt(), collector.toByteArray())
+            val response = HttpResponse(status.toInt(), collector.toByteArray())
+            healthy = true
+            response
         } finally {
+            releaseHandle(handle, healthy)
             headerList?.let { curl_slist_free_all(it) }
-            curl_easy_cleanup(handle)
             collectorRef.dispose()
         }
+    }
+
+    private companion object {
+        const val MAX_POOL_SIZE = 16
     }
 }
 

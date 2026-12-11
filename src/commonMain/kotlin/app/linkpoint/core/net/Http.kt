@@ -28,8 +28,9 @@ package app.linkpoint.core.net
  * - POST sends the body with the given Content-Type, defaulting to
  *   `application/octet-stream`; GET sends no body. Headers are set
  *   verbatim; no client-added headers beyond the platform default.
- * - The client is stateless across calls: no cookies, no auth
- *   persistence, no connection-reuse contract.
+ * - The client is observably stateless across calls (no cookies, no
+ *   auth persistence); platform implementations reuse HTTP keep-alive
+ *   connections internally.
  * - [HttpResponse.body] is the complete body as bytes; there is no
  *   streaming surface — per-fetcher size caps are the CALLER's job.
  */
