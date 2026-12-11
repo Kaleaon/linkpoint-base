@@ -12,9 +12,9 @@ data class Grid(val key: String, val label: String, val loginUrl: String) {
     companion object {
         val AGNI = Grid("agni", "Second Life (Main Grid - Agni)", "https://login.agni.lindenlab.com/cgi-bin/login.cgi")
         val ADITI = Grid("aditi", "Second Life Beta (Aditi)", "https://login.aditi.lindenlab.com/cgi-bin/login.cgi")
-        val OSGRID = Grid("osgrid", "OSgrid (OpenSim)", "http://login.osgrid.org/")
-        val KITELY = Grid("kitely", "Kitely (OpenSim)", "http://login.kitely.com/")
-        /** A fake grid for development: run `./gradlew :mockgrid:run --args=10.0.2.2` and point an emulator at it. */
+        val OSGRID = Grid("osgrid", "OSgrid (OpenSim)", "https://login.osgrid.org/")
+        val KITELY = Grid("kitely", "Kitely (OpenSim)", "https://grid.kitely.com:8002/")
+        /** Development-only local grid over cleartext HTTP: run `./gradlew :mockgrid:run --args=10.0.2.2`, point an emulator at it, and pass `allowCleartextHttp = true` on [LoginRequest]. */
         val MOCK = Grid("mock", "Mock grid (development)", "http://10.0.2.2:9000/login")
         val ALL = listOf(AGNI, ADITI, OSGRID, KITELY)
         fun byKey(key: String) = (ALL + MOCK).firstOrNull { it.key == key } ?: AGNI
@@ -50,6 +50,14 @@ data class LoginRequest(
      * another platform passes its own string.
      */
     val platform: String = "Android",
+    /**
+     * Explicit opt-in for cleartext `http://` login endpoints and `http://`
+     * `next_url` redirects, intended only for local development (such as
+     * [Grid.MOCK]) or legacy self-hosted HTTP-only OpenSim grids. Defaults to
+     * `false` so credentials and MFA tokens are never sent in cleartext by
+     * accident.
+     */
+    val allowCleartextHttp: Boolean = false,
 )
 
 data class Buddy(val id: String, val rightsGiven: Int, val rightsHas: Int)
@@ -234,9 +242,22 @@ object LoginClient {
         )
     }
 
+    private fun requireAllowedLoginUrl(url: String, allowCleartextHttp: Boolean) {
+        val allowed = url.startsWith("https://", ignoreCase = true) ||
+            (allowCleartextHttp && url.startsWith("http://", ignoreCase = true))
+        require(allowed) {
+            if (allowCleartextHttp) {
+                "Login URL must use https:// or http://: $url"
+            } else {
+                "Refusing non-HTTPS login URL: $url (set allowCleartextHttp = true to allow cleartext HTTP)"
+            }
+        }
+    }
+
     /** Log in. Throws [LoginFailure] when the grid refuses, or another exception for transport problems. */
     suspend fun login(http: Http, req: LoginRequest): LoginResult {
         var url = req.grid.loginUrl
+        requireAllowedLoginUrl(url, req.allowCleartextHttp)
         var params = buildParams(req)
         repeat(4) {
             val body = XmlRpc.methodCall("login_to_simulator", params).encodeToByteArray()
@@ -258,6 +279,7 @@ object LoginClient {
                 "indeterminate" -> {
                     // The grid redirects the login to another service, with extra options to request.
                     val next = map["next_url"]?.toString() ?: throw describeFailure(map)
+                    requireAllowedLoginUrl(next, req.allowCleartextHttp)
                     url = next
                     val extra = (map["next_options"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
                     params = params + ("options" to extra.ifEmpty { OPTIONS })
