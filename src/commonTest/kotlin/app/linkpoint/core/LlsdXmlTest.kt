@@ -3,6 +3,7 @@ package app.linkpoint.core
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.llsd.Base64
 import app.linkpoint.core.llsd.Llsd
+import app.linkpoint.core.llsd.XmlLite
 import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.login.XmlRpc
@@ -108,5 +109,52 @@ YmFy</binary></llsd>""") as ByteArray
         assertTrue(Base64.decode("Zm9v\r\nYmFy").contentEquals("foobar".encodeToByteArray()))
         assertTrue(Base64.decode("Q Q==").contentEquals(byteArrayOf(65)))
         assertTrue(Base64.decode("Zm9vYg").contentEquals("foob".encodeToByteArray()))
+    }
+
+    @Test fun xmlLiteRejectsDeepNestingWithoutStackOverflow() {
+        val deepLlsd = "<llsd>" + "<array>".repeat(10_000) + "</array>".repeat(10_000) + "</llsd>"
+        assertFailsWith<IllegalArgumentException> { XmlLite.parse(deepLlsd) }
+        assertFailsWith<IllegalArgumentException> { Llsd.parseXml(deepLlsd) }
+
+        val deepRpc = "<methodResponse>" + "<a>".repeat(10_000) + "</a>".repeat(10_000) + "</methodResponse>"
+        assertFailsWith<IllegalArgumentException> { XmlRpc.parseResponse(deepRpc) }
+    }
+
+    @Test fun xmlLiteEnforcesExactMaxDepthBoundary() {
+        val atLimit = "<a>".repeat(4) + "ok" + "</a>".repeat(4)
+        val root = XmlLite.parse(atLimit, maxDepth = 4)
+        assertEquals("a", root.tag)
+
+        val overLimit = "<a>".repeat(5) + "no" + "</a>".repeat(5)
+        assertFailsWith<IllegalArgumentException> { XmlLite.parse(overLimit, maxDepth = 4) }
+
+        val selfClosingOverLimit = "<a>".repeat(4) + "<b/>" + "</a>".repeat(4)
+        assertFailsWith<IllegalArgumentException> { XmlLite.parse(selfClosingOverLimit, maxDepth = 4) }
+
+        assertFailsWith<IllegalArgumentException> { XmlLite.parse("<a/>", maxDepth = 0) }
+        assertFailsWith<IllegalArgumentException> { XmlLite.parse("<a/>", maxDepth = -1) }
+    }
+
+    @Test fun xmlLiteStoresDirectTextOnlyWithoutAncestorDuplication() {
+        val payload = "x".repeat(20_000)
+        val ampXml = "<llsd>" + "<array>".repeat(32) + "<string>" + payload + "</string>" + "</array>".repeat(32) + "</llsd>"
+        val root = XmlLite.parse(ampXml)
+
+        fun totalTextLength(el: XmlLite.Element): Int =
+            el.text.length + el.children.sumOf { totalTextLength(it) }
+
+        assertEquals("", root.text)
+        assertEquals(20_000, totalTextLength(root))
+
+        // Mixed direct text around a child element keeps only direct text on the parent.
+        val mixed = XmlLite.parse("<a>hello<b>world</b>!</a>")
+        assertEquals("hello!", mixed.text)
+        assertEquals("world", mixed.children.single().text)
+    }
+
+    @Test fun xmlLitePreservesBomEntitiesCdataAndLineEndings() {
+        val xml = "\uFEFF<?xml version=\"1.0\"?><!-- comment --><llsd><string>a&amp;b&#65;&#x42;<![CDATA[<c>\r\nd\re]]></string></llsd>"
+        val parsed = Llsd.parseXml(xml)
+        assertEquals("a&bAB<c>\nd\ne", parsed)
     }
 }

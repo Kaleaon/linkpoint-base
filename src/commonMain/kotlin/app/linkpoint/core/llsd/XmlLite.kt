@@ -12,8 +12,8 @@ package app.linkpoint.core.llsd
  * The tree is deliberately tiny: [Element.tag], [Element.attributes]
  * (parsed past correctly; the readers never read them),
  * [Element.children] (elements only, in document order) and
- * [Element.text] — the DOM `textContent` of the element: the
- * concatenation of all descendant text nodes, entities decoded.
+ * [Element.text] — the element's direct text nodes (entities decoded,
+ * CDATA included), without duplicating descendant text into ancestors.
  *
  * Behaviour contract (audited from the two readers, not a wish list):
  * - Elements, self-closing tags, attributes (quoted values may contain
@@ -35,9 +35,12 @@ package app.linkpoint.core.llsd
  *   normalisation, also as in the DOM.
  * - Every malformed input throws [IllegalArgumentException]: DOCTYPE
  *   anywhere, undefined entity, mismatched or unclosed tag, junk after
- *   the root element, empty input.
+ *   the root element, empty input, or nesting deeper than [DEFAULT_MAX_DEPTH]
+ *   (or the caller-supplied `maxDepth`).
  */
 object XmlLite {
+    const val DEFAULT_MAX_DEPTH: Int = 128
+
     data class Element(
         val tag: String,
         val attributes: Map<String, String>,
@@ -46,9 +49,18 @@ object XmlLite {
     )
 
     /** Parse [xml] and return the root element. Throws [IllegalArgumentException] on malformed input. */
-    fun parse(xml: String): Element = Parser(xml).parseDocument()
+    fun parse(xml: String): Element = parse(xml, DEFAULT_MAX_DEPTH)
 
-    private class Parser(private val s: String) {
+    /**
+     * Parse [xml] with a custom [maxDepth] element nesting limit and return the root element.
+     * Throws [IllegalArgumentException] on malformed input or if nesting exceeds [maxDepth].
+     */
+    fun parse(xml: String, maxDepth: Int): Element {
+        require(maxDepth >= 1) { "maxDepth must be at least 1" }
+        return Parser(xml, maxDepth).parseDocument()
+    }
+
+    private class Parser(private val s: String, private val maxDepth: Int) {
         private var pos = 0
         private val len: Int get() = s.length
 
@@ -59,7 +71,7 @@ object XmlLite {
             if (pos < len && s[pos] == '\uFEFF') pos++ // U+FEFF BOM, as the DOM byte path accepts
             skipMisc()
             if (pos >= len) fail("Empty XML document")
-            val root = parseElement()
+            val root = parseElement(depth = 1)
             skipMisc()
             if (pos < len) fail("Junk after the root element")
             return root
@@ -92,7 +104,8 @@ object XmlLite {
             pos = end + 2
         }
 
-        private fun parseElement(): Element {
+        private fun parseElement(depth: Int): Element {
+            if (depth > maxDepth) fail("XML nesting depth exceeds limit of $maxDepth")
             if (pos >= len || s[pos] != '<') fail("Expected '<'")
             pos++
             val tag = readName()
@@ -109,7 +122,7 @@ object XmlLite {
                     }
                     s[pos] == '>' -> {
                         pos++
-                        return parseContent(tag, attributes)
+                        return parseContent(tag, attributes, depth)
                     }
                     else -> {
                         val name = readName()
@@ -126,7 +139,7 @@ object XmlLite {
             }
         }
 
-        private fun parseContent(tag: String, attributes: Map<String, String>): Element {
+        private fun parseContent(tag: String, attributes: Map<String, String>, depth: Int): Element {
             val children = ArrayList<Element>()
             val text = StringBuilder()
             while (true) {
@@ -151,9 +164,8 @@ object XmlLite {
                     startsWith("<?") -> skipPi()
                     startsWith("<!") -> fail("DOCTYPE is not allowed")
                     s[pos] == '<' -> {
-                        val child = parseElement()
+                        val child = parseElement(depth + 1)
                         children.add(child)
-                        text.append(child.text)
                     }
                     else -> appendTextRun(text)
                 }
