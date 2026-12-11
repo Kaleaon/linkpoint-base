@@ -15,11 +15,16 @@ package app.linkpoint.core.net
  * - `timeoutMs` is BOTH the connect and the read timeout (default
  *   30 s); it is honoured per request, not per client — the event
  *   queue long-polls with 100 s.
- * - Redirects are followed (caps/asset URLs redirect to CDNs).
- * - Redirects are followed within one scheme. An HTTPS→HTTP downgrade
- *   is platform-defined: the JVM and WinHTTP actuals refuse it (the
- *   3xx is returned as a value); the NSURLSession and libcurl actuals
- *   follow it. No in-core caller issues a cross-scheme redirect.
+ * - Redirects are followed within the same scheme (and HTTP→HTTPS
+ *   upgrades where supported), capped at 20 hops (caps/asset URLs
+ *   redirect to CDNs). All platform actuals forbid HTTPS→HTTP
+ *   downgrades and non-HTTP redirect schemes, refusing to follow
+ *   them (returning the 3xx response as a value or failing safely
+ *   with [HttpException]).
+ * - All platform actuals validate inputs via [HttpValidation.validateRequest]
+ *   before sending any bytes: only `http://`/`https://` URLs with no
+ *   CR/LF/NUL, RFC 7230 token HTTP methods and header names, and
+ *   header values / `Content-Type` without CR, LF, or NUL.
  * - On status >= 400 the ERROR body is returned, not thrown and not
  *   emptied; the status is the signal and [HttpResponse.ok] is
  *   200..299. Callers decide what a status means — the event queue's
@@ -104,3 +109,142 @@ expect fun createHttp(): Http
  * `IOException` throws they replace — tests assert on them.
  */
 class HttpException(message: String, val status: Int? = null) : Exception(message)
+
+/**
+ * Shared input validation and safe redirect resolution used by every
+ * platform [Http] actual.
+ *
+ * Lives in an `internal object` (rather than top-level functions) so
+ * `commonMain/.../Http.kt` does not emit an `HttpKt` JVM facade that
+ * collides with `javaMain/.../Http.kt`'s `actual fun createHttp()`.
+ */
+internal object HttpValidation {
+    /**
+     * Validates an outgoing HTTP request before any native handle is
+     * created or any bytes are sent. Rejects:
+     * - non-`http://`/`https://` URLs or URLs containing CR/LF/NUL,
+     * - invalid HTTP method tokens (must be non-empty RFC 7230 `tchar+`),
+     * - invalid header names (must be non-empty RFC 7230 `tchar+`),
+     * - header values or `contentType` containing CR (`\r`), LF (`\n`),
+     *   or NUL (`\u0000`).
+     */
+    fun validateRequest(
+        url: String,
+        method: String,
+        headers: Map<String, String>,
+        contentType: String?,
+    ) {
+        val lower = url.lowercase()
+        require(lower.startsWith("http://") || lower.startsWith("https://")) {
+            "Only http(s) URLs are supported"
+        }
+        require(!hasForbiddenHeaderChars(url)) {
+            "HTTP URL must not contain CR, LF, or NUL characters"
+        }
+        require(isHttpToken(method)) {
+            "Invalid HTTP method token: $method"
+        }
+        for ((name, value) in headers) {
+            require(isHttpToken(name)) {
+                "Invalid HTTP header name: $name"
+            }
+            require(!hasForbiddenHeaderChars(value)) {
+                "HTTP header value for '$name' must not contain CR, LF, or NUL characters"
+            }
+        }
+        if (contentType != null) {
+            require(!hasForbiddenHeaderChars(contentType)) {
+                "HTTP Content-Type must not contain CR, LF, or NUL characters"
+            }
+        }
+    }
+
+    fun isRedirectStatus(status: Int): Boolean =
+        status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+
+    /**
+     * Resolves a redirect `Location` header against [currentUrl] and enforces
+     * the seam's redirect policy: only `http://` and `https://` targets are
+     * permitted, and HTTPS→HTTP downgrades are rejected (returning `null`).
+     */
+    fun resolveSafeRedirectUrl(currentUrl: String, location: String): String? {
+        val target = location.trim()
+        if (target.isEmpty() || hasForbiddenHeaderChars(target)) return null
+
+        val currentLower = currentUrl.lowercase()
+        val currentScheme = when {
+            currentLower.startsWith("https://") -> "https"
+            currentLower.startsWith("http://") -> "http"
+            else -> return null
+        }
+
+        val explicitScheme = extractUrlScheme(target)
+        val resolved = if (explicitScheme != null) {
+            val targetScheme = explicitScheme.lowercase()
+            if (targetScheme != "http" && targetScheme != "https") return null
+            if (currentScheme == "https" && targetScheme == "http") return null
+            val afterScheme = target.substring(explicitScheme.length)
+            if (!afterScheme.startsWith("://") || afterScheme.length <= 3) return null
+            target
+        } else if (target.startsWith("//")) {
+            if (target.length <= 2) return null
+            "$currentScheme:$target"
+        } else {
+            val schemeEnd = currentUrl.indexOf("://") + 3
+            val authorityEnd = currentUrl.indexOfAny(charArrayOf('/', '?', '#'), startIndex = schemeEnd)
+                .let { if (it < 0) currentUrl.length else it }
+            val origin = currentUrl.substring(0, authorityEnd)
+            when {
+                target.startsWith("/") -> "$origin$target"
+                target.startsWith("?") -> {
+                    val baseNoQueryOrFrag = currentUrl.substringBefore('#').substringBefore('?')
+                    "$baseNoQueryOrFrag$target"
+                }
+                target.startsWith("#") -> {
+                    val baseNoFrag = currentUrl.substringBefore('#')
+                    "$baseNoFrag$target"
+                }
+                else -> {
+                    val baseNoQueryOrFrag = currentUrl.substringBefore('#').substringBefore('?')
+                    val lastSlash = baseNoQueryOrFrag.lastIndexOf('/')
+                    val baseDir = if (lastSlash >= schemeEnd) {
+                        baseNoQueryOrFrag.substring(0, lastSlash + 1)
+                    } else {
+                        "$origin/"
+                    }
+                    "$baseDir$target"
+                }
+            }
+        }
+
+        val resolvedLower = resolved.lowercase()
+        if (!resolvedLower.startsWith("http://") && !resolvedLower.startsWith("https://")) return null
+        if (hasForbiddenHeaderChars(resolved)) return null
+        return resolved
+    }
+
+    private fun hasForbiddenHeaderChars(value: String): Boolean =
+        value.any { it == '\r' || it == '\n' || it == '\u0000' }
+
+    private fun isHttpTokenChar(c: Char): Boolean =
+        c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' ||
+            c == '!' || c == '#' || c == '$' || c == '%' || c == '&' ||
+            c == '\'' || c == '*' || c == '+' || c == '-' || c == '.' ||
+            c == '^' || c == '_' || c == '`' || c == '|' || c == '~'
+
+    private fun isHttpToken(value: String): Boolean =
+        value.isNotEmpty() && value.all(::isHttpTokenChar)
+
+    private fun extractUrlScheme(url: String): String? {
+        val colon = url.indexOf(':')
+        if (colon <= 0) return null
+        val first = url[0]
+        if (first !in 'a'..'z' && first !in 'A'..'Z') return null
+        for (i in 1 until colon) {
+            val c = url[i]
+            val valid = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '+' || c == '-' || c == '.'
+            if (!valid) return null
+        }
+        return url.substring(0, colon)
+    }
+}

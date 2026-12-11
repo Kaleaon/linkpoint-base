@@ -118,10 +118,7 @@ class WinHttpClient : Http {
     private suspend fun exchange(
         url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
-        val lower = url.lowercase()
-        require(lower.startsWith("http://") || lower.startsWith("https://")) {
-            "Only http(s) URLs are supported"
-        }
+        HttpValidation.validateRequest(url, method, headers, contentType)
         val session = WinHttpSession.handle
             ?: throw HttpException("WinHTTP session could not be opened")
         val cracked = crackUrl(url)

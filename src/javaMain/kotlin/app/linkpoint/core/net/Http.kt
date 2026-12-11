@@ -35,10 +35,7 @@ class UrlConnectionHttp : Http {
     private suspend fun exchange(
         url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
-        val lower = url.lowercase()
-        require(lower.startsWith("http://") || lower.startsWith("https://")) {
-            "Only http(s) URLs are supported"
-        }
+        HttpValidation.validateRequest(url, method, headers, contentType)
         val u = URL(url)
         val conn = u.openConnection() as HttpURLConnection
         try {
