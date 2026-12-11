@@ -144,11 +144,22 @@ private class Band(val orient: Int, val x0: Int, val y0: Int, val x1: Int, val y
     val height get() = y1 - y0
 }
 
+private const val MAX_PRECINCTS_PER_RESOLUTION = 65_536L
+private const val MAX_TOTAL_PRECINCTS = 262_144L
+
 private class Resolution(val level: Int, val x0: Int, val y0: Int, val x1: Int, val y1: Int, val ppx: Int, val ppy: Int) {
     val bands = ArrayList<Band>()
     val pw: Int = if (x1 > x0) ceilDiv(x1, 1 shl ppx) - floorDiv(x0, 1 shl ppx) else 0
     val ph: Int = if (y1 > y0) ceilDiv(y1, 1 shl ppy) - floorDiv(y0, 1 shl ppy) else 0
-    val precinctCount get() = pw * ph
+    val precinctCountLong: Long = pw.toLong() * ph.toLong()
+    val precinctCount: Int
+
+    init {
+        if (pw < 0 || ph < 0 || precinctCountLong > MAX_PRECINCTS_PER_RESOLUTION) {
+            throw J2kException("Too many precincts ($precinctCountLong)")
+        }
+        precinctCount = precinctCountLong.toInt()
+    }
 }
 
 private class TileComponent(val x0: Int, val y0: Int, val x1: Int, val y1: Int, val cod: Cod, val qcd: Qcd) {
@@ -170,6 +181,7 @@ private class Codestream(private val data: ByteArray) {
     private val tiles = HashMap<Int, Tile>()
     private var numXTiles = 0
     private var numYTiles = 0
+    private var totalPrecincts = 0L
 
     private fun u8(p: Int) = data[p].toInt() and 0xFF
     private fun u16(p: Int) = (u8(p) shl 8) or u8(p + 1)
@@ -197,13 +209,25 @@ private class Codestream(private val data: ByteArray) {
             var len = u32(pos).toLong() and 0xFFFFFFFFL
             val type = u32(pos + 4)
             var header = 8
-            if (len == 1L) { len = ((u32(pos + 8).toLong() and 0xFFFFFFFFL) shl 32) or (u32(pos + 12).toLong() and 0xFFFFFFFFL); header = 16 }
-            if (len == 0L) len = (data.size - pos).toLong()
-            if (len < header) throw J2kException("Invalid JP2 box")
-            if (type == 0x6A703263) return (pos + header) to min(data.size.toLong(), pos + len).toInt() // 'jp2c'
+            if (len == 1L) {
+                if (pos + 16 > data.size) throw J2kException("Invalid JP2 box")
+                len = ((u32(pos + 8).toLong() and 0xFFFFFFFFL) shl 32) or (u32(pos + 12).toLong() and 0xFFFFFFFFL)
+                header = 16
+            }
+            val remaining = (data.size - pos).toLong()
+            if (len == 0L) len = remaining
+            if (len < header || len > remaining) throw J2kException("Invalid JP2 box")
+            if (type == 0x6A703263) return (pos + header) to (pos + len.toInt()) // 'jp2c'
             pos += len.toInt()
         }
         throw J2kException("No codestream found")
+    }
+
+    private fun readMarkerLength(p: Int, end: Int, minLen: Int = 2): Int {
+        if (p + 2 > end) throw J2kException("Truncated marker segment")
+        val len = u16(p)
+        if (len < minLen || p + len > end) throw J2kException("Invalid marker segment length")
+        return len
     }
 
     private fun parseMarkers(start: Int, end: Int) {
@@ -215,40 +239,48 @@ private class Codestream(private val data: ByteArray) {
             when (marker) {
                 0xFF4F -> {}
                 0xFFD9 -> break
-                0xFF51 -> { val len = u16(p); parseSiz(p + 2, len - 2); p += len }
-                0xFF52 -> { val len = u16(p); val c = parseCod(p + 2, p + len); if (inMain) mainCod = c else { current!!.header.cod = c; current.header.coc.clear() }; p += len }
+                0xFF51 -> { val len = readMarkerLength(p, end); parseSiz(p + 2, len - 2); p += len }
+                0xFF52 -> { val len = readMarkerLength(p, end); val c = parseCod(p + 2, p + len); if (inMain) mainCod = c else { current!!.header.cod = c; current.header.coc.clear() }; p += len }
                 0xFF53 -> {
-                    val len = u16(p); var q = p + 2
+                    val len = readMarkerLength(p, end); var q = p + 2
                     val comp = if (siz.csiz < 257) u8(q++) else { val v = u16(q); q += 2; v }
                     val c = parseCoc(q, p + len, comp, if (inMain) mainCod!! else current!!.header.cod!!)
                     if (inMain) mainCoc[comp] = c else current!!.header.coc[comp] = c
                     p += len
                 }
-                0xFF5C -> { val len = u16(p); val q = parseQcd(p + 2, p + len); if (inMain) mainQcd = q else { current!!.header.qcd = q; current.header.qcc.clear() }; p += len }
+                0xFF5C -> { val len = readMarkerLength(p, end); val q = parseQcd(p + 2, p + len); if (inMain) mainQcd = q else { current!!.header.qcd = q; current.header.qcc.clear() }; p += len }
                 0xFF5D -> {
-                    val len = u16(p); var q = p + 2
+                    val len = readMarkerLength(p, end); var q = p + 2
                     val comp = if (siz.csiz < 257) u8(q++) else { val v = u16(q); q += 2; v }
                     val qq = parseQcd(q, p + len)
                     if (inMain) mainQcc[comp] = qq else current!!.header.qcc[comp] = qq
                     p += len
                 }
                 0xFF90 -> { // SOT
-                    val len = u16(p)
+                    val len = readMarkerLength(p, end, 10)
                     val index = u16(p + 2)
-                    var psot = u32(p + 4)
+                    val psot = u32(p + 4).toLong() and 0xFFFFFFFFL
                     val tpIndex = u8(p + 8)
                     val tile = tiles.getOrPut(index) { newTile(index) }
                     if (tpIndex == 0) tile.header = TileHeader().also { it.cod = mainCod; it.qcd = mainQcd; it.coc.putAll(mainCoc); it.qcc.putAll(mainQcc) }
                     current = tile
                     inMain = false
-                    val partEnd = if (psot == 0) end - 2 else min(end, p - 2 + psot)
+                    val partEnd = if (psot == 0L) {
+                        if (end - 2 >= p + len && u16(end - 2) == 0xFFD9) end - 2 else end
+                    } else {
+                        if (psot < (len + 2).toLong() || (p - 2).toLong() + psot > end.toLong()) {
+                            throw J2kException("Invalid SOT length")
+                        }
+                        min(end.toLong(), (p - 2).toLong() + psot).toInt()
+                    }
+                    if (partEnd < p + len) throw J2kException("Invalid SOT length")
                     p += len
                     // Tile-part header markers up to SOD.
                     while (p + 2 <= partEnd) {
                         val m = u16(p)
                         if (m == 0xFF93) { p += 2; break }
                         p += 2
-                        val l = u16(p)
+                        val l = readMarkerLength(p, partEnd)
                         when (m) {
                             0xFF52 -> tile.header.cod = parseCod(p + 2, p + l).also { tile.header.coc.clear() }
                             0xFF53 -> { var q = p + 2; val comp = if (siz.csiz < 257) u8(q++) else { val v = u16(q); q += 2; v }; tile.header.coc[comp] = parseCoc(q, p + l, comp, tile.header.cod!!) }
@@ -266,8 +298,7 @@ private class Codestream(private val data: ByteArray) {
                 0xFF5E -> throw J2kException("Region of interest coding is not supported")
                 0xFF60, 0xFF61 -> throw J2kException("Packed packet headers are not supported")
                 else -> { // TLM, PLM, PLT, CRG, COM and others carry a length
-                    if (p + 2 > end) break
-                    p += u16(p)
+                    p += readMarkerLength(p, end)
                 }
             }
         }
@@ -383,6 +414,11 @@ private class Codestream(private val data: ByteArray) {
 
     private fun buildPrecincts(res: Resolution, band: Band, cod: Cod) {
         val r = res.level
+        if (r > 0 && (res.ppx == 0 || res.ppy == 0)) throw J2kException("Invalid precinct size")
+        if (res.precinctCountLong > MAX_PRECINCTS_PER_RESOLUTION || totalPrecincts + res.precinctCountLong > MAX_TOTAL_PRECINCTS) {
+            throw J2kException("Too many precincts")
+        }
+        totalPrecincts += res.precinctCountLong
         val xcb = min(cod.xcb, if (r > 0) res.ppx - 1 else res.ppx)
         val ycb = min(cod.ycb, if (r > 0) res.ppy - 1 else res.ppy)
         val pwBand = 1 shl (res.ppx - (if (r > 0) 1 else 0)); val phBand = 1 shl (res.ppy - (if (r > 0) 1 else 0))
