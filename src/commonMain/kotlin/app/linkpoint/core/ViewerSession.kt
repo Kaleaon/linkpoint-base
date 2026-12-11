@@ -26,6 +26,7 @@ import app.linkpoint.core.im.parseGotoUrlBucket
 import app.linkpoint.core.im.parseGroupInviteBucket
 import app.linkpoint.core.im.parseTaskOfferBucket
 import app.linkpoint.core.im.toRawBytes
+import app.linkpoint.core.im.validateLoadUrl
 import app.linkpoint.core.input.*
 import app.linkpoint.core.macro.*
 import app.linkpoint.core.mode.*
@@ -1813,10 +1814,11 @@ class ViewerSession(
      * outright — there is no reply to send for a LoadURL.
      */
     private fun onLoadUrl(m: Incoming.LoadUrl) {
+        val url = validateLoadUrl(m.url) ?: return
         if (muteStore.isMutedAny(m.objectId, m.objectName)) return
         if (muteStore.isMutedAny(m.ownerId, null)) return
         val offer = PendingOffer.LoadUrl(
-            Uuid.random(), m.ownerId, m.objectName, m.message, m.url, m.objectId, m.ownerIsGroup,
+            Uuid.random(), m.ownerId, m.objectName, m.message, url, m.objectId, m.ownerIsGroup,
         )
         val haystack = MessageHaystack(m.objectName, m.message, _region.value?.name, m.ownerId, MessageSourceType.LOAD_URL)
         if (maybeAutoAnswerLoadUrl(offer, haystack)) return
