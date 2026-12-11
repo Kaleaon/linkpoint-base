@@ -4086,25 +4086,35 @@ class ViewerSession(
         // the model so far, the categories this reply carries,
         // and the root (which counts as known even before its
         // own folder record lands).
-        val known = before.folders.keys + carriedCategories.map { it.id } +
-            groups.map { it.folderId }.filter { it != Uuid.ZERO } + listOfNotNull(before.rootId)
+        val replyFolderIds = HashSet<Uuid>(carriedCategories.size + groups.size)
+        for (c in carriedCategories) replyFolderIds.add(c.id)
+        for (g in groups) {
+            if (g.folderId != Uuid.ZERO) replyFolderIds.add(g.folderId)
+        }
         val lostItems = mutableListOf<InventoryItem>()
-        val filedItems = HashMap<Uuid, List<InventoryItem>>()
+        val filedItems = HashMap<Uuid, MutableList<InventoryItem>>()
         for (g in groups) {
             if (g.folderId == Uuid.ZERO) {
                 lostItems += g.items
                 continue
             }
             for (item in g.items) {
-                if (item.parentId == Uuid.ZERO || (item.parentId != g.folderId && item.parentId !in known)) {
+                val parentId = item.parentId
+                if (parentId == Uuid.ZERO ||
+                    (parentId != g.folderId &&
+                        parentId !in before.folders &&
+                        parentId != before.rootId &&
+                        parentId !in replyFolderIds)
+                ) {
                     lostItems += item
                 } else if (!lostOnly) {
-                    filedItems[g.folderId] = filedItems[g.folderId].orEmpty() + item
+                    filedItems.getOrPut(g.folderId) { ArrayList() }.add(item)
                 }
             }
         }
-        val lostAndFoundId = (before.folders.values + carriedCategories)
+        val lostAndFoundId = before.folders.values
             .firstOrNull { it.typeDefault == InventoryOrphans.FT_LOST_AND_FOUND }?.id
+            ?: carriedCategories.firstOrNull { it.typeDefault == InventoryOrphans.FT_LOST_AND_FOUND }?.id
         val filingTarget = lostAndFoundId ?: before.rootId
         _inventory.update { st ->
             var items = st.items
@@ -4138,8 +4148,14 @@ class ViewerSession(
         }
         if (carriedCategories.isNotEmpty()) {
             val now = _inventory.value
-            val orphans = InventoryOrphans.findOrphanedFolders(now.folders, now.rootId)
-                .filter { candidate -> carriedCategories.any { it.id == candidate.id } }
+            val seenIds = HashSet<Uuid>(carriedCategories.size)
+            val candidates = ArrayList<InventoryFolder>(carriedCategories.size)
+            for (c in carriedCategories) {
+                if (seenIds.add(c.id)) {
+                    now.folders[c.id]?.let { candidates.add(it) }
+                }
+            }
+            val orphans = InventoryOrphans.findOrphanedFolders(now.folders, now.rootId, candidates)
             applyFolderRecovery(orphans)
         }
     }
