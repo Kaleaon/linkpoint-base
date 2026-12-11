@@ -95,8 +95,91 @@ class AvatarComplexityGatherer(
     private val attachments: AttachmentStore,
 ) {
 
+    /**
+     * Immutable single-pass index over one [SceneStore.snapshot], shared across
+     * all avatars and animesh roots in a recomputation pass so complexity
+     * gathering scales linearly with scene size instead of snapshotting and
+     * re-indexing per root.
+     */
+    class SceneIndex private constructor(
+        val objects: List<SimObject>,
+        val byLocalId: Map<Long, SimObject>,
+        val byParentId: Map<Long, List<SimObject>>,
+        private val attachmentRootsByAgent: Map<Uuid, List<SimObject>>,
+    ) {
+        /** Attachment roots for one avatar: scene objects whose parent is that avatar. */
+        fun attachmentRoots(agentId: Uuid): List<SimObject> =
+            attachmentRootsByAgent[agentId] ?: emptyList()
+
+        /** All descendants of a root, breadth-first by parent link. */
+        fun descendants(root: SimObject): List<SimObject> {
+            val direct = byParentId[root.localId] ?: return emptyList()
+            val out = ArrayList<SimObject>(direct.size)
+            val queue = ArrayDeque<SimObject>(direct.size)
+            for (child in direct) {
+                out += child
+                queue.add(child)
+            }
+            while (queue.isNotEmpty()) {
+                val cur = queue.removeFirst()
+                val next = byParentId[cur.localId] ?: continue
+                for (child in next) {
+                    out += child
+                    queue.add(child)
+                }
+            }
+            return out
+        }
+
+        /**
+         * The linkset root of [obj] within this snapshot (matching
+         * [SceneStore.linkRoot]: avatar parenting stops the walk).
+         */
+        fun linkRoot(obj: SimObject): SimObject? {
+            var cur = obj
+            var depth = 0
+            while (cur.parentId != 0L) {
+                val parent = byLocalId[cur.parentId] ?: return null
+                if (parent.isAvatar) return cur
+                cur = parent
+                if (++depth > 8) return null
+            }
+            return cur
+        }
+
+        companion object {
+            fun build(all: List<SimObject>): SceneIndex {
+                val byLocalId = HashMap<Long, SimObject>(maxOf(16, all.size * 2))
+                val byParentId = HashMap<Long, MutableList<SimObject>>()
+                for (obj in all) {
+                    byLocalId[obj.localId] = obj
+                    if (obj.parentId != 0L) {
+                        byParentId.getOrPut(obj.parentId) { ArrayList() }.add(obj)
+                    }
+                }
+                val attachmentRootsByAgent = HashMap<Uuid, MutableList<SimObject>>()
+                for (obj in all) {
+                    if (obj.parentId == 0L) continue
+                    val parent = byLocalId[obj.parentId] ?: continue
+                    if (parent.isAvatar) {
+                        val agentId = parent.fullId ?: continue
+                        attachmentRootsByAgent.getOrPut(agentId) { ArrayList() }.add(obj)
+                    }
+                }
+                return SceneIndex(all, byLocalId, byParentId, attachmentRootsByAgent)
+            }
+        }
+    }
+
+    /** Snapshot the scene once and build a reusable [SceneIndex] for one recomputation pass. */
+    fun snapshotIndex(): SceneIndex = SceneIndex.build(scene.snapshot())
+
     /** Gather one avatar's breakdown (body parts + world attachments + HUD). Never null — an avatar with no appearance record costs 0 body parts. */
-    fun gather(agentId: Uuid, providers: ComplexityProviders = ComplexityProviders()): AvatarComplexityBreakdown {
+    fun gather(
+        agentId: Uuid,
+        providers: ComplexityProviders = ComplexityProviders(),
+        index: SceneIndex = snapshotIndex(),
+    ): AvatarComplexityBreakdown {
         val appearance = appearances.appearance(agentId)
         val defined = appearance?.textures?.bakedTextures?.entries
             ?.filter { (_, id) -> id != Uuid.ZERO && id != IMG_INVISIBLE_ID }
@@ -106,8 +189,7 @@ class AvatarComplexityGatherer(
             ?.let { it != IMG_INVISIBLE_ID } ?: false
         val bodyParts = bodyPartsCost(defined, wearingSkirt)
 
-        val all = scene.snapshot()
-        val roots = attachmentRoots(agentId, all)
+        val roots = index.attachmentRoots(agentId)
         val world = ArrayList<AttachmentComplexity>()
         val hud = ArrayList<HudComplexity>()
         val control = ArrayList<AttachmentComplexity>()
@@ -116,10 +198,10 @@ class AvatarComplexityGatherer(
                 ?: root.fullId?.let { attachments.attachmentByObjectId(it)?.point?.id }
                 ?: -1
             val isHud = AttachmentPoint.fromId(point)?.isHud ?: false
-            val children = descendants(root, all)
+            val children = index.descendants(root)
             val textures = LinkedHashSet<Uuid>()
-            val rootInputs = volumeInputs(root, providers, isRigged(root, providers))
-            val childInputs = children.map { volumeInputs(it, providers, isRigged(it, providers)) }
+            val rootInputs = volumeInputs(root, providers, isRigged(root, providers), index)
+            val childInputs = children.map { volumeInputs(it, providers, isRigged(it, providers), index) }
             if (root.isAnimeshRoot) {
                 // An attached animesh root is a control avatar, not an
                 // attachment (U-58, D58.5): the viewer accounts its ARC
@@ -141,8 +223,12 @@ class AvatarComplexityGatherer(
     }
 
     /** Gather every listed avatar's breakdown (the session's recompute). */
-    fun gatherAll(agentIds: Collection<Uuid>, providers: ComplexityProviders = ComplexityProviders()): Map<Uuid, AvatarComplexityBreakdown> =
-        agentIds.associateWith { gather(it, providers) }
+    fun gatherAll(
+        agentIds: Collection<Uuid>,
+        providers: ComplexityProviders = ComplexityProviders(),
+        index: SceneIndex = snapshotIndex(),
+    ): Map<Uuid, AvatarComplexityBreakdown> =
+        agentIds.associateWith { gather(it, providers, index) }
 
     /**
      * One animesh root's own cost (U-58): the viewer's
@@ -152,39 +238,16 @@ class AvatarComplexityGatherer(
      * decision reads its own complexity; attached roots additionally join
      * their owner's total through [gather]'s control-avatar component.
      */
-    fun controlAvatarCost(root: SimObject, providers: ComplexityProviders = ComplexityProviders()): Int {
-        val all = scene.snapshot()
-        val children = descendants(root, all)
+    fun controlAvatarCost(
+        root: SimObject,
+        providers: ComplexityProviders = ComplexityProviders(),
+        index: SceneIndex = snapshotIndex(),
+    ): Int {
+        val children = index.descendants(root)
         val textures = LinkedHashSet<Uuid>()
-        val rootInputs = volumeInputs(root, providers, isRigged(root, providers))
-        val childInputs = children.map { volumeInputs(it, providers, isRigged(it, providers)) }
+        val rootInputs = volumeInputs(root, providers, isRigged(root, providers), index)
+        val childInputs = children.map { volumeInputs(it, providers, isRigged(it, providers), index) }
         return attachmentCost(rootInputs, childInputs, textures, providers.textureSizes).cost
-    }
-
-    /** Attachment roots for one avatar: scene objects whose parent is that avatar. */
-    private fun attachmentRoots(agentId: Uuid, all: List<SimObject>): List<SimObject> {
-        val byLocalId = all.associateBy { it.localId }
-        return all.filter { obj ->
-            if (obj.parentId == 0L) return@filter false
-            val parent = byLocalId[obj.parentId] ?: return@filter false
-            parent.isAvatar && parent.fullId == agentId
-        }
-    }
-
-    /** All descendants of a root, breadth-first by parent link. */
-    private fun descendants(root: SimObject, all: List<SimObject>): List<SimObject> {
-        val byParent = all.groupBy { it.parentId }
-        val out = ArrayList<SimObject>()
-        val queue = ArrayDeque<Long>()
-        queue.add(root.localId)
-        while (queue.isNotEmpty()) {
-            val id = queue.removeFirst()
-            for (child in byParent[id] ?: emptyList()) {
-                out += child
-                queue.add(child.localId)
-            }
-        }
-        return out
     }
 
     /** Whether a volume's mesh is rigged: the attachment store's flag, or the mesh provider's skin knowledge. */
@@ -196,7 +259,12 @@ class AvatarComplexityGatherer(
     }
 
     /** One [SimObject] as the calculator's volume inputs. */
-    private fun volumeInputs(obj: SimObject, providers: ComplexityProviders, isRigged: Boolean): VolumeCostInputs {
+    private fun volumeInputs(
+        obj: SimObject,
+        providers: ComplexityProviders,
+        isRigged: Boolean,
+        index: SceneIndex,
+    ): VolumeCostInputs {
         val sculptKind = obj.sculpt?.kind ?: SculptKind.NONE
         val meshId = obj.sculpt?.assetId
         val costs = if (sculptKind != SculptKind.NONE && meshId != null) providers.meshCosts(meshId) else null
@@ -208,7 +276,7 @@ class AvatarComplexityGatherer(
         // the root's own flag for the root volume, the root's flag for any
         // child of the linkset — the viewer's `isAnimatedObject()` is a
         // property of the root, consulted per volume.
-        val linkRoot = if (obj.parentId == 0L) obj else scene.linkRoot(obj)
+        val linkRoot = if (obj.parentId == 0L) obj else index.linkRoot(obj)
         val isAnimated = linkRoot?.isAnimeshRoot == true
         return VolumeCostInputs(
             scale = obj.scale,
