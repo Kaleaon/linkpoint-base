@@ -3371,11 +3371,20 @@ class ViewerSession(
         if (muteStore.isMuted(residentId, null, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) return
         val advertisedAtPassStart = chatHistoryStore.historyFor(residentId)?.advertisedToken
         chatHistoryStore.beginSync(residentId, clock())
+        val stagedRows = ArrayList<app.linkpoint.core.im.ServiceChatRow>()
+        var firstPageApplied = false
+        var terminal = false
+        var terminalApplied = false
+        fun flushStaged(isTerminal: Boolean) {
+            if (stagedRows.isEmpty() && (!isTerminal || terminalApplied)) return
+            chatHistoryStore.applyPage(residentId, stagedRows, isTerminal, advertisedAtPassStart, clock())
+            stagedRows.clear()
+            if (isTerminal) terminalApplied = true
+        }
         try {
             var cursor: String? = null
             var rowsStaged = 0
             var bytesStaged = 0L
-            var terminal = false
             while (!terminal && _state.value == ConnectionState.CONNECTED) {
                 val fetch = chatHistoryClient.fetchPage(
                     agentId,
@@ -3387,16 +3396,25 @@ class ViewerSession(
                 if (bytesStaged > app.linkpoint.core.im.CHAT_HISTORY_MAX_PASS_BYTES) break
                 rowsStaged += fetch.page.rows.size
                 if (rowsStaged > app.linkpoint.core.im.CHAT_HISTORY_MAX_PASS_ROWS) break
-                chatHistoryStore.applyPage(residentId, fetch.page.rows, fetch.page.terminal, advertisedAtPassStart, clock())
+                if (!firstPageApplied) {
+                    chatHistoryStore.applyPage(residentId, fetch.page.rows, fetch.page.terminal, advertisedAtPassStart, clock())
+                    firstPageApplied = true
+                    if (fetch.page.terminal) terminalApplied = true
+                } else {
+                    stagedRows.addAll(fetch.page.rows)
+                }
                 terminal = fetch.page.terminal
                 cursor = fetch.page.nextCursor
                 if (cursor == null) break
             }
+            flushStaged(terminal)
             if (!terminal) chatHistoryStore.endSync(residentId, clock())
         } catch (e: CancellationException) {
+            flushStaged(false)
             chatHistoryStore.endSync(residentId, clock())
             throw e
         } catch (e: Exception) {
+            flushStaged(false)
             chatHistoryStore.endSync(residentId, clock())
         }
     }
