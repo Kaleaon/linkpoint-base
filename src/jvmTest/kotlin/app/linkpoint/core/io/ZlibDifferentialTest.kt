@@ -95,6 +95,74 @@ class ZlibDifferentialTest {
         }
     }
 
+    @Test fun differentialOnEveryByteTruncation() {
+        val rnd = Random(0xC0DE)
+        val cases = listOf(
+            "dynamic" to deflate(("mesh-vertex-block-0123456789 ".repeat(40) + String(CharArray(200) { (32 + rnd.nextInt(95)).toChar() })).toByteArray(), 6),
+            "fixed" to deflate("a".repeat(64).toByteArray(), 9),
+            "stored" to deflate("stored-block-payload-for-every-byte-cut".toByteArray(), 0),
+        )
+        for ((name, stream) in cases) {
+            for (cut in 0..stream.size) {
+                val truncated = stream.copyOf(cut)
+                assertArrayEquals("$name cut at $cut/${stream.size}", jdkInflate(truncated), commonInflate(truncated))
+            }
+        }
+    }
+
+    @Test fun differentialOnLongHuffmanCodesAndMeshLikePayload() {
+        // Fibonacci-like skewed byte frequencies force 10..15-bit Huffman codes in dynamic blocks.
+        val skewed = ByteArrayBuilder()
+        var fibPrev = 1
+        var fibCurr = 1
+        for (sym in 0 until 20) {
+            repeat(fibCurr) { skewed.writeByte(sym) }
+            val next = fibPrev + fibCurr
+            fibPrev = fibCurr
+            fibCurr = next
+        }
+        val skewedBytes = skewed.toByteArray()
+        for (level in listOf(1, 6, 9)) {
+            val stream = deflate(skewedBytes, level)
+            assertArrayEquals("skewed level $level", jdkInflate(stream), commonInflate(stream))
+        }
+
+        // 2 MiB mesh-like payload: mix of LLSD headers, 16-bit vertex coordinates, and skewed data.
+        val rnd = Random(0x4D455348)
+        val size = 2 * 1024 * 1024
+        val meshLike = ByteArray(size)
+        val tag = "LLSD_MESH_SUBMESH_POSITION_NORMAL_TEXCOORD0_TRIANGLELIST_WEIGHTS".toByteArray()
+        var p = 0
+        while (p < size) {
+            when (rnd.nextInt(10)) {
+                in 0..1 -> if (p + tag.size <= size) {
+                    tag.copyInto(meshLike, p)
+                    p += tag.size
+                } else {
+                    meshLike[p++] = 0
+                }
+                in 2..5 -> {
+                    val base = rnd.nextInt(65536)
+                    val count = minOf(64, (size - p) / 2)
+                    for (i in 0 until count) {
+                        val v = (base + i * 7 + rnd.nextInt(5)) and 0xFFFF
+                        meshLike[p++] = (v and 0xFF).toByte()
+                        meshLike[p++] = ((v ushr 8) and 0xFF).toByte()
+                    }
+                }
+                else -> {
+                    val len = minOf(32, size - p)
+                    for (i in 0 until len) {
+                        val r = rnd.nextInt(100)
+                        meshLike[p++] = (if (r < 60) r % 16 else rnd.nextInt(256)).toByte()
+                    }
+                }
+            }
+        }
+        val stream = deflate(meshLike, 6)
+        assertArrayEquals("2 MiB mesh-like payload", jdkInflate(stream), commonInflate(stream))
+    }
+
     @Test fun meshBlockExpandingPastTheCapThrows() {
         // A block of 33 MiB of zeros compresses to ~33 KiB; LlMesh's
         // inflate loop must trip its MAX_INFLATED require, unchanged.
