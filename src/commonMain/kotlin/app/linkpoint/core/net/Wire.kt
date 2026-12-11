@@ -228,30 +228,122 @@ object PacketCodec {
     private const val HEADER = 6
 
     fun encode(sequence: Int, flags: Int, messageId: Int, body: ByteArray, appendedAcks: List<Int> = emptyList()): ByteArray {
-        val out = ByteArrayBuilder(body.size + 16)
+        val ackCount = appendedAcks.size
+        val msgNumSize = messageNumberSize(messageId)
+        val ackBytes = if (ackCount > 0) ackCount * 4 + 1 else 0
+        val out = ByteArray(HEADER + msgNumSize + body.size + ackBytes)
         var f = flags and PacketFlags.ZEROCODE.inv() and PacketFlags.ACK.inv()
-        if (appendedAcks.isNotEmpty()) f = f or PacketFlags.ACK
-        out.writeByte(f)
-        out.writeByte(sequence ushr 24); out.writeByte(sequence ushr 16); out.writeByte(sequence ushr 8); out.writeByte(sequence)
-        out.writeByte(0) // no extra header
-        writeMessageNumber(out, messageId)
-        out.writeBytes(body)
-        if (appendedAcks.isNotEmpty()) {
-            for (a in appendedAcks) { out.writeByte(a ushr 24); out.writeByte(a ushr 16); out.writeByte(a ushr 8); out.writeByte(a) }
-            out.writeByte(appendedAcks.size)
+        if (ackCount > 0) f = f or PacketFlags.ACK
+        out[0] = f.toByte()
+        out[1] = (sequence ushr 24).toByte()
+        out[2] = (sequence ushr 16).toByte()
+        out[3] = (sequence ushr 8).toByte()
+        out[4] = sequence.toByte()
+        out[5] = 0 // no extra header
+        var pos = writeMessageNumber(out, HEADER, messageId)
+        body.copyInto(out, pos)
+        pos += body.size
+        if (ackCount > 0) {
+            for (i in 0 until ackCount) {
+                val a = appendedAcks[i]
+                out[pos++] = (a ushr 24).toByte()
+                out[pos++] = (a ushr 16).toByte()
+                out[pos++] = (a ushr 8).toByte()
+                out[pos++] = a.toByte()
+            }
+            out[pos] = ackCount.toByte()
         }
-        return out.toByteArray()
+        return out
     }
 
     /** Encode with zero-coding (runs of zero bytes collapsed), as the simulator does for large messages. */
     fun encodeZeroCoded(sequence: Int, flags: Int, messageId: Int, body: ByteArray): ByteArray {
-        val num = ByteArrayBuilder().also { writeMessageNumber(it, messageId) }.toByteArray()
-        val out = ByteArrayBuilder()
-        out.writeByte((flags or PacketFlags.ZEROCODE) and PacketFlags.ACK.inv())
-        out.writeByte(sequence ushr 24); out.writeByte(sequence ushr 16); out.writeByte(sequence ushr 8); out.writeByte(sequence)
-        out.writeByte(0)
-        out.writeBytes(zeroEncode(num + body))
-        return out.toByteArray()
+        val msgNumSize = messageNumberSize(messageId)
+        val m0: Int
+        val m1: Int
+        val m2: Int
+        val m3: Int
+        when {
+            (messageId ushr 8) == 0xFFFFFF -> {
+                m0 = 0xFF; m1 = 0xFF; m2 = 0xFF; m3 = messageId and 0xFF
+            }
+            (messageId ushr 16) == 0xFFFF -> {
+                m0 = 0xFF; m1 = 0xFF; m2 = (messageId ushr 8) and 0xFF; m3 = messageId and 0xFF
+            }
+            (messageId ushr 8) == 0xFF -> {
+                m0 = 0xFF; m1 = messageId and 0xFF; m2 = 0; m3 = 0
+            }
+            else -> {
+                m0 = messageId and 0xFF; m1 = 0; m2 = 0; m3 = 0
+            }
+        }
+
+        // Pass 1: compute exact zero-coded length across [messageNumber] + body.
+        var encodedLen = 0
+        var zeroRun = 0
+        for (i in 0 until msgNumSize) {
+            val b = when (i) {
+                0 -> m0
+                1 -> m1
+                2 -> m2
+                else -> m3
+            }
+            if (b == 0) {
+                zeroRun++
+                if (zeroRun == 255) { encodedLen += 2; zeroRun = 0 }
+            } else {
+                if (zeroRun > 0) { encodedLen += 2; zeroRun = 0 }
+                encodedLen++
+            }
+        }
+        for (i in body.indices) {
+            if (body[i].toInt() == 0) {
+                zeroRun++
+                if (zeroRun == 255) { encodedLen += 2; zeroRun = 0 }
+            } else {
+                if (zeroRun > 0) { encodedLen += 2; zeroRun = 0 }
+                encodedLen++
+            }
+        }
+        if (zeroRun > 0) encodedLen += 2
+
+        // Pass 2: allocate once and write header + zero-coded payload directly.
+        val out = ByteArray(HEADER + encodedLen)
+        out[0] = ((flags or PacketFlags.ZEROCODE) and PacketFlags.ACK.inv()).toByte()
+        out[1] = (sequence ushr 24).toByte()
+        out[2] = (sequence ushr 16).toByte()
+        out[3] = (sequence ushr 8).toByte()
+        out[4] = sequence.toByte()
+        out[5] = 0
+        var pos = HEADER
+        zeroRun = 0
+        for (i in 0 until msgNumSize) {
+            val b = when (i) {
+                0 -> m0
+                1 -> m1
+                2 -> m2
+                else -> m3
+            }
+            if (b == 0) {
+                zeroRun++
+                if (zeroRun == 255) { out[pos++] = 0; out[pos++] = 255.toByte(); zeroRun = 0 }
+            } else {
+                if (zeroRun > 0) { out[pos++] = 0; out[pos++] = zeroRun.toByte(); zeroRun = 0 }
+                out[pos++] = b.toByte()
+            }
+        }
+        for (i in body.indices) {
+            val b = body[i]
+            if (b.toInt() == 0) {
+                zeroRun++
+                if (zeroRun == 255) { out[pos++] = 0; out[pos++] = 255.toByte(); zeroRun = 0 }
+            } else {
+                if (zeroRun > 0) { out[pos++] = 0; out[pos++] = zeroRun.toByte(); zeroRun = 0 }
+                out[pos++] = b
+            }
+        }
+        if (zeroRun > 0) { out[pos++] = 0; out[pos] = zeroRun.toByte() }
+        return out
     }
 
     fun decode(data: ByteArray, length: Int = data.size): Packet {
@@ -261,71 +353,198 @@ object PacketCodec {
             ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
         val extra = data[5].toInt() and 0xFF
         var end = length
-        val acks = ArrayList<Int>()
-        if (flags and PacketFlags.ACK != 0) {
+        val acks: List<Int> = if (flags and PacketFlags.ACK != 0) {
             val count = data[end - 1].toInt() and 0xFF
             end -= 1
             require(end - count * 4 >= HEADER + extra) { "Bad appended ack count" }
-            for (i in 0 until count) {
-                val at = end - (count - i) * 4
-                acks.add(((data[at].toInt() and 0xFF) shl 24) or ((data[at + 1].toInt() and 0xFF) shl 16) or
-                    ((data[at + 2].toInt() and 0xFF) shl 8) or (data[at + 3].toInt() and 0xFF))
+            val list = if (count == 0) emptyList() else ArrayList<Int>(count).also { out ->
+                for (i in 0 until count) {
+                    val at = end - (count - i) * 4
+                    out.add(((data[at].toInt() and 0xFF) shl 24) or ((data[at + 1].toInt() and 0xFF) shl 16) or
+                        ((data[at + 2].toInt() and 0xFF) shl 8) or (data[at + 3].toInt() and 0xFF))
+                }
             }
             end -= count * 4
+            list
+        } else {
+            emptyList()
         }
         val start = HEADER + extra
         require(start < end) { "Packet has no message" }
-        val payload = if (flags and PacketFlags.ZEROCODE != 0) zeroDecode(data, start, end) else data.copyOfRange(start, end)
-        val (id, used) = readMessageNumber(payload)
-        return Packet(flags, seq, id, payload.copyOfRange(used, payload.size), acks)
+        if (flags and PacketFlags.ZEROCODE == 0) {
+            val used = messageNumberLength(data, start, end)
+            val id = readMessageNumberAt(data, start, used)
+            return Packet(flags, seq, id, data.copyOfRange(start + used, end), acks)
+        }
+
+        // Zero-coded: pass 1 computes total decoded size and captures the first 4 decoded bytes.
+        var decodedLen = 0
+        var b0 = 0
+        var b1 = 0
+        var b2 = 0
+        var b3 = 0
+        var i = start
+        while (i < end) {
+            val v = data[i++].toInt() and 0xFF
+            if (v == 0) {
+                val n = if (i < end) data[i++].toInt() and 0xFF else 1
+                decodedLen += n
+            } else {
+                when (decodedLen) {
+                    0 -> b0 = v
+                    1 -> b1 = v
+                    2 -> b2 = v
+                    3 -> b3 = v
+                }
+                decodedLen++
+            }
+        }
+        require(decodedLen >= 1) { "Truncated message number" }
+        val used: Int
+        val id: Int
+        if (b0 != 0xFF) {
+            used = 1
+            id = b0
+        } else {
+            require(decodedLen >= 2) { "Truncated message number" }
+            if (b1 != 0xFF) {
+                used = 2
+                id = 0xFF00 or b1
+            } else {
+                require(decodedLen >= 4) { "Truncated message number" }
+                used = 4
+                id = if (b2 == 0xFF) (0xFFFFFF00L or b3.toLong()).toInt()
+                else (0xFFFF0000L or ((b2 shl 8) or b3).toLong()).toInt()
+            }
+        }
+        // Pass 2: allocate only the message body (zero-initialized) and write decoded non-zero bytes.
+        val body = ByteArray(decodedLen - used)
+        var decodedPos = 0
+        i = start
+        while (i < end) {
+            val b = data[i++]
+            if (b.toInt() == 0) {
+                val n = if (i < end) data[i++].toInt() and 0xFF else 1
+                decodedPos += n
+            } else {
+                if (decodedPos >= used) body[decodedPos - used] = b
+                decodedPos++
+            }
+        }
+        return Packet(flags, seq, id, body, acks)
     }
 
-    private fun writeMessageNumber(out: ByteArrayBuilder, id: Int) {
-        when {
-            (id ushr 8) == 0xFFFFFF -> { out.writeByte(0xFF); out.writeByte(0xFF); out.writeByte(0xFF); out.writeByte(id and 0xFF) }
-            (id ushr 16) == 0xFFFF -> { out.writeByte(0xFF); out.writeByte(0xFF); out.writeByte((id ushr 8) and 0xFF); out.writeByte(id and 0xFF) }
-            (id ushr 8) == 0xFF -> { out.writeByte(0xFF); out.writeByte(id and 0xFF) }
-            else -> out.writeByte(id and 0xFF)
+    private fun messageNumberSize(id: Int): Int = when {
+        (id ushr 8) == 0xFFFFFF -> 4
+        (id ushr 16) == 0xFFFF -> 4
+        (id ushr 8) == 0xFF -> 2
+        else -> 1
+    }
+
+    private fun writeMessageNumber(dst: ByteArray, offset: Int, id: Int): Int = when {
+        (id ushr 8) == 0xFFFFFF -> {
+            dst[offset] = 0xFF.toByte()
+            dst[offset + 1] = 0xFF.toByte()
+            dst[offset + 2] = 0xFF.toByte()
+            dst[offset + 3] = (id and 0xFF).toByte()
+            offset + 4
+        }
+        (id ushr 16) == 0xFFFF -> {
+            dst[offset] = 0xFF.toByte()
+            dst[offset + 1] = 0xFF.toByte()
+            dst[offset + 2] = ((id ushr 8) and 0xFF).toByte()
+            dst[offset + 3] = (id and 0xFF).toByte()
+            offset + 4
+        }
+        (id ushr 8) == 0xFF -> {
+            dst[offset] = 0xFF.toByte()
+            dst[offset + 1] = (id and 0xFF).toByte()
+            offset + 2
+        }
+        else -> {
+            dst[offset] = (id and 0xFF).toByte()
+            offset + 1
         }
     }
 
-    private fun readMessageNumber(p: ByteArray): Pair<Int, Int> {
-        fun b(i: Int): Int { require(i < p.size) { "Truncated message number" }; return p[i].toInt() and 0xFF }
-        val b0 = b(0)
-        if (b0 != 0xFF) return b0 to 1
-        val b1 = b(1)
-        if (b1 != 0xFF) return (0xFF00 or b1) to 2
-        val b2 = b(2)
-        val b3 = b(3)
-        return if (b2 == 0xFF) ((0xFFFFFF00L or b3.toLong()).toInt() to 4)
-        else ((0xFFFF0000L or ((b2 shl 8) or b3).toLong()).toInt() to 4)
+    private fun messageNumberLength(data: ByteArray, offset: Int, end: Int): Int {
+        require(offset < end) { "Truncated message number" }
+        val b0 = data[offset].toInt() and 0xFF
+        if (b0 != 0xFF) return 1
+        require(offset + 1 < end) { "Truncated message number" }
+        val b1 = data[offset + 1].toInt() and 0xFF
+        if (b1 != 0xFF) return 2
+        require(offset + 3 < end) { "Truncated message number" }
+        return 4
+    }
+
+    private fun readMessageNumberAt(data: ByteArray, offset: Int, used: Int): Int = when (used) {
+        1 -> data[offset].toInt() and 0xFF
+        2 -> 0xFF00 or (data[offset + 1].toInt() and 0xFF)
+        else -> {
+            val b2 = data[offset + 2].toInt() and 0xFF
+            val b3 = data[offset + 3].toInt() and 0xFF
+            if (b2 == 0xFF) (0xFFFFFF00L or b3.toLong()).toInt()
+            else (0xFFFF0000L or ((b2 shl 8) or b3).toLong()).toInt()
+        }
     }
 
     fun zeroDecode(src: ByteArray, from: Int, to: Int): ByteArray {
-        val out = ByteArrayBuilder((to - from) * 2)
+        var decodedLen = 0
         var i = from
+        while (i < to) {
+            if (src[i++].toInt() == 0) {
+                // A zero is followed by a repeat count; a missing count means one zero.
+                val n = if (i < to) src[i++].toInt() and 0xFF else 1
+                decodedLen += n
+            } else {
+                decodedLen++
+            }
+        }
+        val out = ByteArray(decodedLen)
+        var pos = 0
+        i = from
         while (i < to) {
             val b = src[i++]
             if (b.toInt() == 0) {
-                // A zero is followed by a repeat count; a missing count means one zero.
                 val n = if (i < to) src[i++].toInt() and 0xFF else 1
-                repeat(n) { out.writeByte(0) }
-            } else out.writeByte(b.toInt())
+                pos += n
+            } else {
+                out[pos++] = b
+            }
         }
-        return out.toByteArray()
+        return out
     }
 
     fun zeroEncode(src: ByteArray): ByteArray {
-        val out = ByteArrayBuilder(src.size)
+        var encodedLen = 0
         var i = 0
         while (i < src.size) {
             if (src[i].toInt() == 0) {
                 var run = 0
                 while (i < src.size && src[i].toInt() == 0 && run < 255) { run++; i++ }
-                out.writeByte(0); out.writeByte(run)
-            } else out.writeByte(src[i++].toInt())
+                encodedLen += 2
+            } else {
+                encodedLen++
+                i++
+            }
         }
-        return out.toByteArray()
+        val out = ByteArray(encodedLen)
+        var pos = 0
+        i = 0
+        while (i < src.size) {
+            val b = src[i]
+            if (b.toInt() == 0) {
+                var run = 0
+                while (i < src.size && src[i].toInt() == 0 && run < 255) { run++; i++ }
+                out[pos++] = 0
+                out[pos++] = run.toByte()
+            } else {
+                out[pos++] = b
+                i++
+            }
+        }
+        return out
     }
 }
 
@@ -369,6 +588,7 @@ class WireReader(bytes: ByteArray) {
     // Seam #6: the common cursor replaces the LE ByteBuffer (docs/BYTEBUFFER-SEAM-DESIGN.md).
     private val cur = ByteCursor(bytes, truncatedMessage = "Truncated message")
     val remaining: Int get() = cur.remaining
+    val position: Int get() = cur.pos
 
     private inline fun <T> guard(n: Int, f: () -> T): T {
         require(cur.remaining >= n) { "Truncated message" }
@@ -392,19 +612,29 @@ class WireReader(bytes: ByteArray) {
     }
     fun vec3(): FloatArray = floatArrayOf(f32(), f32(), f32())
     fun bytes(n: Int): ByteArray = guard(n) { cur.bytes(n) }
-    fun str1(): String = text(bytes(u8()))
-    fun str2(): String = text(bytes(u16()))
+    fun skip(n: Int) { cur.skip(n) }
+    fun sliceStart(n: Int): Int = cur.sliceStart(n)
+    fun str1(): String {
+        val len = u8()
+        val start = cur.sliceStart(len)
+        return text(cur.data, start, start + len)
+    }
+    fun str2(): String {
+        val len = u16()
+        val start = cur.sliceStart(len)
+        return text(cur.data, start, start + len)
+    }
     fun bin1(): ByteArray = bytes(u8())
     fun bin2(): ByteArray = bytes(u16())
     /** IPADDR fields are 4 bytes in network order. */
     fun ipv4(): String = bytes(4).joinToString(".") { (it.toInt() and 0xFF).toString() }
     /** IPPORT fields are 2 bytes in network order. */
-    fun port(): Int { val b = bytes(2); return ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF) }
+    fun port(): Int = guard(2) { (cur.u8() shl 8) or cur.u8() }
 
-    private fun text(b: ByteArray): String {
-        var end = b.size
-        while (end > 0 && b[end - 1].toInt() == 0) end--
-        return b.decodeToString(0, end)
+    private fun text(b: ByteArray, start: Int, end: Int): String {
+        var e = end
+        while (e > start && b[e - 1].toInt() == 0) e--
+        return b.decodeToString(start, e)
     }
 }
 

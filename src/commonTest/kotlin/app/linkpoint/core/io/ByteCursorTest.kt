@@ -118,4 +118,23 @@ class ByteCursorTest {
         assertEquals(9, c.data[0].toInt()) // the copy is independent of the source array
         assertEquals(6, c.u8())
     }
+
+    @Test fun skipAndSliceStartAdvanceAndGuard() {
+        val c = ByteCursor(bytes(10, 20, 30, 40, 50), truncatedMessage = "Truncated message")
+        c.skip(2)
+        assertEquals(2, c.pos)
+        assertEquals(3, c.remaining)
+        val start = c.sliceStart(2)
+        assertEquals(2, start)
+        assertEquals(4, c.pos)
+        assertEquals(30, c.data[start].toInt() and 0xFF)
+        assertEquals(40, c.data[start + 1].toInt() and 0xFF)
+        val e1 = assertFailsWith<IllegalArgumentException> { c.skip(2) }
+        assertEquals("Truncated message", e1.message)
+        assertEquals(4, c.pos) // atomicity preserved on error
+        assertFailsWith<IllegalArgumentException> { c.skip(-1) }
+        assertFailsWith<IllegalArgumentException> { c.sliceStart(2) }
+        assertFailsWith<IllegalArgumentException> { c.sliceStart(-1) }
+        assertEquals(4, c.pos)
+    }
 }
