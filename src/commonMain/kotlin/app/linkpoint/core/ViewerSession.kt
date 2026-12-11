@@ -5332,9 +5332,8 @@ class ViewerSession(
     /** True when the avatar is within [rangeMeters] of self (Catznip "nearby avatars" exception); false when either avatar object is absent. */
     private fun isNearbyAvatar(id: Uuid, rangeMeters: Float): Boolean {
         if (!::agentId.isInitialized) return false
-        val snapshot = scene.snapshot()
-        val selfObj = snapshot.firstOrNull { it.isAvatar && it.fullId == agentId } ?: return false
-        val other = snapshot.firstOrNull { it.isAvatar && it.fullId == id } ?: return false
+        val selfObj = scene.findByFullId(agentId)?.takeIf { it.isAvatar } ?: return false
+        val other = scene.findByFullId(id)?.takeIf { it.isAvatar } ?: return false
         val dx = selfObj.position.x - other.position.x
         val dy = selfObj.position.y - other.position.y
         val dz = selfObj.position.z - other.position.z
