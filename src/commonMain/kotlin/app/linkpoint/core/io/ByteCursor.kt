@@ -116,6 +116,20 @@ class ByteCursor(
         return out
     }
 
+    /** Advances the cursor by [n] bytes without copying. */
+    fun skip(n: Int) {
+        guard(n)
+        pos += n
+    }
+
+    /** Guards [n] bytes, advances the cursor by [n], and returns the starting offset of the slice in [data]. */
+    fun sliceStart(n: Int): Int {
+        guard(n)
+        val start = pos
+        pos += n
+        return start
+    }
+
     /** Absolute masked read at [index] (bounded by [limit]); does not move the cursor. */
     fun peekByteAt(index: Int): Int {
         if (index < 0 || index >= limit) throw IllegalArgumentException(truncatedMessage)

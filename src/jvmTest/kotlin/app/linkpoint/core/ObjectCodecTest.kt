@@ -66,4 +66,79 @@ class ObjectCodecTest {
         val te = TextureEntry.parse(Wire.textureEntry(FaceSpec(), mapOf(9 to FaceSpec(color = floatArrayOf(0f, 1f, 0f, 1f)), 3 to FaceSpec(color = floatArrayOf(0f, 1f, 0f, 1f)))))!!
         assertEquals(1f, te.face(9).color[1], 0.01f); assertEquals(1f, te.face(3).color[1], 0.01f); assertEquals(1f, te.face(4).color[0], 0.01f)
     }
+
+    @Test fun terseObjectAndAvatarUpdatesDecodeFromSlices() {
+        val objBody = ObjectPackets.terse(localId = 42, pos = Vec3(10f, 20f, 30f), rot = Quat.aroundZ(0.5f), avatar = false)
+        val objMotion = ObjectDecoder.decode(Msg.ImprovedTerseObjectUpdate, objBody).single() as ObjectChange.Motion
+        assertEquals(42L, objMotion.localId)
+        assertFalse(objMotion.isAvatar)
+        assertEquals(10f, objMotion.position.x, 1e-4f)
+        assertEquals(20f, objMotion.position.y, 1e-4f)
+        assertEquals(30f, objMotion.position.z, 1e-4f)
+        assertNull(objMotion.textures)
+
+        val avBody = ObjectPackets.terse(localId = 99, pos = Vec3(1f, 2f, 3f), rot = Quat.IDENTITY, avatar = true)
+        val avMotion = ObjectDecoder.decode(Msg.ImprovedTerseObjectUpdate, avBody).single() as ObjectChange.Motion
+        assertEquals(99L, avMotion.localId)
+        assertTrue(avMotion.isAvatar)
+        assertEquals(2f, avMotion.position.y, 1e-4f)
+
+        // Terse packet with a texture entry payload (4-byte prefix + TextureEntry) and multiple objects.
+        val teBytes = Wire.textureEntry(FaceSpec(Uuid(3L, 4L), floatArrayOf(1f, 1f, 1f, 1f)))
+        val prefixedTe = ByteArray(4 + teBytes.size)
+        teBytes.copyInto(prefixedTe, 4)
+        val data1 = app.linkpoint.core.net.WireWriter().u32(101).u8(0).u8(0).vec3(4f, 5f, 6f).bytes(ByteArray(6))
+            .u16(32768).u16(32768).u16(32768).u16(65535).toByteArray()
+        val data2 = app.linkpoint.core.net.WireWriter().u32(102).u8(0).u8(1).bytes(ByteArray(16)).vec3(7f, 8f, 9f).bytes(ByteArray(6))
+            .u16(32768).u16(32768).u16(32768).u16(65535).toByteArray()
+        val multiTerse = app.linkpoint.core.net.WireWriter().u64(0).u16(0).u8(2)
+            .bin1(data1).bin2(prefixedTe)
+            .bin1(data2).bin2(ByteArray(0))
+            .toByteArray()
+        val changes = ObjectDecoder.decode(Msg.ImprovedTerseObjectUpdate, multiTerse)
+        assertEquals(2, changes.size)
+        val m1 = changes[0] as ObjectChange.Motion
+        val m2 = changes[1] as ObjectChange.Motion
+        assertEquals(101L, m1.localId)
+        assertEquals(Uuid(3L, 4L), m1.textures!!.face(0).textureId)
+        assertEquals(102L, m2.localId)
+        assertTrue(m2.isAvatar)
+        assertEquals(9f, m2.position.z, 1e-4f)
+        assertNull(m2.textures)
+    }
+
+    @Test fun multiObjectFullAndCompressedUseNonZeroSliceOffsets() {
+        val s1 = spec { }
+        val s2 = ObjectSpec(
+            88, fullId = Uuid(6L, 88L), position = Vec3(40f, 50f, 60f), rotation = Quat.aroundZ(0.4f), scale = Vec3(2f, 3f, 4f),
+            params = params, text = "second", sculpt = Uuid(7L, 7L) to 5,
+        )
+        val full1 = ObjectPackets.full(s1)
+        val full2 = ObjectPackets.full(s2)
+        val fullMulti = full1.copyOfRange(0, 10) + byteArrayOf(2) + full1.copyOfRange(11, full1.size) + full2.copyOfRange(11, full2.size)
+        val fullDecoded = ObjectDecoder.decode(Msg.ObjectUpdate, fullMulti)
+        assertEquals(2, fullDecoded.size)
+        assertEquals(77L, (fullDecoded[0] as ObjectChange.Full).obj.localId)
+        assertEquals("second", (fullDecoded[1] as ObjectChange.Full).obj.text)
+        assertEquals(88L, (fullDecoded[1] as ObjectChange.Full).obj.localId)
+
+        val comp1 = ObjectPackets.compressed(s1)
+        val comp2 = ObjectPackets.compressed(s2)
+        val compMulti = comp1.copyOfRange(0, 10) + byteArrayOf(2) + comp1.copyOfRange(11, comp1.size) + comp2.copyOfRange(11, comp2.size)
+        val compDecoded = ObjectDecoder.decode(Msg.ObjectUpdateCompressed, compMulti)
+        assertEquals(2, compDecoded.size)
+        assertEquals(77L, (compDecoded[0] as ObjectChange.Full).obj.localId)
+        assertEquals("second", (compDecoded[1] as ObjectChange.Full).obj.text)
+        assertEquals(88L, (compDecoded[1] as ObjectChange.Full).obj.localId)
+    }
+
+    @Test fun malformedObjectSliceBoundsAreDroppedSafely() {
+        // Oversized bin2 length in compressed update.
+        val truncatedCompressed = app.linkpoint.core.net.WireWriter().u64(0).u16(0).u8(1).u32(0).u16(500).bytes(ByteArray(8)).toByteArray()
+        assertTrue(ObjectDecoder.decode(Msg.ObjectUpdateCompressed, truncatedCompressed).isEmpty())
+
+        // Oversized bin1 length in terse update.
+        val truncatedTerse = app.linkpoint.core.net.WireWriter().u64(0).u16(0).u8(1).u8(200).bytes(ByteArray(4)).toByteArray()
+        assertTrue(ObjectDecoder.decode(Msg.ImprovedTerseObjectUpdate, truncatedTerse).isEmpty())
+    }
 }

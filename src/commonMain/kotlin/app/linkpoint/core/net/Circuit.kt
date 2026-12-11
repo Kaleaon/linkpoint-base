@@ -46,9 +46,10 @@ class Circuit(
     private val sequence = atomic(0)
     private class Pending(var bytes: ByteArray, var sentAt: Long, var tries: Int, val id: Int)
     private val pending = SynchronizedMap<Int, Pending>()
-    private val toAck = ArrayList<Int>()
+    private var toAck = IntArray(64)
+    private var toAckCount = 0
     private val toAckLock = SynchronizedObject()
-    private val seen = LinkedHashSet<Int>()
+    private val seen = SeenSequenceWindow()
     private val seenLock = SynchronizedObject()
     private val jobs = ArrayList<Job>()
     @Volatile private var closed = false
@@ -100,13 +101,12 @@ class Circuit(
     private fun handle(p: Packet) {
         for (a in p.acks) pending.remove(a)
         if (p.reliable) {
-            synchronized(toAckLock) { toAck.add(p.sequence) }
-            // Duplicate suppression: a resent packet is acked again but delivered once.
-            val fresh = synchronized(seenLock) {
-                val added = seen.add(p.sequence)
-                if (seen.size > 2048) seen.remove(seen.first())
-                added
+            synchronized(toAckLock) {
+                if (toAckCount == toAck.size) toAck = toAck.copyOf(toAck.size * 2)
+                toAck[toAckCount++] = p.sequence
             }
+            // Duplicate suppression: a resent packet is acked again but delivered once.
+            val fresh = synchronized(seenLock) { seen.add(p.sequence) }
             if (!fresh) return
         }
         when (p.messageId) {
@@ -130,8 +130,32 @@ class Circuit(
     }
 
     private fun flushAcks() {
-        val batch: List<Int> = synchronized(toAckLock) { val c = ArrayList(toAck); toAck.clear(); c }
-        for (chunk in batch.chunked(255)) send(Messages.packetAck(chunk))
+        val batch: IntArray = synchronized(toAckLock) {
+            if (toAckCount == 0) return
+            val copy = toAck.copyOf(toAckCount)
+            toAckCount = 0
+            copy
+        }
+        var offset = 0
+        while (offset < batch.size) {
+            val chunkLen = minOf(255, batch.size - offset)
+            send(packetAck(batch, offset, chunkLen))
+            offset += chunkLen
+        }
+    }
+
+    private fun packetAck(sequences: IntArray, offset: Int, count: Int): Outgoing {
+        val body = ByteArray(1 + count * 4)
+        body[0] = count.toByte()
+        var pos = 1
+        for (i in offset until offset + count) {
+            val v = sequences[i]
+            body[pos++] = (v and 0xFF).toByte()
+            body[pos++] = ((v ushr 8) and 0xFF).toByte()
+            body[pos++] = ((v ushr 16) and 0xFF).toByte()
+            body[pos++] = ((v ushr 24) and 0xFF).toByte()
+        }
+        return Outgoing(Msg.PacketAck, body, false)
     }
 
     private fun resend() {
@@ -175,5 +199,74 @@ class Circuit(
             }
             return Circuit(scope, Endpoint(socket.remoteHost, socket.remotePort), socket, resendIntervalMs, maxResends, ackIntervalMs)
         }
+    }
+}
+
+/**
+ * Fixed-capacity primitive sliding window of the last [WINDOW_SIZE] unique sequence numbers.
+ * Uses an [IntArray] ring for FIFO eviction and a 4096-slot open-addressed linear-probing table
+ * with a separate occupied bitset (supporting 0 and all 32-bit Ints without boxing or sentinels)
+ * and backward-shift deletion so probe chains never accumulate tombstones.
+ */
+private class SeenSequenceWindow {
+    private val ring = IntArray(WINDOW_SIZE)
+    private var head = 0
+    private var size = 0
+
+    private val table = IntArray(TABLE_SIZE)
+    private val occupied = LongArray(TABLE_SIZE / 64)
+
+    fun add(seq: Int): Boolean {
+        var i = slot(seq)
+        while (isOccupied(i)) {
+            if (table[i] == seq) return false
+            i = (i + 1) and TABLE_MASK
+        }
+        table[i] = seq
+        setOccupied(i)
+        if (size == WINDOW_SIZE) {
+            val oldest = ring[head]
+            ring[head] = seq
+            head = (head + 1) and WINDOW_MASK
+            remove(oldest)
+        } else {
+            ring[(head + size) and WINDOW_MASK] = seq
+            size++
+        }
+        return true
+    }
+
+    private fun remove(key: Int) {
+        var i = slot(key)
+        while (isOccupied(i)) {
+            if (table[i] == key) {
+                var gap = i
+                var j = (gap + 1) and TABLE_MASK
+                while (isOccupied(j)) {
+                    val k = table[j]
+                    val natural = slot(k)
+                    if (((gap - natural) and TABLE_MASK) < ((j - natural) and TABLE_MASK)) {
+                        table[gap] = k
+                        gap = j
+                    }
+                    j = (j + 1) and TABLE_MASK
+                }
+                clearOccupied(gap)
+                return
+            }
+            i = (i + 1) and TABLE_MASK
+        }
+    }
+
+    private fun slot(seq: Int): Int = (seq * 0x9E3779B9.toInt()) ushr 20
+    private fun isOccupied(idx: Int): Boolean = (occupied[idx ushr 6] and (1L shl (idx and 63))) != 0L
+    private fun setOccupied(idx: Int) { occupied[idx ushr 6] = occupied[idx ushr 6] or (1L shl (idx and 63)) }
+    private fun clearOccupied(idx: Int) { occupied[idx ushr 6] = occupied[idx ushr 6] and (1L shl (idx and 63)).inv() }
+
+    private companion object {
+        const val WINDOW_SIZE = 2048
+        const val WINDOW_MASK = WINDOW_SIZE - 1
+        const val TABLE_SIZE = 4096
+        const val TABLE_MASK = TABLE_SIZE - 1
     }
 }
