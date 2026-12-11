@@ -76,6 +76,160 @@ class DiagnosticsTest {
     }
 
     @Test
+    fun redactorStripsCapabilityUrlsPreservingHostAndPrefix() {
+        val lower = "W/net: POST https://sim.example.test:12043/cap/01234567-89ab-cdef-0123-456789abcdef failed"
+        val upper = "W/net: GET https://sim2.example.test/cap/FEDCBA98-7654-3210-FEDC-BA9876543210?v=1 ok"
+        val nonCap = "I/net: GET https://sim.example.test:12043/region/Ahern ok"
+
+        assertEquals(
+            "W/net: POST https://sim.example.test:12043/cap/REDACTED failed",
+            ReportRedactor.redact(lower),
+        )
+        assertEquals(
+            "W/net: GET https://sim2.example.test/cap/REDACTED?v=1 ok",
+            ReportRedactor.redact(upper),
+        )
+        assertEquals(nonCap, ReportRedactor.redact(nonCap))
+    }
+
+    @Test
+    fun redactorStripsMfaHashCookiesAndMd5Hashes() {
+        val mfa = "D/login: mfa_hash=INERT-MFA-1 mfa-hash: INERT-MFA-2 mfa hash = \"INERT-MFA-3\" ok=yes"
+        val cleanMfa = ReportRedactor.redact(mfa)
+        assertFalse(cleanMfa.contains("INERT-MFA-1"), cleanMfa)
+        assertFalse(cleanMfa.contains("INERT-MFA-2"), cleanMfa)
+        assertFalse(cleanMfa.contains("INERT-MFA-3"), cleanMfa)
+        assertTrue(cleanMfa.contains("ok=yes"), cleanMfa)
+
+        val headers = "HTTP/1.1 200 OK\r\n" +
+            "Set-Cookie: sid=INERT-SET-COOKIE-1; auth=INERT-SET-COOKIE-2; Path=/; HttpOnly\r\n" +
+            "Cookie: sid=INERT-COOKIE-1; csrf=INERT-COOKIE-2\r\n" +
+            "Content-Type: text/xml"
+        val cleanHeaders = ReportRedactor.redact(headers)
+        assertFalse(cleanHeaders.contains("INERT-SET-COOKIE-1"), cleanHeaders)
+        assertFalse(cleanHeaders.contains("INERT-SET-COOKIE-2"), cleanHeaders)
+        assertFalse(cleanHeaders.contains("INERT-COOKIE-1"), cleanHeaders)
+        assertFalse(cleanHeaders.contains("INERT-COOKIE-2"), cleanHeaders)
+        assertTrue(cleanHeaders.contains("Set-Cookie: REDACTED"), cleanHeaders)
+        assertTrue(cleanHeaders.contains("Cookie: REDACTED"), cleanHeaders)
+        assertTrue(cleanHeaders.contains("Content-Type: text/xml"), cleanHeaders)
+
+        val md5 = "hash is \$1\$0123456789abcdef0123456789ABCDEF done"
+        val cleanMd5 = ReportRedactor.redact(md5)
+        assertEquals("hash is REDACTED done", cleanMd5)
+    }
+
+    @Test
+    fun redactorStripsXmlRpcAndLlsdSecretsMultiline() {
+        val xmlRpc = """
+            <struct>
+              <member><name>first</name><value><string>Alice</string></value></member>
+              <member>
+                <name>passwd</name>
+                <value>
+                  <string>${'$'}1${'$'}0123456789abcdef0123456789abcdef</string>
+                </value>
+              </member>
+              <member><name>mfa_hash</name><value><string>INERT-XML-MFA</string></value></member>
+              <member><name>session_id</name><value><string>INERT-XML-SESSION</string></value></member>
+            </struct>
+        """.trimIndent()
+        val cleanXmlRpc = ReportRedactor.redact(xmlRpc)
+        assertTrue(cleanXmlRpc.contains("<name>first</name><value><string>Alice</string></value>"), cleanXmlRpc)
+        assertFalse(cleanXmlRpc.contains("0123456789abcdef0123456789abcdef"), cleanXmlRpc)
+        assertFalse(cleanXmlRpc.contains("INERT-XML-MFA"), cleanXmlRpc)
+        assertFalse(cleanXmlRpc.contains("INERT-XML-SESSION"), cleanXmlRpc)
+        assertTrue(cleanXmlRpc.contains("<string>REDACTED</string>"), cleanXmlRpc)
+
+        val llsd = """
+            <map>
+              <key>region_name</key><string>Ahern</string>
+              <key>seed_capability</key>
+              <string>https://sim.example.test:12043/cap/01234567-89ab-cdef-0123-456789abcdef</string>
+              <key>secure_session_id</key><string>INERT-LLSD-SECURE</string>
+              <key>mfa_token</key><string>INERT-LLSD-MFA-TOKEN</string>
+              <key>secret</key><string>INERT-LLSD-SECRET</string>
+            </map>
+        """.trimIndent()
+        val cleanLlsd = ReportRedactor.redact(llsd)
+        assertTrue(cleanLlsd.contains("<key>region_name</key><string>Ahern</string>"), cleanLlsd)
+        assertFalse(cleanLlsd.contains("01234567-89ab-cdef-0123-456789abcdef"), cleanLlsd)
+        assertFalse(cleanLlsd.contains("INERT-LLSD-SECURE"), cleanLlsd)
+        assertFalse(cleanLlsd.contains("INERT-LLSD-MFA-TOKEN"), cleanLlsd)
+        assertFalse(cleanLlsd.contains("INERT-LLSD-SECRET"), cleanLlsd)
+        assertTrue(cleanLlsd.contains("<key>seed_capability</key>\n  <string>REDACTED</string>"), cleanLlsd)
+    }
+
+    @Test
+    fun redactorMapMasksSensitiveKeysAndPreservesOrdinaryKeys() {
+        val redacted = ReportRedactor.redactMap(
+            mapOf(
+                "passwd" to "v1",
+                "user_pwd" to "v2",
+                "MFA_Hash" to "v3",
+                "Set-Cookie" to "v4",
+                "Authorization" to "v5",
+                "seed_capability" to "v6",
+                "CAP_URL" to "v7",
+                "region" to "Ahern",
+                "avatar" to "Test Resident",
+            ),
+        )
+        assertEquals("REDACTED", redacted["passwd"])
+        assertEquals("REDACTED", redacted["user_pwd"])
+        assertEquals("REDACTED", redacted["MFA_Hash"])
+        assertEquals("REDACTED", redacted["Set-Cookie"])
+        assertEquals("REDACTED", redacted["Authorization"])
+        assertEquals("REDACTED", redacted["seed_capability"])
+        assertEquals("REDACTED", redacted["CAP_URL"])
+        assertEquals("Ahern", redacted["region"])
+        assertEquals("Test Resident", redacted["avatar"])
+    }
+
+    @Test
+    fun captureRedactsCapabilitiesCookiesXmlRpcAndSensitiveContext() {
+        val buffer = LogBuffer()
+        buffer.add("W/net: POST https://sim.example.test:12043/cap/01234567-89ab-cdef-0123-456789abcdef failed")
+        buffer.add("D/login: mfa_hash=INERT-MFA-HASH-MARKER Cookie: sid=INERT-COOKIE-MARKER")
+        buffer.add("D/xmlrpc: <member><name>passwd</name><value><string>\$1\$0123456789abcdef0123456789abcdef</string></value></member>")
+        val r = reporter(FakeHttp { _, _ -> HttpResponse(200, ByteArray(0)) }, buffer)
+        r.setContext("region", "Ahern")
+        r.setContext("mfa_hash", "INERT-CTX-MFA-MARKER")
+        r.setContext("seed_capability", "https://sim.example.test:12043/cap/fedcba98-7654-3210-fedc-ba9876543210")
+        r.setContext("authorization", "Bearer INERT-CTX-AUTH-MARKER")
+        r.setContext("passwd", "INERT-CTX-PASSWD-MARKER")
+        r.capture(
+            BugReportKind.ERROR,
+            "Capability error https://sim.example.test:12043/cap/01234567-89ab-cdef-0123-456789abcdef",
+            "XML-RPC body: <name>passwd</name><value><string>\$1\$0123456789abcdef0123456789abcdef</string></value>",
+            null,
+        )
+
+        val json = r.pendingJson().single()
+        val forbidden = listOf(
+            "01234567-89ab-cdef-0123-456789abcdef",
+            "fedcba98-7654-3210-fedc-ba9876543210",
+            "INERT-MFA-HASH-MARKER",
+            "INERT-COOKIE-MARKER",
+            "0123456789abcdef0123456789abcdef",
+            "INERT-CTX-MFA-MARKER",
+            "INERT-CTX-AUTH-MARKER",
+            "INERT-CTX-PASSWD-MARKER",
+        )
+        for (marker in forbidden) {
+            assertFalse(json.contains(marker), "Leaked marker $marker in $json")
+        }
+        val report = BugReportJson.decode(json)
+        assertEquals("Capability error https://sim.example.test:12043/cap/REDACTED", report.title)
+        assertEquals("Ahern", report.context["region"])
+        assertEquals("REDACTED", report.context["mfa_hash"])
+        assertEquals("REDACTED", report.context["seed_capability"])
+        assertEquals("REDACTED", report.context["authorization"])
+        assertEquals("REDACTED", report.context["passwd"])
+        assertTrue(report.logTail[0].contains("https://sim.example.test:12043/cap/REDACTED"), report.logTail[0])
+    }
+
+    @Test
     fun captureQueuesAReportCarryingBufferAndContext() {
         val buffer = LogBuffer()
         buffer.add("W/net: circuit dropped")
