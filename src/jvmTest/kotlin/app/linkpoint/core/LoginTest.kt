@@ -4,7 +4,11 @@ import app.linkpoint.core.login.*
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.HttpResponse
+import app.linkpoint.core.net.UrlConnectionHttp
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -40,6 +44,122 @@ class LoginTest {
         val hashed = "$1$5ebe2294ecd0e0f08eab7690d2a6ee69"
         assertEquals(hashed, LoginClient.hashPassword(hashed))
         assertEquals(hashed, LoginClient.hashPassword(hashed, truncate = false))
+    }
+
+    @Test fun uppercaseAlreadyHashedPasswordPassesThrough() {
+        val upperHashed = "$1$5EBE2294ECD0E0F08EAB7690D2A6EE69"
+        val mixedHashed = "$1$5ebe2294ECD0e0f08EAB7690d2a6ee69"
+        for (digest in listOf(upperHashed, mixedHashed)) {
+            assertEquals(digest, LoginClient.hashPassword(digest))
+            assertEquals(digest, LoginClient.hashPassword(digest, truncate = false))
+            assertEquals(digest, LoginClient.buildParams(req.copy(password = digest))["passwd"])
+            assertEquals(digest, LoginClient.buildParams(req.copy(grid = Grid.OSGRID, password = digest))["passwd"])
+        }
+    }
+
+    @Test fun plaintext35CharPasswordIsHashedNotPassedThrough() {
+        val pw35 = "ExamplePlaintextPasswordOf35Chars!!"
+        assertEquals(35, pw35.length)
+        val expectedTruncated = "$1$" + LoginClient.md5Hex(pw35.take(LoginClient.MAX_PASSWORD_LENGTH))
+        val expectedFull = "$1$" + LoginClient.md5Hex(pw35)
+        val hexDigestPattern = Regex("""^\$1\$[0-9a-f]{32}$""")
+
+        val hashedTruncated = LoginClient.hashPassword(pw35, truncate = true)
+        val hashedFull = LoginClient.hashPassword(pw35, truncate = false)
+        assertEquals(expectedTruncated, hashedTruncated)
+        assertEquals(expectedFull, hashedFull)
+        assertNotEquals(pw35, hashedTruncated)
+        assertNotEquals(pw35, hashedFull)
+        assertNotEquals(hashedTruncated, hashedFull)
+        assertTrue(hexDigestPattern.matches(hashedTruncated))
+        assertTrue(hexDigestPattern.matches(hashedFull))
+
+        val slParams = LoginClient.buildParams(LoginRequest(Grid.AGNI, "Test Resident", pw35, deviceId = "dev-1"))
+        val osParams = LoginClient.buildParams(LoginRequest(Grid.OSGRID, "Test Resident", pw35, deviceId = "dev-1"))
+        assertEquals(expectedTruncated, slParams["passwd"])
+        assertEquals(expectedFull, osParams["passwd"])
+    }
+
+    @Test fun dollarOnePrefixedInvalidDigestsAreHashed() {
+        val candidates = listOf(
+            "\$1\$PlaintextPasswordWithDollar1",
+            "\$1\$zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", // 35 chars, non-hex
+            "\$1\$5ebe2294ecd0e0f08eab7690d2a6ee6",   // 34 chars (31 hex)
+            "\$1\$5ebe2294ecd0e0f08eab7690d2a6ee690", // 36 chars (33 hex)
+            "\$1\$5ebe2294ecd0e0f08eab7690d2a6ee69\n", // trailing newline
+            "\$1\$",
+        )
+        val hexDigestPattern = Regex("""^\$1\$[0-9a-f]{32}$""")
+
+        for (pw in candidates) {
+            val expectedTruncated = "$1$" + LoginClient.md5Hex(
+                if (pw.length > LoginClient.MAX_PASSWORD_LENGTH) pw.take(LoginClient.MAX_PASSWORD_LENGTH) else pw
+            )
+            val expectedFull = "$1$" + LoginClient.md5Hex(pw)
+
+            val hashedTruncated = LoginClient.hashPassword(pw, truncate = true)
+            val hashedFull = LoginClient.hashPassword(pw, truncate = false)
+            assertEquals("truncate=true for $pw", expectedTruncated, hashedTruncated)
+            assertEquals("truncate=false for $pw", expectedFull, hashedFull)
+            assertNotEquals(pw, hashedTruncated)
+            assertNotEquals(pw, hashedFull)
+            assertTrue(hexDigestPattern.matches(hashedTruncated))
+            assertTrue(hexDigestPattern.matches(hashedFull))
+
+            val slParams = LoginClient.buildParams(LoginRequest(Grid.AGNI, "Test Resident", pw, deviceId = "dev-1"))
+            val osParams = LoginClient.buildParams(LoginRequest(Grid.OSGRID, "Test Resident", pw, deviceId = "dev-1"))
+            assertEquals(expectedTruncated, slParams["passwd"])
+            assertEquals(expectedFull, osParams["passwd"])
+        }
+    }
+
+    @Test fun loginWirePayloadNeverEmitsRawPlaintextFor35CharOrDollarOnePasswords() = runBlocking {
+        val pw35 = "ExamplePlaintextPasswordOf35Chars!!"
+        val pwPrefix = "\$1\$PlaintextPasswordWithDollar1"
+        val capturedBodies = CopyOnWriteArrayList<String>()
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/login") { exchange ->
+            val body = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
+            capturedBodies.add(body)
+            val resp = """<?xml version="1.0"?><methodResponse><params><param><value><struct>
+                <member><name>login</name><value><string>false</string></value></member>
+                <member><name>reason</name><value><string>key</string></value></member>
+                <member><name>message</name><value><string>rejected</string></value></member>
+            </struct></value></param></params></methodResponse>""".toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "text/xml")
+            exchange.sendResponseHeaders(200, resp.size.toLong())
+            exchange.responseBody.use { it.write(resp) }
+        }
+        server.start()
+        try {
+            val localGrid = Grid("local", "Local Test", "http://127.0.0.1:${server.address.port}/login")
+            val http = UrlConnectionHttp()
+            for (pw in listOf(pw35, pwPrefix)) {
+                val err = runCatching {
+                    LoginClient.login(http, LoginRequest(localGrid, "Test Resident", pw, deviceId = "dev-1"))
+                }.exceptionOrNull()
+                assertTrue("Expected LoginFailure from mock login server, got $err", err is LoginFailure)
+            }
+        } finally {
+            server.stop(0)
+        }
+
+        assertEquals(2, capturedBodies.size)
+        val passwdRegex = Regex("""<name>passwd</name><value><string>([^<]*)</string></value>""")
+        val digestRegex = Regex("""^\$1\$[0-9a-f]{32}$""")
+
+        val wirePasswd35 = passwdRegex.find(capturedBodies[0])?.groupValues?.get(1)
+        val wirePasswdPrefix = passwdRegex.find(capturedBodies[1])?.groupValues?.get(1)
+
+        assertNotNull("passwd element missing for 35-char password", wirePasswd35)
+        assertNotNull("passwd element missing for $1$-prefixed password", wirePasswdPrefix)
+        assertTrue("Expected hashed digest for 35-char password, got $wirePasswd35", digestRegex.matches(wirePasswd35!!))
+        assertTrue("Expected hashed digest for $1$-prefixed password, got $wirePasswdPrefix", digestRegex.matches(wirePasswdPrefix!!))
+        assertNotEquals(pw35, wirePasswd35)
+        assertNotEquals(pwPrefix, wirePasswdPrefix)
+        assertFalse(capturedBodies[0].contains(pw35))
+        assertFalse(capturedBodies[1].contains(pwPrefix))
     }
 
     @Test fun secondLifeLoginServerDetection() {

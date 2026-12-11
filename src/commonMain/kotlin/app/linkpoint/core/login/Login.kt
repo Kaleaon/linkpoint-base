@@ -127,12 +127,22 @@ object LoginClient {
      * first 16 characters, so the previous unconditional truncation made every OpenSim login with
      * a password longer than 16 characters fail with reason "key". For passwords of 16 characters
      * or fewer both forms are identical, so Second Life logins are byte-for-byte unchanged.
-     * A value that already looks hashed (35 characters, or carrying the "$1$" prefix) passes
-     * through untouched, as clients have always decided it.
+     * Only a value that already matches the exact pre-hashed format ("$1$" followed by 32 ASCII
+     * hexadecimal characters) passes through untouched; all other inputs are MD5-hashed.
      */
     fun hashPassword(password: String, truncate: Boolean = true): String {
-        if (password.length == 35 || password.startsWith("$1$")) return password
+        if (isPrehashedPassword(password)) return password
         return "$1$" + md5Hex(if (truncate && password.length > MAX_PASSWORD_LENGTH) password.take(MAX_PASSWORD_LENGTH) else password)
+    }
+
+    private fun isPrehashedPassword(password: String): Boolean {
+        if (password.length != 35 || !password.startsWith("$1$")) return false
+        for (i in 3 until 35) {
+            val c = password[i]
+            val isHex = c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+            if (!isHex) return false
+        }
+        return true
     }
 
     /** Whether a login URL is Linden Lab's (Second Life main or beta grid), as opposed to an OpenSim or other grid. */
