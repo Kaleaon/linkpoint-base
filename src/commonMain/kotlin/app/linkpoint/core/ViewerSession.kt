@@ -62,7 +62,9 @@ import kotlinx.coroutines.*
 import kotlinx.datetime.Clock
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * A live Second Life session: one UDP circuit, the capability event queue, and the state the UI
@@ -1066,24 +1068,25 @@ class ViewerSession(
         }
         capsJob = scope.launch {
             try {
-                val caps = Caps.fetch(http, seed)
+                val seedResult = Caps.fetchWithFeatures(http, seed)
+                val caps = seedResult.caps
                 _capabilities.value = caps
                 capsSettled.complete(Unit)
-                // Voice gate: SimulatorFeatures are fetched per region
-                // entry; entering a region leaves the old region's voice.
-                launch { voice.onRegionEntered(seed) }
+                // Voice and game-control gates: resolve SimulatorFeatures once per
+                // region entry (inline from seed or a single GET to the cap URL)
+                // and pass the map to both gates without extra seed POSTs.
+                // Fails closed — a region that never answers leaves game-control
+                // shut and voice availability Unknown.
+                launch {
+                    _gameControlEnabled.value = false
+                    val features = Caps.fetchSimulatorFeatures(http, seedResult)
+                    _gameControlEnabled.value = GameControlGate.isEnabled(features)
+                    voice.onRegionEntered(seed, prefetchedFeatures = features, featuresKnown = true)
+                }
                 // UI language (U-63): the grid learns the agent language
                 // after login / region change, per LLAgentLanguage::update.
                 // No-op when the region does not offer the cap.
                 launch { updateAgentLanguage() }
-                // Game-control gate (U-55): SimulatorFeatures are fetched
-                // per region entry; entering a region re-reads
-                // GameControlEnabled. Fails closed — a region that never
-                // answers leaves the gate shut and no GameControlData is
-                // ever sent (the engine's send deadline is left untouched
-                // while closed, so the first frame after the feature
-                // appears sends immediately).
-                launch { _gameControlEnabled.value = GameControlGate.fetch(http, seed) }
                 // AvatarRenderInfo loop (U-57): the region reports avatar
                 // weights (GET every 15 s) and this viewer reports its
                 // own (POST every 60 s + 2 s per avatar). Only when the
@@ -3164,24 +3167,48 @@ class ViewerSession(
 
     /**
      * One GetDisplayNames round for [ids] (at most 90 per request, the
-     * cap's documented batch): true when every batch answered — ids the
-     * grid does not know are simply absent from its answer, which still
-     * counts as answered — false on the first HTTP or parse failure.
+     * cap's documented batch) executed concurrently with bounded
+     * parallelism: true when every batch answered — ids the grid does
+     * not know are simply absent from its answer, which still counts as
+     * answered — false when any batch has an HTTP or parse failure
+     * (valid batches still apply to [nameStore]).
      */
-    private suspend fun fetchDisplayNames(capUrl: String, ids: List<Uuid>): Boolean {
-        for (chunk in ids.chunked(90)) {
-            val r = http.get(
-                app.linkpoint.core.names.DisplayNamesProtocol.url(capUrl, chunk),
-                mapOf("Accept" to "application/llsd+xml"), 30_000,
-            )
-            if (!r.ok) return false
-            val parsed = app.linkpoint.core.names.DisplayNamesProtocol.parseResponse(Llsd.parseXml(r.body)) ?: return false
-            if (parsed.names.isNotEmpty()) {
-                nameStore.putAll(parsed.names)
-                refreshFriendNames()
-            }
+    private suspend fun fetchDisplayNames(
+        capUrl: String,
+        ids: List<Uuid>,
+        maxConcurrent: Int = 4,
+    ): Boolean {
+        val chunks = ids.chunked(90)
+        if (chunks.isEmpty()) return true
+        val gate = Semaphore(maxConcurrent)
+        val results = coroutineScope {
+            chunks.map { chunk ->
+                async {
+                    gate.withPermit {
+                        try {
+                            val r = http.get(
+                                app.linkpoint.core.names.DisplayNamesProtocol.url(capUrl, chunk),
+                                mapOf("Accept" to "application/llsd+xml"),
+                                30_000,
+                            )
+                            if (!r.ok) return@withPermit false
+                            val parsed = app.linkpoint.core.names.DisplayNamesProtocol.parseResponse(Llsd.parseXml(r.body))
+                                ?: return@withPermit false
+                            if (parsed.names.isNotEmpty()) {
+                                nameStore.putAll(parsed.names)
+                                refreshFriendNames()
+                            }
+                            true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                }
+            }.awaitAll()
         }
-        return true
+        return results.all { it }
     }
 
     // ---- actions ---------------------------------------------------------------------------------
@@ -3325,7 +3352,7 @@ class ViewerSession(
      * mute list simply skip the round — the loop retries next hour.
      * The job lives in [jobs] and dies on disconnect.
      */
-    private suspend fun syncChatHistoryAtLogin() {
+    private suspend fun syncChatHistoryAtLogin(maxConcurrent: Int = 4) {
         if (chatHistoryRequested) return
         chatHistoryRequested = true
         withTimeoutOrNull(20_000) { capsSettled.await() }
@@ -3341,10 +3368,22 @@ class ViewerSession(
                 }
                 if (fetch != null) {
                     chatHistoryStore.updateList(fetch.entries, clock())
-                    for (entry in fetch.entries) {
-                        if (_state.value != ConnectionState.CONNECTED) return
-                        if (chatHistoryStore.needsSync(entry.residentId)) {
-                            syncChatHistoryResident(entry.residentId)
+                    val pending = fetch.entries
+                        .map { it.residentId }
+                        .distinct()
+                        .filter { chatHistoryStore.needsSync(it) }
+                    if (pending.isNotEmpty()) {
+                        val gate = Semaphore(maxConcurrent)
+                        coroutineScope {
+                            pending.forEach { residentId ->
+                                launch {
+                                    gate.withPermit {
+                                        if (_state.value == ConnectionState.CONNECTED) {
+                                            syncChatHistoryResident(residentId)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
