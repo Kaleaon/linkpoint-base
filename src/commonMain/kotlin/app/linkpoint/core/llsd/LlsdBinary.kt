@@ -12,6 +12,7 @@ object LlsdBinary {
     class Parsed(val value: Any?, val end: Int)
 
     private const val SENTINEL = "<? llsd/binary ?>"
+    internal const val MAX_NESTING_DEPTH = 64
 
     /** Parse one value starting at [start]. Detects the optional `<? LLSD/Binary ?>` header and notation. */
     fun parse(data: ByteArray, start: Int = 0): Parsed {
@@ -36,7 +37,8 @@ object LlsdBinary {
         }
     }
 
-    private fun read(b: ByteCursor): Any? {
+    private fun read(b: ByteCursor, depth: Int = 0): Any? {
+        require(depth <= MAX_NESTING_DEPTH) { "LLSD nesting depth exceeded" }
         require(b.remaining > 0) { "Truncated LLSD" }
         // s8() (signed) preserves the old get().toInt().toChar() semantics
         // exactly, including the 'Unknown LLSD type' message for bytes >= 0x80.
@@ -54,7 +56,7 @@ object LlsdBinary {
                 val n = b.s32BE()
                 require(n in 0..1_000_000) { "Bad array length" }
                 val list = ArrayList<Any?>(minOf(n, 1024))
-                repeat(n) { list += read(b) }
+                repeat(n) { list += read(b, depth + 1) }
                 require(b.s8().toChar() == ']') { "Missing ]" }
                 list
             }
@@ -65,7 +67,7 @@ object LlsdBinary {
                 repeat(n) {
                     require(b.s8().toChar() == 'k') { "Expected map key" }
                     val key = bytes(b, b.s32BE()).decodeToString()
-                    map[key] = read(b)
+                    map[key] = read(b, depth + 1)
                 }
                 require(b.s8().toChar() == '}') { "Missing }" }
                 map
@@ -87,7 +89,8 @@ internal class LlsdNotation(private val d: ByteArray, private var p: Int) {
     private fun ws() { while (p < d.size && d[p].toInt().toChar().isWhitespace()) p++ }
     private fun peek(): Char { require(p < d.size) { "Truncated LLSD notation" }; return d[p].toInt().toChar() }
 
-    private fun value(): Any? {
+    private fun value(depth: Int = 0): Any? {
+        require(depth <= LlsdBinary.MAX_NESTING_DEPTH) { "LLSD nesting depth exceeded" }
         ws()
         return when (val c = peek()) {
             '!' -> { p++; null }
@@ -98,7 +101,7 @@ internal class LlsdNotation(private val d: ByteArray, private var p: Int) {
                 while (peek() != '}') {
                     val k = scalarString(); ws()
                     require(peek() == ':') { "Expected ':' in notation map" }; p++
-                    m[k] = value(); ws()
+                    m[k] = value(depth + 1); ws()
                     if (peek() == ',') { p++; ws() }
                 }
                 p++
@@ -108,7 +111,7 @@ internal class LlsdNotation(private val d: ByteArray, private var p: Int) {
                 p++
                 val l = ArrayList<Any?>()
                 ws()
-                while (peek() != ']') { l += value(); ws(); if (peek() == ',') { p++; ws() } }
+                while (peek() != ']') { l += value(depth + 1); ws(); if (peek() == ',') { p++; ws() } }
                 p++
                 l
             }
