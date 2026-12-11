@@ -58,9 +58,12 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 import kotlin.time.TimeSource
 import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.*
 import kotlinx.datetime.Clock
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.withLock
 
@@ -102,6 +105,9 @@ class ViewerSession(
     private val handshakeTimeoutMs: Long = 30_000,
     private val silenceTimeoutMs: Long = 60_000,
     private val watchdogIntervalMs: Long = 5_000,
+    private val complexityDebounceMs: Long = 250L,
+    private val complexityMaxWaitMs: Long = 1_000L,
+    private val complexityDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val ids = atomic(1L)
     private val _state = MutableStateFlow(ConnectionState.DISCONNECTED)
@@ -643,6 +649,11 @@ class ViewerSession(
     private val avatarRenderTimes = SynchronizedMap<Uuid, Float>()
 
     private val complexityGatherer by lazy { AvatarComplexityGatherer(scene, appearances, attachments) }
+    private val complexityTrigger = Channel<Unit>(Channel.CONFLATED)
+    private val complexityWorkerLock = SynchronizedObject()
+    private var complexityWorkerJob: Job? = null
+    private val _complexityRecomputeCount = atomic(0L)
+    internal val complexityRecomputeCount: Long get() = _complexityRecomputeCount.value
     private var renderInfoLoop: AvatarRenderInfoLoop? = null
 
     /**
@@ -724,6 +735,7 @@ class ViewerSession(
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _filterLog.value = emptyList(); drawDistanceOverrideMeters = null; bandwidthKbps = defaultBandwidthKbps(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); gestureFetcher.clear(); ownAnimations.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions(); _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE; directorMachine.reset(); _directorTrack.value = null; _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE; directorTicker?.cancel(); directorTicker = null
+        cancelComplexityWorker()
         _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
@@ -997,6 +1009,7 @@ class ViewerSession(
         // Stop listening to the old simulator and forget its region *before* the new circuit starts: the new
         // simulator begins streaming terrain and objects as soon as it accepts us, and those must not be wiped.
         previousJobs.forEach { it.cancel() }
+        cancelComplexityWorker()
         scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); _nearby.value = emptyList()
         _parcel.value = null; _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
 
@@ -1292,12 +1305,13 @@ class ViewerSession(
             for (localId in result.killed) { attachments.removeObject(localId); if (animesh.removeObject(localId)) animeshChanged = true }
             // U-57: an avatar or attachment-tree object arriving in full
             // changes the ARC inputs (appearance, attachments, scale,
-            // sculpt, faces) — recompute the region's complexity values.
+            // sculpt, faces) — schedule a debounced complexity refresh.
             // U-58: an animesh root/child arriving, or a record flipping,
-            // changes the control-avatar costs too. (A killed linkset child
-            // does not recompute — the same staleness class as U-57's
-            // attachment kills; the next Full update recomputes.)
-            if (result.full.any { it.isAvatar || it.parentId != 0L || animesh.isAnimeshPart(it, scene) } || animeshChanged) recomputeAvatarComplexity()
+            // changes the control-avatar costs too. Ordinary world linkset
+            // child prims are ignored.
+            if (animeshChanged || result.full.any { it.isAvatar || (it.parentId != 0L && scene.root(it)?.isAvatar == true) || animesh.isAnimeshPart(it, scene) }) {
+                scheduleComplexityRecompute()
+            }
             return
         }
         when (val m = Messages.parse(rx.id, rx.body)) {
@@ -1488,8 +1502,8 @@ class ViewerSession(
                 appearances.apply(m)
                 attachments.applyAppearance(m.agentId, m.attachments)
                 // U-57: a new appearance changes the body-parts cost and
-                // the worn-attachment list — recompute this avatar.
-                recomputeAvatarComplexity()
+                // the worn-attachment list — schedule a debounced recompute.
+                scheduleComplexityRecompute()
             }
             is Incoming.AgentWearablesUpdate -> ownAppearance.applyWearablesUpdate(m)
             is Incoming.AvatarAnimation -> {
@@ -5105,13 +5119,15 @@ class ViewerSession(
         voice.onDisconnected()
         gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
         renderInfoLoop?.stop(); renderInfoLoop = null
-        _avatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
+        cancelComplexityWorker()
+        _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _loginFirstLogin.value = null // U-56: per-login; the mode state itself survives (per-account preference).
         jobs.forEach { it.cancel() }; jobs.clear()
         directorTicker?.cancel(); directorTicker = null; directorMachine.reset(); _directorTrack.value = null; _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE
         chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear()
         capsJob?.cancel()
         circuitJobs.forEach { it.cancel() }; circuitJobs.clear()
+        cancelComplexityWorker()
         circuit?.close(); circuit = null
         closeChildren()
         _nearby.value = emptyList()
@@ -5266,27 +5282,71 @@ class ViewerSession(
     fun reportedComplexityFor(id: Uuid): Int? = _reportedComplexity.value[id]
 
     /**
+     * Signal the conflated background worker to recompute avatar and control-avatar
+     * complexity off the UDP message-collection coroutine. Non-blocking.
+     */
+    private fun scheduleComplexityRecompute() {
+        complexityTrigger.trySend(Unit)
+        synchronized(complexityWorkerLock) {
+            if (complexityWorkerJob?.isActive != true) {
+                complexityWorkerJob = scope.launch(complexityDispatcher) {
+                    complexityRecomputeLoop()
+                }
+            }
+        }
+    }
+
+    /** Cancel any pending debounced complexity recomputation and drain stale signals. */
+    private fun cancelComplexityWorker() {
+        val job = synchronized(complexityWorkerLock) {
+            complexityWorkerJob.also { complexityWorkerJob = null }
+        }
+        job?.cancel()
+        complexityTrigger.tryReceive()
+    }
+
+    private suspend fun complexityRecomputeLoop() {
+        val debounceMs = complexityDebounceMs.coerceAtLeast(0L)
+        val maxWaitMs = complexityMaxWaitMs.coerceAtLeast(debounceMs)
+        while (currentCoroutineContext().isActive) {
+            complexityTrigger.receive()
+            if (debounceMs > 0L) {
+                val deadline = clock() + maxWaitMs
+                while (true) {
+                    val remaining = deadline - clock()
+                    if (remaining <= 0L) break
+                    val waitMs = minOf(debounceMs, remaining)
+                    val gotMore = withTimeoutOrNull(waitMs) { complexityTrigger.receive() }
+                    if (gotMore == null) break
+                }
+            }
+            recomputeAvatarComplexity()
+        }
+    }
+
+    /**
      * Recompute every avatar's ARC total from the scene + appearance
-     * stores. Triggered on appearance/attachment change (below) — the
-     * viewer's trigger is `mVisualComplexityStale` with a recompute at
-     * most once per 200 frames; the core has no frame clock, so the
-     * session recomputes event-driven on the same triggers instead
-     * (documented divergence, same inputs, same formula).
+     * stores. Automatic triggers from incoming packets are debounced on
+     * a background worker via [scheduleComplexityRecompute]; direct calls
+     * execute synchronously and populate [avatarComplexity] and
+     * [controlAvatarComplexity] before returning.
      */
     fun recomputeAvatarComplexity() {
+        val index = complexityGatherer.snapshotIndex()
         val ids = LinkedHashSet<Uuid>()
-        for (obj in scene.snapshot()) if (obj.isAvatar) obj.fullId?.let { ids += it }
+        for (obj in index.objects) if (obj.isAvatar) obj.fullId?.let { ids += it }
         if (::agentId.isInitialized) ids += agentId
-        _avatarComplexity.value = complexityGatherer.gatherAll(ids, complexityProviders)
+        _avatarComplexity.value = complexityGatherer.gatherAll(ids, complexityProviders, index)
             .mapValues { it.value.total }
         // U-58: one cost per known animesh root (attached or in-world),
         // so the control avatar's own render decision reads its own
         // complexity; attached roots additionally join their owner's
         // total through the gatherer's control-avatar component.
         _controlAvatarComplexity.value = animesh.snapshot().associate { record ->
-            val root = scene.get(record.rootLocalId)
-            record.objectId to (root?.let { complexityGatherer.controlAvatarCost(it, complexityProviders).toLong() } ?: 0L)
+            val root = index.byLocalId[record.rootLocalId]
+            record.objectId to (root?.let { complexityGatherer.controlAvatarCost(it, complexityProviders, index).toLong() } ?: 0L)
         }
+        _complexityRecomputeCount.incrementAndGet()
     }
 
     /** The pure render decision for one avatar at a shell-supplied visibility rank (self = 1; see [decideRender]). */
