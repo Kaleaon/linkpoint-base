@@ -4,11 +4,11 @@ import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.concurrent.SynchronizedMap
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 /**
  * Downloads animation assets from the region's ViewerAsset capability
@@ -27,8 +27,15 @@ class AnimationFetcher(
     private val capability: () -> String?,
     private val enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
+    maxIoConcurrent: Int = maxConcurrent,
+    maxDecodeConcurrent: Int = maxConcurrent,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val gate = Semaphore(maxConcurrent)
+    private val pipeline = AssetFetchPipeline(
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
+    )
     private val cache = SynchronizedMap<Uuid, Deferred<Result<KeyframeAnimation>>>()
 
     /** The decoded animation if it has arrived, null while pending, failed or unavailable. */
@@ -44,15 +51,18 @@ class AnimationFetcher(
         cache[id]?.let { return it }
         val cap = capability() ?: return null
         val job = scope.async {
-            gate.withPermit {
-                runCatching {
+            pipeline.execute(
+                download = {
                     val sep = if (cap.contains('?')) '&' else '?'
                     val r = http.get("$cap${sep}animatn_id=$id", mapOf("Accept" to "application/octet-stream"), 30_000)
                     if (!r.ok) throw HttpException("Animation $id: HTTP ${r.status}", r.status)
-                    KeyframeMotion.decode(r.body, id)
+                    r.body
+                },
+                decode = { body ->
+                    KeyframeMotion.decode(body, id)
                         ?: throw HttpException("Animation $id: not a valid .anim asset")
-                }
-            }
+                },
+            )
         }
         val prior = cache.putIfAbsent(id, job)
         if (prior != null) {
