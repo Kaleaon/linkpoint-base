@@ -119,6 +119,67 @@ class ToolsCommonTest {
         val c = Contact("id1", " Ann ", "n", listOf(ContactLink(LinkService.WEB, "x", "javascript:1"), ContactLink(LinkService.WEB, "ok", "https://a.b")), 1, 2)
         val out = Contacts.decode(Contacts.encode(listOf(c, c.copy(id = " "), c.copy(id = "id1"))))
         assertEquals(1, out.size); assertEquals("Ann", out[0].name); assertEquals(1, out[0].links.size)
+        assertEquals(ContactLink(LinkService.WEB, "a.b", "https://a.b"), out[0].links[0])
         assertTrue(Contacts.decode("not json").isEmpty())
+
+        // Invalid stored URLs must be dropped even when they start with http(s)://
+        val invalidLinks = listOf(
+            ContactLink(LinkService.TELEGRAM, "spoof", "https://t.me@example.invalid/\"<>\r\n"),
+            ContactLink(LinkService.DISCORD, "wrong-domain", "https://example.invalid/not-discord"),
+            ContactLink(LinkService.WEB, "userinfo", "https://user:pass@example.invalid/"),
+            ContactLink(LinkService.WEB, "hostless", "https://"),
+            ContactLink(LinkService.WEB, "markup", "https://example.invalid/\"<>\r\n"),
+            ContactLink(LinkService.WEB, "upper-scheme", "HTTPS://example.invalid/path"),
+            ContactLink(LinkService.TELEGRAM, "@alice_ok", null),
+            ContactLink(LinkService.WEB, "example.com", null),
+            ContactLink(LinkService.DISCORD, "bad name!<>", null),
+            ContactLink(LinkService.DISCORD, "123456789012345678", null),
+            ContactLink(LinkService.DISCORD, "username-as-url", "some.name"),
+        )
+        for (bad in invalidLinks) {
+            val payload = Contacts.encode(listOf(Contact("id-bad", "Bob", "", listOf(bad), 1, 2)))
+            val decoded = Contacts.decode(payload, 1000L)
+            assertEquals(1, decoded.size, "contact preserved for $bad")
+            assertTrue(decoded[0].links.isEmpty(), "expected invalid link to be dropped: $bad")
+        }
+
+        // Valid stored links (including username-only Discord) still decode cleanly.
+        val validContact = Contact(
+            "id-good",
+            "Alice",
+            "",
+            listOf(
+                ContactLink(LinkService.TELEGRAM, "@alice_ok", "https://t.me/alice_ok"),
+                ContactLink(LinkService.DISCORD, "some.name", null),
+                ContactLink(LinkService.WEB, "example.com/a", "https://example.com/a"),
+            ),
+            1,
+            2,
+        )
+        val decodedValid = Contacts.decode(Contacts.encode(listOf(validContact)), 1000L)
+        assertEquals(1, decodedValid.size)
+        assertEquals(
+            listOf(
+                ContactLink(LinkService.TELEGRAM, "@alice_ok", "https://t.me/alice_ok"),
+                ContactLink(LinkService.DISCORD, "some.name", null),
+                ContactLink(LinkService.WEB, "example.com/a", "https://example.com/a"),
+            ),
+            decodedValid[0].links,
+        )
+
+        // Valid Discord numeric profile URL is also preserved.
+        val discordProfile = Contact(
+            "id-discord",
+            "Carol",
+            "",
+            listOf(ContactLink(LinkService.DISCORD, "123456789012345678", "https://discord.com/users/123456789012345678")),
+            1,
+            2,
+        )
+        val decodedDiscord = Contacts.decode(Contacts.encode(listOf(discordProfile)), 1000L)
+        assertEquals(
+            listOf(ContactLink(LinkService.DISCORD, "123456789012345678", "https://discord.com/users/123456789012345678")),
+            decodedDiscord[0].links,
+        )
     }
 }

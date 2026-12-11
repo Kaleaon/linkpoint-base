@@ -84,8 +84,16 @@ object Contacts {
         return raw.mapNotNull { c ->
             val id = c.id.trim(); val name = c.name.trim()
             if (id.isEmpty() || name.isEmpty() || !seen.add(id)) return@mapNotNull null
-            val links = c.links.filter { l -> l.url == null || Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(l.url) }
-                .distinctBy { it.service }.map { it.copy(label = it.label.take(80)) }
+            val links = c.links.mapNotNull { l ->
+                val result = when {
+                    l.url != null -> normalizeLink(l.service, l.url)
+                    l.service == LinkService.DISCORD -> normalizeLink(LinkService.DISCORD, l.label)
+                    else -> null
+                }
+                val valid = (result as? LinkResult.Ok)?.link ?: return@mapNotNull null
+                if ((l.url != null) != (valid.url != null)) return@mapNotNull null
+                valid.copy(label = valid.label.take(80))
+            }.distinctBy { it.service }
             Contact(id, name.take(120), c.note.take(MAX_NOTE), links, if (c.savedAt > 0) c.savedAt else now, if (c.updatedAt > 0) c.updatedAt else now)
         }.take(MAX_CONTACTS)
     }
