@@ -38,7 +38,7 @@ class MockGridSoundTest {
         MockGrid().start().use { grid ->
             val http = UrlConnectionHttp()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val result = LoginClient.login(http, LoginRequest(Grid("mock", "Mock", grid.loginUrl), "Mock Resident", "pw", deviceId = "t"))
+            val result = LoginClient.login(http, LoginRequest(Grid("mock", "Mock", grid.loginUrl), "Mock Resident", "pw", deviceId = "t", allowCleartextHttp = true))
             val s = ViewerSession(http, scope)
             val events = java.util.concurrent.CopyOnWriteArrayList<SoundEvent>()
             scope.launch(start = CoroutineStart.UNDISPATCHED) { s.soundEvents.collect { events += it } }
