@@ -173,7 +173,7 @@ internal fun rulesFromLlsd(ruleMap: Map<String, Any?>): List<MessageRule> {
         val ownerText = m["owner_id"] as? String ?: ""
         val owner = ownerText.takeIf { it.isNotEmpty() }?.let { runCatching { Uuid.fromString(it) }.getOrNull() }
         val delaySeconds = (m["reply_delay"] as? Number)?.toDouble() ?: 0.0
-        out += MessageRule(
+        val rule = MessageRule(
             name = name,
             enabled = m["enabled"] as? Boolean ?: false,
             order = (m["order"] as? Number)?.toInt() ?: fallbackOrder,
@@ -195,6 +195,7 @@ internal fun rulesFromLlsd(ruleMap: Map<String, Any?>): List<MessageRule> {
             textBoxReply = m["textbox_reply"] as? String ?: "",
             replyDelayMs = (delaySeconds * 1000).toInt().coerceIn(0, 3000),
         )
+        out += if (MessageRuleEngine.hasSafeRegexPatterns(rule)) rule else rule.copy(enabled = false)
         fallbackOrder++
     }
     return out.sortedBy { it.order }
