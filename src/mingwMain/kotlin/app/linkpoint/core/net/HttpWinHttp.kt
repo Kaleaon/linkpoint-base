@@ -104,24 +104,11 @@ import platform.windows.GetLastError
  * sandbox, and WinHTTP has no loopback behaviour to emulate on
  * Linux. See the step-7 landing note in docs/HTTP-SEAM-DESIGN.md.
  */
-class WinHttpClient : Http {
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "GET", null, null, headers, timeoutMs)
-
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "POST", body, contentType, headers, timeoutMs)
-
-    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs)
-
+class WinHttpClient : BaseHttp() {
     /** [body] == null sends no body; the verb is [method], passed verbatim to WinHttpOpenRequest (U-22). */
-    private suspend fun exchange(
-        url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+    override suspend fun execute(
+        method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
-        val lower = url.lowercase()
-        require(lower.startsWith("http://") || lower.startsWith("https://")) {
-            "Only http(s) URLs are supported"
-        }
         val session = WinHttpSession.handle
             ?: throw HttpException("WinHTTP session could not be opened")
         val cracked = crackUrl(url)

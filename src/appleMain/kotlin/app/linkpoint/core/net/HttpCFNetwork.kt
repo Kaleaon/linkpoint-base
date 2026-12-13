@@ -104,24 +104,11 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
  * design's step-5 verification) is still owed on a real device /
  * simulator session.
  */
-class CFNetworkHttp : Http {
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "GET", null, null, headers)
-
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "POST", body, contentType, headers)
-
-    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers)
-
-    private suspend fun exchange(
-        url: String, method: String, body: ByteArray?, contentType: String?,
-        headers: Map<String, String>,
+class CFNetworkHttp : BaseHttp() {
+    override suspend fun execute(
+        method: String, url: String, body: ByteArray?, contentType: String?,
+        headers: Map<String, String>, timeoutMs: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
-        val lower = url.lowercase()
-        require(lower.startsWith("http://") || lower.startsWith("https://")) {
-            "Only http(s) URLs are supported"
-        }
         // Every CF object created here is +1 (Create/Copy rule); all of
         // them are released in the finally, in reverse creation order.
         var cfUrl: CFURLRef? = null

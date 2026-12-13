@@ -107,16 +107,7 @@ import libcurl.curl_slist_free_all
  * multi-chunk body, scheme rejection) — see the step-6 landing
  * note in docs/HTTP-SEAM-DESIGN.md.
  */
-class CurlHttp : Http {
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "GET", null, null, headers, timeoutMs)
-
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "POST", body, contentType, headers, timeoutMs)
-
-    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs)
-
+class CurlHttp : BaseHttp() {
     /**
      * [body] == null sends no body. The verb is [method]: POST uses
      * CURLOPT_POST as before; any other non-GET verb rides
@@ -124,13 +115,9 @@ class CurlHttp : Http {
      * delivered through POSTFIELDS — the standard libcurl shape
      * for PATCH/PUT-with-body and bodyless DELETE/COPY (U-22).
      */
-    private suspend fun exchange(
-        url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+    override suspend fun execute(
+        method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
-        val lower = url.lowercase()
-        require(lower.startsWith("http://") || lower.startsWith("https://")) {
-            "Only http(s) URLs are supported"
-        }
         CurlRuntime.ensureStarted()
         val handle = curl_easy_init()
             ?: throw HttpException("libcurl could not create a request handle")

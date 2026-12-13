@@ -79,6 +79,54 @@ interface Http {
 }
 
 /**
+ * Shared base class for platform [Http] implementations.
+ *
+ * Centralizes [get]/[post] verb forwarding, uppercase verb normalization, and
+ * `http://`/`https://` URL scheme validation so each platform actual only
+ * implements [execute].
+ */
+abstract class BaseHttp : Http {
+    final override suspend fun get(
+        url: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): HttpResponse = request("GET", url, null, null, headers, timeoutMs)
+
+    final override suspend fun post(
+        url: String,
+        body: ByteArray,
+        contentType: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): HttpResponse = request("POST", url, body, contentType, headers, timeoutMs)
+
+    final override suspend fun request(
+        method: String,
+        url: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): HttpResponse {
+        val normalizedMethod = method.uppercase()
+        val lower = url.lowercase()
+        require(lower.startsWith("http://") || lower.startsWith("https://")) {
+            "Only http(s) URLs are supported"
+        }
+        return execute(normalizedMethod, url, body, contentType, headers, timeoutMs)
+    }
+
+    protected abstract suspend fun execute(
+        method: String,
+        url: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): HttpResponse
+}
+
+/**
  * Creates this platform's [Http] implementation. One actual per
  * platform family, never a platform import in shared code. The JVM
  * actual is the existing `UrlConnectionHttp`; the Apple (NSURLSession),
