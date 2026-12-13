@@ -183,18 +183,125 @@ class LoginTest {
         assertTrue(e.message.contains("boom"))
     }
 
+    private fun minimalSuccess(
+        agentId: String = UUID.randomUUID().toString(),
+        sessionId: String = UUID.randomUUID().toString(),
+    ) = ok("""<?xml version="1.0"?><methodResponse><params><param><value><struct>
+        <member><name>login</name><value><string>true</string></value></member>
+        <member><name>agent_id</name><value><string>$agentId</string></value></member>
+        <member><name>session_id</name><value><string>$sessionId</string></value></member>
+        <member><name>secure_session_id</name><value><string>${UUID.randomUUID()}</string></value></member>
+        <member><name>circuit_code</name><value><i4>1</i4></value></member>
+        <member><name>sim_ip</name><value><string>1.2.3.4</string></value></member>
+        <member><name>sim_port</name><value><i4>13000</i4></value></member>
+        <member><name>seed_capability</name><value><string>https://sim/seed</string></value></member>
+        <member><name>first_name</name><value><string>Test</string></value></member>
+        <member><name>last_name</name><value><string>Resident</string></value></member>
+      </struct></value></param></params></methodResponse>""")
+
     private fun indeterminate(nextUrl: String) = ok("""<?xml version="1.0"?><methodResponse><params><param><value><struct>
         <member><name>login</name><value><string>indeterminate</string></value></member>
         <member><name>next_url</name><value><string>$nextUrl</string></value></member>
         <member><name>next_options</name><value><array><data><value><string>buddy-list</string></value></data></array></value></member>
       </struct></value></param></params></methodResponse>""")
 
-    private fun minimalSuccess(agentId: String = UUID.randomUUID().toString(), sessionId: String = UUID.randomUUID().toString()) =
-        ok("""<?xml version="1.0"?><methodResponse><params><param><value><struct>
-            <member><name>login</name><value><string>true</string></value></member>
-            <member><name>agent_id</name><value><string>$agentId</string></value></member>
-            <member><name>session_id</name><value><string>$sessionId</string></value></member>
-          </struct></value></param></params></methodResponse>""")
+    @Test fun allPreconfiguredGridsUseHttps() {
+        assertTrue(Grid.ALL.isNotEmpty())
+        for (grid in Grid.ALL) {
+            assertTrue("Expected https:// for ${grid.key}, got ${grid.loginUrl}", grid.loginUrl.startsWith("https://", ignoreCase = true))
+        }
+        assertFalse(Grid.MOCK in Grid.ALL)
+    }
+
+    @Test fun preconfiguredGridsNeverSendCredentialsOverHttp() = runBlocking {
+        val recordingHttp = FakeHttp { _, _ -> minimalSuccess() }
+        for (grid in Grid.ALL) {
+            LoginClient.login(
+                recordingHttp,
+                LoginRequest(
+                    grid = grid,
+                    username = "Test Resident",
+                    password = "inert-marker-pass",
+                    mfaToken = "000000",
+                    mfaHash = "inert-mfa-hash-marker",
+                    deviceId = "inert-device-1",
+                ),
+            )
+        }
+        assertEquals(Grid.ALL.size, recordingHttp.requests.size)
+        for ((url, body) in recordingHttp.requests) {
+            assertTrue("Expected https:// login request, got $url", url.startsWith("https://", ignoreCase = true))
+            assertFalse(
+                "Refusing cleartext credential post to $url",
+                url.startsWith("http://", ignoreCase = true) && body.contains("<name>passwd</name><value><string>$1$"),
+            )
+        }
+    }
+
+    @Test fun rejectsCleartextHttpLoginByDefault() = runBlocking {
+        for (cleartextGrid in listOf(Grid("local", "Local", "http://127.0.0.1:9000/login"), Grid.MOCK)) {
+            val http = FakeHttp { _, _ -> minimalSuccess() }
+            val e = runCatching {
+                LoginClient.login(http, LoginRequest(cleartextGrid, "Test Resident", "secret", deviceId = "dev-1"))
+            }.exceptionOrNull()
+            assertTrue("Expected IllegalArgumentException for ${cleartextGrid.loginUrl}, got $e", e is IllegalArgumentException)
+            assertTrue("http.post must not be called for rejected URL ${cleartextGrid.loginUrl}", http.requests.isEmpty())
+        }
+    }
+
+    @Test fun rejectsCleartextNextUrlDowngradeByDefault() = runBlocking {
+        val http = FakeHttp { _, _ -> indeterminate("http://login.agni.lindenlab.com/cgi-bin/login.cgi") }
+        val e = runCatching { LoginClient.login(http, req) }.exceptionOrNull()
+        assertTrue("Expected LoginFailure on http:// next_url downgrade, got $e", e is LoginFailure)
+        assertEquals("invalid_redirect", (e as LoginFailure).code)
+        assertEquals(1, http.requests.size)
+        assertEquals(Grid.AGNI.loginUrl, http.requests[0].first)
+    }
+
+    @Test fun followsHttpsNextUrlRedirect() = runBlocking {
+        val nextUrl = "https://login-next.agni.lindenlab.com/cgi-bin/login.cgi"
+        var calls = 0
+        val http = FakeHttp { _, _ ->
+            calls++
+            if (calls == 1) indeterminate(nextUrl) else minimalSuccess()
+        }
+        val result = LoginClient.login(http, req)
+        assertEquals("Test Resident", result.fullName)
+        assertEquals(listOf(Grid.AGNI.loginUrl, nextUrl), http.requests.map { it.first })
+    }
+
+    @Test fun allowsCleartextHttpWhenExplicitlyOptedIn() = runBlocking {
+        val nextHttp = "http://10.0.2.2:9000/login-next"
+        var calls = 0
+        val http = FakeHttp { _, _ ->
+            calls++
+            if (calls == 1) indeterminate(nextHttp) else minimalSuccess()
+        }
+        val result = LoginClient.login(
+            http,
+            LoginRequest(Grid.MOCK, "Test Resident", "secret", deviceId = "dev-1", allowCleartextHttp = true),
+        )
+        assertEquals("Test Resident", result.fullName)
+        assertEquals(listOf(Grid.MOCK.loginUrl, nextHttp), http.requests.map { it.first })
+
+        val badSchemeHttp = FakeHttp { _, _ -> minimalSuccess() }
+        val e = runCatching {
+            LoginClient.login(
+                badSchemeHttp,
+                LoginRequest(Grid("bad", "Bad", "ftp://example.com/login"), "Test Resident", "secret", deviceId = "dev-1", allowCleartextHttp = true),
+            )
+        }.exceptionOrNull()
+        assertTrue(e is IllegalArgumentException)
+        assertTrue(badSchemeHttp.requests.isEmpty())
+    }
+
+    @Test fun acceptsCaseInsensitiveHttpsScheme() = runBlocking {
+        val upperGrid = Grid("upper", "Upper", "HTTPS://login.example.com/cgi-bin/login.cgi")
+        val http = FakeHttp { _, _ -> minimalSuccess() }
+        val result = LoginClient.login(http, LoginRequest(upperGrid, "Test Resident", "secret", deviceId = "dev-1"))
+        assertEquals("Test Resident", result.fullName)
+        assertEquals(listOf(upperGrid.loginUrl), http.requests.map { it.first })
+    }
 
     private fun assertInvalidRedirect(initialUrl: String, nextUrl: String) {
         val e = assertThrows(LoginFailure::class.java) {
@@ -206,7 +313,7 @@ class LoginTest {
 
     @Test fun indeterminateSameOriginRedirectSucceeds() = runBlocking {
         val localGrid = Grid("local", "Local OpenSim", "http://127.0.0.1:9000/login")
-        val localReq = req.copy(grid = localGrid)
+        val localReq = req.copy(grid = localGrid, allowCleartextHttp = true)
         var calls = 0
         val http = FakeHttp { _, _ ->
             calls++
@@ -312,7 +419,7 @@ class LoginTest {
             originServer.start()
 
             val originUrl = "http://localhost:${originServer.address.port}/login"
-            val testReq = req.copy(grid = Grid("test-origin", "Test Origin", originUrl))
+            val testReq = req.copy(grid = Grid("test-origin", "Test Origin", originUrl), allowCleartextHttp = true)
             val e = runCatching { LoginClient.login(UrlConnectionHttp(), testReq) }.exceptionOrNull()
             assertTrue("Expected LoginFailure, got $e", e is LoginFailure)
             assertEquals("invalid_redirect", (e as LoginFailure).code)
