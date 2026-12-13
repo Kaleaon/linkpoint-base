@@ -6,7 +6,7 @@ import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.SoundFlags
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.base.Uuid
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 

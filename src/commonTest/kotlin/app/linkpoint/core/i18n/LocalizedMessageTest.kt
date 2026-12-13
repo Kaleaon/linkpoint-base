@@ -1,8 +1,8 @@
 package app.linkpoint.core.i18n
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
 /**
  * Unit tests for [LocalizedMessage] and jargon-free core message catalogues
@@ -46,8 +46,8 @@ class LocalizedMessageTest {
                 val text = StringsTable.text(key, lang)
                 for (term in forbidden) {
                     assertFalse(
-                        "Key $key ($lang) should not expose '$term': $text",
                         text.contains(term, ignoreCase = false),
+                        "Key $key ($lang) should not expose '$term': $text",
                     )
                 }
             }

@@ -14,9 +14,9 @@ data class Grid(val key: String, val label: String, val loginUrl: String) {
     companion object {
         val AGNI = Grid("agni", "Second Life (Main Grid - Agni)", "https://login.agni.lindenlab.com/cgi-bin/login.cgi")
         val ADITI = Grid("aditi", "Second Life Beta (Aditi)", "https://login.aditi.lindenlab.com/cgi-bin/login.cgi")
-        val OSGRID = Grid("osgrid", "OSgrid (OpenSim)", "http://login.osgrid.org/")
-        val KITELY = Grid("kitely", "Kitely (OpenSim)", "http://login.kitely.com/")
-        /** A fake grid for development: run `./gradlew :mockgrid:run --args=10.0.2.2` and point an emulator at it. */
+        val OSGRID = Grid("osgrid", "OSgrid (OpenSim)", "https://login.osgrid.org/")
+        val KITELY = Grid("kitely", "Kitely (OpenSim)", "https://grid.kitely.com:8002/")
+        /** Development-only local grid over cleartext HTTP: run `./gradlew :mockgrid:run --args=10.0.2.2`, point an emulator at it, and pass `allowCleartextHttp = true` on [LoginRequest]. */
         val MOCK = Grid("mock", "Mock grid (development)", "http://10.0.2.2:9000/login")
         val ALL = listOf(AGNI, ADITI, OSGRID, KITELY)
         fun byKey(key: String) = (ALL + MOCK).firstOrNull { it.key == key } ?: AGNI
@@ -54,6 +54,14 @@ data class LoginRequest(
      * another platform passes its own string.
      */
     val platform: String = "Android",
+    /**
+     * Explicit opt-in for cleartext `http://` login endpoints and `http://`
+     * `next_url` redirects, intended only for local development (such as
+     * [Grid.MOCK]) or legacy self-hosted HTTP-only OpenSim grids. Defaults to
+     * `false` so credentials and MFA tokens are never sent in cleartext by
+     * accident.
+     */
+    val allowCleartextHttp: Boolean = false,
 )
 
 data class Buddy(val id: String, val rightsGiven: Int, val rightsHas: Int)
@@ -168,6 +176,84 @@ object LoginClient {
         return hostPort.substringBefore(':').ifEmpty { null }
     }
 
+    private data class ParsedHttpUrl(val scheme: String, val host: String, val port: Int)
+
+    private fun parseHttpUrl(url: String): ParsedHttpUrl? {
+        if (url.any { it.code < 0x20 || it.code == 0x7f }) return null
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd <= 0) return null
+        val scheme = url.substring(0, schemeEnd).lowercase()
+        val defaultPort = when (scheme) {
+            "http" -> 80
+            "https" -> 443
+            else -> return null
+        }
+        val authority = url.substring(schemeEnd + 3).takeWhile { it != '/' && it != '?' && it != '#' }
+        if (authority.isEmpty()) return null
+        if ('@' in authority || '\\' in authority || authority.any { it.code <= 0x20 }) return null
+
+        val host: String
+        val port: Int
+        if (authority.startsWith('[')) {
+            val close = authority.indexOf(']')
+            if (close <= 1) return null
+            host = authority.substring(1, close).lowercase()
+            val rest = authority.substring(close + 1)
+            port = when {
+                rest.isEmpty() -> defaultPort
+                rest.startsWith(':') -> parsePort(rest.substring(1)) ?: return null
+                else -> return null
+            }
+        } else {
+            if ('[' in authority || ']' in authority) return null
+            val colon = authority.indexOf(':')
+            if (colon == -1) {
+                host = authority.lowercase()
+                port = defaultPort
+            } else {
+                host = authority.substring(0, colon).lowercase()
+                port = parsePort(authority.substring(colon + 1)) ?: return null
+            }
+        }
+        if (host.isEmpty()) return null
+        return ParsedHttpUrl(scheme, host, port)
+    }
+
+    private fun parsePort(portStr: String): Int? {
+        if (portStr.isEmpty() || !portStr.all { it in '0'..'9' }) return null
+        return portStr.toIntOrNull()?.takeIf { it in 1..65535 }
+    }
+
+    /**
+     * Validates an `indeterminate` login redirect target ([nextUrl]) against the initial
+     * [initialUrl] before re-POSTing credentials. Throws [LoginFailure] with code
+     * `"invalid_redirect"` if the target is malformed, contains userinfo, downgrades HTTPS to
+     * HTTP, or leaves the allowed host/port scope.
+     */
+    fun validateRedirectUrl(initialUrl: String, nextUrl: String) {
+        fun reject(detail: String): Nothing = throw LoginFailure(
+            reason = "invalid_redirect",
+            code = "invalid_redirect",
+            mfaRequired = false,
+            message = "The login server redirected to an untrusted URL: $detail",
+        )
+
+        val initial = parseHttpUrl(initialUrl) ?: reject("invalid initial login URL")
+        val next = parseHttpUrl(nextUrl) ?: reject("invalid redirect URL")
+        if (initial.scheme == "https" && next.scheme != "https") {
+            reject("HTTPS downgrade is not allowed")
+        }
+        if (isSecondLifeLoginServer(initialUrl)) {
+            if (next.scheme != "https" || !isSecondLifeLoginServer(nextUrl)) {
+                reject("redirect left Second Life HTTPS login servers")
+            }
+        } else {
+            if (next.host != initial.host || next.port != initial.port) {
+                reject("redirect left initial login host or port")
+            }
+        }
+    }
+
     private fun isHostOrSubdomain(host: String, domain: String): Boolean =
         host.equals(domain, ignoreCase = true) || host.endsWith(".$domain", ignoreCase = true)
 
@@ -254,9 +340,22 @@ object LoginClient {
         )
     }
 
+    private fun requireAllowedLoginUrl(url: String, allowCleartextHttp: Boolean) {
+        val allowed = url.startsWith("https://", ignoreCase = true) ||
+            (allowCleartextHttp && url.startsWith("http://", ignoreCase = true))
+        require(allowed) {
+            if (allowCleartextHttp) {
+                "Login URL must use https:// or http://: $url"
+            } else {
+                "Refusing non-HTTPS login URL: $url (set allowCleartextHttp = true to allow cleartext HTTP)"
+            }
+        }
+    }
+
     /** Log in. Throws [LoginFailure] when the grid refuses, or another exception for transport problems. */
     suspend fun login(http: Http, req: LoginRequest, language: String = "en"): LoginResult {
         var url = req.grid.loginUrl
+        requireAllowedLoginUrl(url, req.allowCleartextHttp)
         var params = buildParams(req, language)
         repeat(4) {
             val body = XmlRpc.methodCall("login_to_simulator", params).encodeToByteArray()
@@ -291,6 +390,8 @@ object LoginClient {
                 "indeterminate" -> {
                     // The grid redirects the login to another service, with extra options to request.
                     val next = map["next_url"]?.toString() ?: throw describeFailure(map, language)
+                    validateRedirectUrl(req.grid.loginUrl, next)
+                    requireAllowedLoginUrl(next, req.allowCleartextHttp)
                     url = next
                     val extra = (map["next_options"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
                     params = params + ("options" to extra.ifEmpty { OPTIONS })
