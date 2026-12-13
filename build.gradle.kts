@@ -22,8 +22,40 @@ kotlin {
     // Desktop native — Kotlin/Native shared libraries with a C ABI.
     // Consumed by linkpoint-pc (Windows) and linkpoint-linux.
     mingwX64()
-    linuxX64()
-    linuxArm64()
+    listOf(
+        linuxX64() to listOf("/usr/include/x86_64-linux-gnu/curl", "/usr/include/curl"),
+        linuxArm64() to listOf("/usr/include/aarch64-linux-gnu/curl", "/usr/include/curl"),
+    ).forEach { (target, headerCandidates) ->
+        val stagedIncludeRoot = layout.buildDirectory.dir("cinterop/libcurl-include-${target.name}")
+        val stageHeadersTask = tasks.register<Sync>("stageLibcurlHeaders${target.name.replaceFirstChar { it.uppercase() }}") {
+            // Stage only the curl/ header directory into an isolated include root so
+            // Debian/Ubuntu multiarch dirs (e.g. /usr/include/x86_64-linux-gnu) do not
+            // expose host sys/cdefs.h headers that conflict with Kotlin/Native's sysroot.
+            val sourceCurlDir = headerCandidates.map(::file).firstOrNull { it.isDirectory }
+            if (sourceCurlDir != null) {
+                from(sourceCurlDir) {
+                    into("curl")
+                }
+            }
+            into(stagedIncludeRoot)
+        }
+        target.compilations.getByName("main") {
+            cinterops {
+                val libcurl by creating {
+                    defFile(project.file("src/linuxMain/nativeInterop/cinterop/libcurl.def"))
+                    includeDirs(stagedIncludeRoot.get().asFile)
+                }
+                tasks.named(libcurl.interopProcessingTaskName) {
+                    dependsOn(stageHeadersTask)
+                }
+            }
+        }
+        if (target.name == "linuxX64" && file("/usr/lib/x86_64-linux-gnu").isDirectory) {
+            target.binaries.all {
+                linkerOpts("-L/usr/lib/x86_64-linux-gnu")
+            }
+        }
+    }
 
     // Framework binaries for the Apple targets. Without a declared
     // framework binary, KMP generates no link*Framework* tasks at all —
@@ -106,6 +138,9 @@ kotlin {
         val linuxMain by creating {
             dependsOn(posixMain)
         }
+        val mingwMain by creating {
+            dependsOn(nativeMain)
+        }
         // Without the default hierarchy template applying, the per-target
         // leaf sets would depend only on commonMain and never see the
         // nativeMain/posixMain/appleMain chain (and its actuals). Wire each
@@ -129,7 +164,7 @@ kotlin {
             dependsOn(linuxMain)
         }
         val mingwX64Main by getting {
-            dependsOn(nativeMain)
+            dependsOn(mingwMain)
         }
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
@@ -147,12 +182,12 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
         }
         jvmTest.dependencies {
             // The migrated core test suite is JUnit 4, as it was in
             // Linkpoint-Android's core module.
             implementation("junit:junit:4.13.2")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
         }
     }
 }
@@ -160,6 +195,28 @@ kotlin {
 android {
     namespace = "app.linkpoint.base"
     compileSdk = 34
+}
+
+// Stage commonMain/resources beside native test executables so native
+// readBundledResource actuals resolve bundled windlight presets during tests.
+listOf(
+    "linuxX64" to "resources",
+    "mingwX64" to "resources",
+    "macosArm64" to "",
+    "macosX64" to "",
+).forEach { (targetName, subDir) ->
+    val testTaskName = "${targetName}Test"
+    val stageTaskName = "stage${targetName.replaceFirstChar { it.uppercase() }}TestResources"
+    val destDir = layout.buildDirectory.dir(
+        if (subDir.isEmpty()) "bin/$targetName/debugTest" else "bin/$targetName/debugTest/$subDir",
+    )
+    val stageTask = tasks.register<Copy>(stageTaskName) {
+        from("src/commonMain/resources")
+        into(destDir)
+    }
+    tasks.matching { it.name == testTaskName }.configureEach {
+        dependsOn(stageTask)
+    }
 }
 
 // The migrated core suite is JUnit 4 (it ran under useJUnit() in
