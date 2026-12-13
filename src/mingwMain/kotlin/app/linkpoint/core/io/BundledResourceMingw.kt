@@ -3,13 +3,6 @@
 package app.linkpoint.core.io
 
 import kotlinx.cinterop.*
-import platform.posix.SEEK_END
-import platform.posix.SEEK_SET
-import platform.posix.fclose
-import platform.posix.fopen
-import platform.posix.fread
-import platform.posix.fseek
-import platform.posix.ftell
 import platform.windows.GetModuleFileNameW
 import platform.windows.WCHARVar
 
@@ -44,24 +37,4 @@ private fun exeDirectory(): String? = memScoped {
     if (count == 0u || count >= 1024u) return null
     val full = CharArray(count.toInt()) { buffer[it].toInt().toChar() }.concatToString()
     full.substringBeforeLast('\\').takeIf { it.isNotEmpty() && it != full }
-}
-
-private fun readFileBytes(filePath: String): ByteArray? {
-    val file = fopen(filePath, "rb") ?: return null
-    try {
-        // fseek/ftell widths differ between the Linux and mingw
-        // platform.posix bindings; normalise through Long.
-        if (fseek(file, 0, SEEK_END).toLong() != 0L) return null
-        val size = ftell(file).toLong()
-        if (size < 0) return null
-        if (fseek(file, 0, SEEK_SET).toLong() != 0L) return null
-        if (size == 0L) return ByteArray(0)
-        val bytes = ByteArray(size.toInt())
-        val read = bytes.usePinned { pinned ->
-            fread(pinned.addressOf(0), 1.convert(), size.convert(), file)
-        }
-        return if (read.convert<Long>() == size) bytes else null
-    } finally {
-        fclose(file)
-    }
 }
