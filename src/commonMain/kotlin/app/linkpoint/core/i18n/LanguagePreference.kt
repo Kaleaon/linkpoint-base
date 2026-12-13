@@ -1,5 +1,7 @@
 package app.linkpoint.core.i18n
 
+import app.linkpoint.core.io.KeyValueSettingsParser
+
 /**
  * The UI-language preference (U-63) — the CORE half of i18n.
  *
@@ -54,25 +56,11 @@ data class LanguagePreference(
             var language: String? = null
             var languageIsPublic = true
             var purgeCacheOnNextStartup = false
-            for (rawLine in (text ?: "").lines()) {
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith("#")) continue
-                val eq = line.indexOf('=')
-                if (eq < 0) continue
-                val key = line.substring(0, eq).trim()
-                val value = line.substring(eq + 1).trim()
+            KeyValueSettingsParser.forEachEntry(text) { key, value ->
                 when (key) {
                     "language" -> language = value.ifEmpty { null }
-                    "language_is_public" -> languageIsPublic = when (value.lowercase()) {
-                        "true", "1" -> true
-                        "false", "0" -> false
-                        else -> true
-                    }
-                    "purge_cache_on_next_startup" -> purgeCacheOnNextStartup = when (value.lowercase()) {
-                        "true", "1" -> true
-                        "false", "0" -> false
-                        else -> false
-                    }
+                    "language_is_public" -> languageIsPublic = KeyValueSettingsParser.parseBooleanOrNull(value) ?: true
+                    "purge_cache_on_next_startup" -> purgeCacheOnNextStartup = KeyValueSettingsParser.parseBooleanOrNull(value) ?: false
                 }
             }
             return LanguagePreference(
