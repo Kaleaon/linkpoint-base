@@ -1,5 +1,7 @@
 package app.linkpoint.core.voice
 
+import app.linkpoint.core.io.KeyValueSettingsParser
+
 /**
  * Voice-processing settings (design §14 U-62, the "AI noise suppression"
  * half) — the CORE half only: the three-setting model and the
@@ -69,27 +71,14 @@ data class VoiceProcessingSettings(
             var echo = DEFAULT.echoCancellation
             var agc = DEFAULT.automaticGainControl
             var ns = DEFAULT.noiseSuppressionLevel
-            for (rawLine in text.lines()) {
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith("#")) continue
-                val eq = line.indexOf('=')
-                if (eq < 0) continue
-                val key = line.substring(0, eq).trim()
-                val value = line.substring(eq + 1).trim()
+            KeyValueSettingsParser.forEachEntry(text) { key, value ->
                 when (key) {
-                    "echo_cancellation" -> parseBool(value)?.let { echo = it }
-                    "automatic_gain_control" -> parseBool(value)?.let { agc = it }
+                    "echo_cancellation" -> KeyValueSettingsParser.parseBooleanOrNull(value)?.let { echo = it }
+                    "automatic_gain_control" -> KeyValueSettingsParser.parseBooleanOrNull(value)?.let { agc = it }
                     "noise_suppression_level" -> ns = value.toIntOrNull()?.coerceIn(NS_NONE, NS_VERY_HIGH) ?: DEFAULT.noiseSuppressionLevel
                 }
             }
             return VoiceProcessingSettings(echo, agc, ns)
-        }
-
-        /** "true"/"1" → true, "false"/"0" → false, anything else → null (keep the default). */
-        private fun parseBool(value: String): Boolean? = when (value.lowercase()) {
-            "true", "1" -> true
-            "false", "0" -> false
-            else -> null
         }
     }
 }

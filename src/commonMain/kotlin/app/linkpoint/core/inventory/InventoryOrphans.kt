@@ -85,9 +85,25 @@ object InventoryOrphans {
      * construction, which is what makes a missing parent mean
      * "orphan" rather than "not fetched yet".
      */
-    fun findOrphanedFolders(folders: Map<Uuid, InventoryFolder>, rootId: Uuid?): List<InventoryFolder> {
-        val known = folders.keys + listOfNotNull(rootId)
-        return folders.values.filter { folder ->
+    fun findOrphanedFolders(folders: Map<Uuid, InventoryFolder>, rootId: Uuid?): List<InventoryFolder> =
+        findOrphanedFolders(folders, rootId, folders.values)
+
+    /**
+     * Candidate-scoped orphan detection over [candidates] judged
+     * against the full [folders] snapshot and [rootId]. Only
+     * folders in [candidates] are tested and returned; cycle
+     * states are memoized across candidates so full-tree scans
+     * visit each folder at most once while never flagging
+     * hangers-on or [rootId] as orphans.
+     */
+    fun findOrphanedFolders(
+        folders: Map<Uuid, InventoryFolder>,
+        rootId: Uuid?,
+        candidates: Collection<InventoryFolder>,
+    ): List<InventoryFolder> {
+        if (candidates.isEmpty()) return emptyList()
+        var cycleState: HashMap<Uuid, Int>? = null
+        return candidates.filter { folder ->
             if (folder.id == rootId) return@filter false
             val parent = folder.parentId
             when {
@@ -95,10 +111,65 @@ object InventoryOrphans {
                     // Only root-type folders may sit on a null parent.
                     folder.typeDefault != FT_ROOT_INVENTORY
                 parent == folder.id -> true
-                parent !in known -> true
-                else -> isInCycle(folder, folders)
+                parent !in folders && parent != rootId -> true
+                else -> {
+                    if (folders[folder.id] == folder) {
+                        val state = cycleState ?: HashMap<Uuid, Int>().also { cycleState = it }
+                        isInCycleMemoized(folder.id, folders, state)
+                    } else {
+                        isInCycle(folder, folders)
+                    }
+                }
             }
         }
+    }
+
+    private const val STATE_VISITING = 1
+    private const val STATE_IN_CYCLE = 2
+    private const val STATE_NOT_IN_CYCLE = 3
+
+    /**
+     * Memoized cycle membership check for [startId] in [folders].
+     * Every node visited along the parent chain is resolved to
+     * either [STATE_IN_CYCLE] (strictly on the cycle) or
+     * [STATE_NOT_IN_CYCLE] (reaches a terminal node or merely
+     * enters a cycle as a hanger-on).
+     */
+    private fun isInCycleMemoized(
+        startId: Uuid,
+        folders: Map<Uuid, InventoryFolder>,
+        state: HashMap<Uuid, Int>,
+    ): Boolean {
+        state[startId]?.let { return it == STATE_IN_CYCLE }
+        val path = ArrayList<Uuid>()
+        var currId: Uuid? = startId
+        while (currId != null) {
+            val existing = state[currId]
+            if (existing != null) {
+                if (existing == STATE_VISITING) {
+                    val cycleStart = path.indexOf(currId)
+                    for (i in 0 until cycleStart) state[path[i]] = STATE_NOT_IN_CYCLE
+                    for (i in cycleStart until path.size) state[path[i]] = STATE_IN_CYCLE
+                } else {
+                    for (i in 0 until path.size) state[path[i]] = STATE_NOT_IN_CYCLE
+                }
+                return state[startId] == STATE_IN_CYCLE
+            }
+            val node = folders[currId]
+            if (node == null) {
+                for (i in 0 until path.size) state[path[i]] = STATE_NOT_IN_CYCLE
+                return false
+            }
+            state[currId] = STATE_VISITING
+            path.add(currId)
+            val parent = node.parentId
+            if (parent == null || parent == Uuid.ZERO) {
+                for (i in 0 until path.size) state[path[i]] = STATE_NOT_IN_CYCLE
+                return false
+            }
+            currId = parent
+        }
+        return false
     }
 
     /**

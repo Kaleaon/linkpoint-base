@@ -1,5 +1,7 @@
 package app.linkpoint.core.cmdline
 
+import app.linkpoint.core.io.KeyValueSettingsParser
+
 /**
  * CmdLine (U-65, design §14) — the CORE half: the chat bar as a command
  * line, ported as a concept from Firestorm 7.2.5's `chatbar_as_cmdline`
@@ -274,15 +276,9 @@ data class CmdLineSettings(
         fun parse(text: String): CmdLineSettings {
             var enabled = true
             val words = CmdLine.Command.entries.associate { it.name to it.defaultWord }.toMutableMap()
-            for (rawLine in text.lines()) {
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith("#")) continue
-                val eq = line.indexOf('=')
-                if (eq < 0) continue
-                val key = line.substring(0, eq).trim()
-                val value = line.substring(eq + 1).trim()
+            KeyValueSettingsParser.forEachEntry(text) { key, value ->
                 when {
-                    key == "enabled" -> enabled = value.lowercase() == "true" || value == "1"
+                    key == "enabled" -> enabled = KeyValueSettingsParser.parseBooleanOrNull(value) == true
                     key.startsWith("word.") -> {
                         val id = key.removePrefix("word.")
                         if (id in words) words[id] = value

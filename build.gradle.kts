@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     kotlin("multiplatform") version "2.4.21"
     kotlin("plugin.serialization") version "2.4.21"
@@ -9,8 +11,16 @@ version = "0.1.0"
 
 kotlin {
     // Android — consumed directly by Linkpoint-Android (Kotlin / Compose).
-    androidTarget()
-    jvm()
+    androidTarget {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
+    jvm {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
 
     // Apple family — Kotlin/Native frameworks.
     // Consumed by Linkpoint-Apple (iOS) and linkpoint-mac (macOS).
@@ -22,31 +32,20 @@ kotlin {
     // Desktop native — Kotlin/Native shared libraries with a C ABI.
     // Consumed by linkpoint-pc (Windows) and linkpoint-linux.
     mingwX64()
-    listOf(
-        linuxX64() to listOf("/usr/include/x86_64-linux-gnu/curl", "/usr/include/curl"),
-        linuxArm64() to listOf("/usr/include/aarch64-linux-gnu/curl", "/usr/include/curl"),
-    ).forEach { (target, headerCandidates) ->
-        val stagedIncludeRoot = layout.buildDirectory.dir("cinterop/libcurl-include-${target.name}")
-        val stageHeadersTask = tasks.register<Sync>("stageLibcurlHeaders${target.name.replaceFirstChar { it.uppercase() }}") {
-            // Stage only the curl/ header directory into an isolated include root so
-            // Debian/Ubuntu multiarch dirs (e.g. /usr/include/x86_64-linux-gnu) do not
-            // expose host sys/cdefs.h headers that conflict with Kotlin/Native's sysroot.
-            val sourceCurlDir = headerCandidates.map(::file).firstOrNull { it.isDirectory }
-            if (sourceCurlDir != null) {
-                from(sourceCurlDir) {
-                    into("curl")
-                }
-            }
-            into(stagedIncludeRoot)
+    listOf(linuxX64(), linuxArm64()).forEach { target ->
+        val multiarchInclude = when (target.name) {
+            "linuxX64" -> "/usr/include/x86_64-linux-gnu"
+            "linuxArm64" -> "/usr/include/aarch64-linux-gnu"
+            else -> null
         }
         target.compilations.getByName("main") {
             cinterops {
                 val libcurl by creating {
                     defFile(project.file("src/linuxMain/nativeInterop/cinterop/libcurl.def"))
-                    includeDirs(stagedIncludeRoot.get().asFile)
-                }
-                tasks.named(libcurl.interopProcessingTaskName) {
-                    dependsOn(stageHeadersTask)
+                    if (multiarchInclude != null) {
+                        compilerOpts("-idirafter", multiarchInclude)
+                    }
+                    compilerOpts("-idirafter", "/usr/include")
                 }
             }
         }
@@ -171,10 +170,10 @@ kotlin {
             // Seam #8 (docs/CONCURRENCY-SEAM-DESIGN.md): explicit atomic
             // classes + locks only; no atomicfu Gradle plugin.
             implementation("org.jetbrains.kotlinx:atomicfu:0.29.0")
-            // Seam #7 (docs/DATETIME-SEAM-DESIGN.md): instants in
-            // commonMain; 0.6.2 is the last stable of the designed
-            // API line (0.7+ re-bases on kotlin.time stdlib types).
-            implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.6.2")
+            // Seam #7 (docs/DATETIME-SEAM-DESIGN.md): wall Clock and Instant
+            // come from kotlin.time stdlib; kotlinx-datetime 0.8.0 provides
+            // UTC LocalDateTime conversions (TimeZone.UTC / toLocalDateTime).
+            implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.8.1")
             // The migrated core uses kotlinx.serialization.json (was an
             // `api` dependency of the Android core module).
@@ -195,6 +194,52 @@ kotlin {
 android {
     namespace = "app.linkpoint.base"
     compileSdk = 34
+
+    defaultConfig {
+        minSdk = 21
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+val verifyCommonTestImports by tasks.registering {
+    group = "verification"
+    description = "Fails if any file in src/commonTest imports org.junit.* or java.*."
+    val commonTestDir = layout.projectDirectory.dir("src/commonTest")
+    inputs.dir(commonTestDir)
+    doLast {
+        val forbiddenImport = Regex("""^\s*import\s+(org\.junit|java)\.""")
+        val violations = mutableListOf<String>()
+        commonTestDir.asFileTree.matching { include("**/*.kt") }.files.sorted().forEach { file ->
+            file.readLines().forEachIndexed { index, line ->
+                if (forbiddenImport.containsMatchIn(line)) {
+                    val relPath = file.relativeTo(project.projectDir).path
+                    violations += "$relPath:${index + 1}: ${line.trim()}"
+                }
+            }
+        }
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "Forbidden JVM-only imports found in src/commonTest (use kotlin.test.* instead):\n" +
+                    violations.joinToString("\n"),
+            )
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(verifyCommonTestImports)
+}
+
+tasks.matching {
+    it.name.startsWith("compileTestKotlin") ||
+        it.name == "compileDebugUnitTestKotlinAndroid" ||
+        it.name == "compileReleaseUnitTestKotlinAndroid"
+}.configureEach {
+    dependsOn(verifyCommonTestImports)
 }
 
 // Stage commonMain/resources beside native test executables so native
