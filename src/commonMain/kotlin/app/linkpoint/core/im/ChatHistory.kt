@@ -7,9 +7,10 @@ import app.linkpoint.core.model.ChatEntry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 
 /**
@@ -219,7 +220,7 @@ public fun normalizeCreatedAt(text: String): String? {
     val instant = runCatching { Instant.parse(withOffset) }.getOrNull() ?: return null
     val dt: LocalDateTime = instant.toLocalDateTime(TimeZone.UTC)
     fun two(n: Int): String = n.toString().padStart(2, '0')
-    return "${dt.year}-${two(dt.monthNumber)}-${two(dt.dayOfMonth)}T${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}Z"
+    return "${dt.year}-${two(dt.month.number)}-${two(dt.day)}T${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}Z"
 }
 
 /** Unix seconds for a service `created_at` value, or null when it does not normalize. */

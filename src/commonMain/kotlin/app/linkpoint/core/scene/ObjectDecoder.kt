@@ -50,8 +50,8 @@ object ObjectDecoder {
             val localId = r.u32(); val state = r.u8()
             val fullId = r.uuid(); r.u32()
             val pcode = r.u8(); r.u8(); r.u8()
-            val scale = vec(r.vec3())
-            val motion = r.bin1()
+            val scale = Vec3(r.f32(), r.f32(), r.f32())
+            val motionLen = r.u8(); val motionStart = r.sliceStart(motionLen)
             val parent = r.u32()
             val flags = r.u32()
             val pathCurve = r.u8(); val profileCurve = r.u8()
@@ -62,16 +62,31 @@ object ObjectDecoder {
             val taperX = r.u8().toByte().toInt(); val taperY = r.u8().toByte().toInt()
             val revolutions = r.u8(); val skew = r.u8().toByte().toInt()
             val profileBegin = r.u16(); val profileEnd = r.u16(); val hollow = r.u16()
-            val te = r.bin2(); r.bin1() // texture entry, texture animation
-            r.bin2(); r.bin2()          // name values, data
-            val text = r.str1(); r.bytes(4); r.str1() // text, text colour, media url
-            val ps = r.bin1()
-            val extra = r.bin1()
+            val teLen = r.u16(); val teStart = r.sliceStart(teLen)
+            r.skip(r.u8())              // texture animation
+            r.skip(r.u16()); r.skip(r.u16()) // name values, data
+            val text = r.str1(); r.skip(4); r.skip(r.u8()) // text, text colour, media url
+            val psLen = r.u8(); val psStart = r.sliceStart(psLen)
+            val extraLen = r.u8(); val extraStart = r.sliceStart(extraLen)
             val soundId = r.uuid(); val soundOwner = r.uuid(); val soundGain = r.f32(); val soundFlags = r.u8(); val soundRadius = r.f32()
-            r.u8(); r.vec3(); r.vec3()                    // joint
+            r.u8(); r.skip(24)          // joint
 
-            val (pos, rot) = motionBlock(motion)
-            val ex = parseExtra(extra)
+            var pos: Vec3? = null
+            var rot: Quat? = null
+            if (motionLen == 76 || motionLen == 60) {
+                val c = Bytes(body, motionStart, motionStart + motionLen)
+                if (motionLen == 76) c.skip(16)
+                pos = Vec3(c.f32(), c.f32(), c.f32())
+                c.skip(24)
+                rot = Quat.fromPacked(c.f32(), c.f32(), c.f32())
+            } else if (motionLen == 48 || motionLen == 32) {
+                val c = Bytes(body, motionStart, motionStart + motionLen)
+                if (motionLen == 48) c.skip(16)
+                pos = Vec3(c.u16f(-128f, 384f), c.u16f(-128f, 384f), c.u16f(-256f, 768f))
+                c.skip(12)
+                rot = Quat(c.u16f(-1f, 1f), c.u16f(-1f, 1f), c.u16f(-1f, 1f), c.u16f(-1f, 1f))
+            }
+            val ex = if (extraLen == 0) EMPTY_EXTRA else parseExtraAt(Bytes(body, extraStart, extraStart + extraLen))
             out += ObjectChange.Full(
                 SimObject(
                     localId = localId, fullId = fullId, parentId = parent, pcode = pcode, state = state, scale = scale,
@@ -84,9 +99,9 @@ object ObjectDecoder {
                         taperX * 0.01f, taperY * 0.01f, revolutions * 0.015f + 1f, skew * 0.01f,
                         profileBegin * CUT, (50000 - profileEnd) * CUT, hollow * CUT,
                     ),
-                    textures = TextureEntry.parse(te), materialIds = ex.materialIds, sculpt = ex.sculpt, hasFlexible = ex.flexible,
+                    textures = TextureEntry.parse(body, teStart, teLen), materialIds = ex.materialIds, sculpt = ex.sculpt, hasFlexible = ex.flexible,
                     hasLight = ex.hasLight, extendedMeshFlags = ex.extendedMeshFlags,
-                    text = text.ifEmpty { null }, particles = if (ps.isNotEmpty()) ParticleParams.parse(ps)?.takeIf { !it.isNull } else null,
+                    text = text.ifEmpty { null }, particles = if (psLen > 0) ParticleParams.parse(body, psStart, psStart + psLen)?.takeIf { !it.isNull } else null,
                     updateFlags = flags,
                     sound = sound(soundId, soundGain, soundFlags, soundRadius, soundOwner),
                 ),
@@ -101,16 +116,16 @@ object ObjectDecoder {
         val n = r.u8()
         val out = ArrayList<ObjectChange>(n)
         repeat(n) {
-            val d = r.bin1()
-            val te = r.bin2()
-            val c = Bytes(d)
+            val dLen = r.u8(); val dStart = r.sliceStart(dLen)
+            val teLen = r.u16(); val teStart = r.sliceStart(teLen)
+            val c = Bytes(body, dStart, dStart + dLen)
             val localId = c.u32(); c.u8()
             val avatar = c.u8() != 0
             if (avatar) c.skip(16)
             val pos = Vec3(c.f32(), c.f32(), c.f32())
             c.skip(6) // velocity: 3 x u16 compressed
             val rot = Quat(c.u16f(-1f, 1f), c.u16f(-1f, 1f), c.u16f(-1f, 1f), c.u16f(-1f, 1f))
-            val tex = if (te.size > 4) TextureEntry.parse(te, 4, te.size - 4) else null
+            val tex = if (teLen > 4) TextureEntry.parse(body, teStart + 4, teLen - 4) else null
             out += ObjectChange.Motion(localId, pos, rot, avatar, tex)
         }
         return out
@@ -123,14 +138,14 @@ object ObjectDecoder {
         val out = ArrayList<ObjectChange>(n)
         repeat(n) {
             val updateFlags = r.u32()
-            val data = r.bin2()
-            parseCompressed(data, updateFlags)?.let { out += ObjectChange.Full(it) }
+            val dataLen = r.u16(); val dataStart = r.sliceStart(dataLen)
+            parseCompressed(body, dataStart, dataStart + dataLen, updateFlags)?.let { out += ObjectChange.Full(it) }
         }
         return out
     }
 
-    private fun parseCompressed(d: ByteArray, updateFlags: Long): SimObject? {
-        val c = Bytes(d)
+    private fun parseCompressed(d: ByteArray, start: Int, end: Int, updateFlags: Long): SimObject? {
+        val c = Bytes(d, start, end)
         try {
             val fullId = c.uuid()
             val localId = c.u32()
@@ -150,6 +165,7 @@ object ObjectDecoder {
             var particles: ParticleParams? = null
             if (flags and 0x08 != 0L) {
                 // The legacy particle form: always the bare 86-byte block.
+                if (ParticleParams.LEGACY_SIZE > end - c.pos) throw IndexOutOfBoundsException()
                 particles = ParticleParams.parse(d, c.pos, c.pos + ParticleParams.LEGACY_SIZE)?.takeIf { !it.isNull }
                 c.skip(ParticleParams.LEGACY_SIZE)
             }
@@ -167,7 +183,8 @@ object ObjectDecoder {
             val profileCurve = c.u8()
             val pb = c.u16(); val pe = c.u16(); val ph = c.u16()
             val teLen = c.u32().toInt()
-            val te = TextureEntry.parse(d, c.pos, minOf(teLen, d.size - c.pos))
+            if (teLen < 0 || teLen > end - c.pos) throw IndexOutOfBoundsException()
+            val te = TextureEntry.parse(d, c.pos, teLen)
             c.skip(teLen)
             // The texture-animation block (never decoded in this core) sits
             // between the texture entry and the newer particle form.
@@ -179,10 +196,10 @@ object ObjectDecoder {
                 // replaces the legacy form when both are sent.
                 val psStart = c.pos
                 val sysSize = c.u32().toInt()
-                if (sysSize == ParticleParams.SYS_SIZE && psStart + 4 + sysSize + 4 <= d.size) {
+                if (sysSize == ParticleParams.SYS_SIZE && psStart + 4 + sysSize + 4 <= end) {
                     val dataSize = c.s32At(psStart + 4 + sysSize)
                     val total = 4 + sysSize + 4 + dataSize
-                    if (dataSize >= 0 && total <= ParticleParams.MAX_SIZE && psStart + total <= d.size) {
+                    if (dataSize >= 0 && total <= ParticleParams.MAX_SIZE && psStart + total <= end) {
                         ParticleParams.parse(d, psStart, psStart + total)?.takeIf { !it.isNull }?.let { particles = it }
                     }
                 }
@@ -218,7 +235,7 @@ object ObjectDecoder {
         val extendedMeshFlags: Long = 0,
     )
 
-    private fun parseExtra(b: ByteArray): Extra = if (b.isEmpty()) Extra(null, false) else parseExtraAt(Bytes(b))
+    private val EMPTY_EXTRA = Extra(null, false)
 
     private fun parseExtraAt(c: Bytes): Extra {
         var sculpt: SculptInfo? = null
@@ -230,6 +247,7 @@ object ObjectDecoder {
         repeat(count) {
             val type = c.u16()
             val len = c.u32().toInt()
+            val remaining = c.end - c.pos
             when (type) {
                 0x10 -> flexible = true
                 // ExtraParamType.Light (LibreMetaverse EnumsPrimitive.cs):
@@ -237,17 +255,17 @@ object ObjectDecoder {
                 // (the light's parameters live in the block), only the
                 // presence, which is what the render-cost path needs.
                 0x20 -> hasLight = true
-                0x30, 0x60 -> if (len >= 17) { val at = c.pos; sculpt = SculptInfo(c.uuidAt(at), c.byteAt(at + 16)) }
+                0x30, 0x60 -> if (len >= 17 && len <= remaining) { val at = c.pos; sculpt = SculptInfo(c.uuidAt(at), c.byteAt(at + 16)) }
                 // Extended-mesh params (U-58, `LLExtendedMeshParams`,
                 // llprimitive.cpp @ cf586871:2273-2285): a single U32
                 // "flags", packed little-endian (`htolememcpy`,
                 // lldatapacker.cpp:446-469). Bit 0 is the animesh flag.
                 // A short or lying payload drops the block, not the object.
-                0x70 -> if (len >= 4 && c.pos + len <= c.d.size) { extendedMeshFlags = c.u32At(c.pos) }
+                0x70 -> if (len >= 4 && len <= remaining) { extendedMeshFlags = c.u32At(c.pos) }
                 // Per-face base material ids (LLRenderMaterialParams:
                 // U8 count + sparse (U8 te_idx, UUID) pairs, max 14).
                 // A short or lying payload drops the block, not the object.
-                0x80 -> if (len >= 1 && c.pos + len <= c.d.size) {
+                0x80 -> if (len >= 1 && len <= remaining) {
                     materialIds = runCatching { parseRenderMaterialParams(c.d.copyOfRange(c.pos, c.pos + len)) }.getOrElse { emptyMap() }
                 }
             }
@@ -255,49 +273,37 @@ object ObjectDecoder {
             // clamp the skip to the section's remaining bytes (a
             // short length skips exactly its payload; a lying or
             // negative one abandons the rest of the section).
-            val remaining = c.d.size - c.pos
             c.skip(if (len < 0 || len > remaining) remaining else len)
         }
         return Extra(sculpt, flexible, materialIds, hasLight, extendedMeshFlags)
     }
 
-    private fun motionBlock(m: ByteArray): Pair<Vec3?, Quat?> {
-        val c = Bytes(m)
-        return when (m.size) {
-            76, 60 -> {
-                if (m.size == 76) c.skip(16)
-                val p = Vec3(c.f32(), c.f32(), c.f32())
-                c.skip(24)
-                p to Quat.fromPacked(c.f32(), c.f32(), c.f32())
-            }
-            48, 32 -> {
-                if (m.size == 48) c.skip(16)
-                val p = Vec3(c.u16f(-128f, 384f), c.u16f(-128f, 384f), c.u16f(-256f, 768f))
-                c.skip(12)
-                p to Quat(c.u16f(-1f, 1f), c.u16f(-1f, 1f), c.u16f(-1f, 1f), c.u16f(-1f, 1f))
-            }
-            else -> null to null
+    /** Little-endian cursor over a bounded slice `[start, end)` of a byte array. */
+    private class Bytes(val d: ByteArray, start: Int = 0, val end: Int = d.size) {
+        var pos = start
+        fun u8(): Int {
+            if (pos >= end) throw IndexOutOfBoundsException()
+            return d[pos++].toInt() and 0xFF
         }
-    }
-
-    private fun vec(v: FloatArray) = Vec3(v[0], v[1], v[2])
-
-    /** Little-endian cursor over a byte array. */
-    private class Bytes(val d: ByteArray) {
-        var pos = 0
-        fun u8(): Int = d[pos++].toInt() and 0xFF
-        fun s8(): Int = d[pos++].toInt()
-        fun byteAt(i: Int): Int = d[i].toInt() and 0xFF
+        fun s8(): Int {
+            if (pos >= end) throw IndexOutOfBoundsException()
+            return d[pos++].toInt()
+        }
+        fun byteAt(i: Int): Int {
+            if (i < 0 || i >= end) throw IndexOutOfBoundsException()
+            return d[i].toInt() and 0xFF
+        }
         fun u16(): Int = u8() or (u8() shl 8)
         fun u32(): Long = u16().toLong() or (u16().toLong() shl 16)
         /** Little-endian U32 at an absolute position (the 0x70 branch reads without moving the cursor). */
         fun u32At(p: Int): Long = (byteAt(p).toLong() or (byteAt(p + 1).toLong() shl 8) or (byteAt(p + 2).toLong() shl 16) or (byteAt(p + 3).toLong() shl 24))
         fun s32At(p: Int): Int = (byteAt(p) or (byteAt(p + 1) shl 8) or (byteAt(p + 2) shl 16) or (byteAt(p + 3) shl 24))
         fun f32(): Float = Float.fromBits(u32().toInt())
-        fun skip(n: Int) { if (n < 0 || pos + n > d.size) throw IndexOutOfBoundsException(); pos += n }
+        fun skip(n: Int) { if (n < 0 || n > end - pos) throw IndexOutOfBoundsException(); pos += n }
         fun u16f(lo: Float, hi: Float): Float = u16() / 65535f * (hi - lo) + lo
         fun uuid(): Uuid { val u = uuidAt(pos); pos += 16; return u }
         fun uuidAt(p: Int): Uuid {
+            if (p < 0 || p > end - 16) throw IndexOutOfBoundsException()
             var msb = 0L; var lsb = 0L
             for (i in 0 until 8) msb = (msb shl 8) or (d[p + i].toLong() and 0xFF)
             for (i in 8 until 16) lsb = (lsb shl 8) or (d[p + i].toLong() and 0xFF)
@@ -305,7 +311,8 @@ object ObjectDecoder {
         }
         fun cstring(): String {
             val start = pos
-            while (d[pos].toInt() != 0) pos++
+            while (pos < end && d[pos].toInt() != 0) pos++
+            if (pos >= end) throw IndexOutOfBoundsException()
             val s = d.decodeToString(start, pos)
             pos++
             return s

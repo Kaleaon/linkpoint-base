@@ -1,6 +1,6 @@
 package app.linkpoint.core.scene
 
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 
 /**
  * The Director playback clock (§14 U-66 (15)): the wall clock the

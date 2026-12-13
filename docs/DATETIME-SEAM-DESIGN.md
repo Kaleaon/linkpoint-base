@@ -99,18 +99,16 @@ clock. No expect/actual, no hand-rolled calendar code.**
   lengths the core never exercises. The library is JetBrains —
   the core's `commonMain` dependencies stay JetBrains-only (the
   posture that ruled out Ktor in seam #3).
-- **Version pin, verified at landing** (both drafts left this
-  open — the browser harness was E2BIG-down): Maven Central
-  metadata fetched 2026-11-28 lists the line up to 0.8.0, but
-  0.7+ re-bases the API on `kotlin.time` stdlib types and renames
-  the `LocalDateTime` fields — a different surface than both
-  drafts specify (upstream ships `-0.6.x-compat` variants
-  acknowledging the split). **0.6.2 is the last stable of the
-  designed API line** and the Windows draft's known-compatible
-  line for Kotlin 2.4. The `kotlinx-datetime-jvm-0.6.2.jar`
-  artifact was fetched from Maven Central and its SHA-1 matches
-  the published checksum (`f177b43c…`). Adopting the 0.7+/0.8
-  API is a future deliberate step, not a silent upgrade.
+- **Version pin, updated to 0.8.0:** Initial landing (2026-11-28)
+  pinned `0.6.2` while `0.7+` re-based `Clock` and `Instant` onto
+  `kotlin.time` stdlib types and renamed `LocalDateTime` fields
+  (`monthNumber` → `month.number`, `dayOfMonth` → `day`). That
+  deliberate migration is now complete: all `Clock` and `Instant`
+  sites (including the public `IcsEvent` / `Ics.date` API) use
+  stdlib `kotlin.time`, and `build.gradle.kts` pins
+  `org.jetbrains.kotlinx:kotlinx-datetime:0.8.0` as an
+  `implementation` dependency strictly for `TimeZone.UTC` and
+  `toLocalDateTime` conversions.
 - The monotonic half needs no library: `kotlin.time.TimeSource`
   is stdlib and exists on every target.
 
@@ -258,12 +256,13 @@ rather than silently shifting every calendar notice by a timezone.
 Landed as designed, with the §3 reconciliations. Claim commit
 landed this doc + the WORK-QUEUE claim first, per the pattern.
 
-**Dependency.** `kotlinx-datetime:0.6.2` declared in
-`build.gradle.kts` commonMain; the JVM jar sits in `build-jars/`
-(SHA-1 `f177b43c…`, matching Maven Central's published checksum,
-fetched at landing). Maven Central metadata at landing listed
-the line up to 0.8.0; §3 records why the designed API line's
-last stable (0.6.2) is the pin.
+**Dependency.** Initially landed on `kotlinx-datetime:0.6.2`
+(SHA-1 `f177b43c…` in `build-jars/`); subsequently migrated directly
+to `kotlin.time` (`Clock`, `Instant`) and `kotlinx-datetime:0.8.0`
+as an `implementation` dependency in `build.gradle.kts` `commonMain`,
+replacing `monthNumber`/`dayOfMonth` with `month.number`/`day` in
+`Ics.kt` and `ChatHistory.kt` and removing the public
+`kotlinx.datetime.Instant` leak from `IcsEvent` and `Ics.date`.
 
 **Moved to commonMain** (all `git mv`, edits only as listed):
 

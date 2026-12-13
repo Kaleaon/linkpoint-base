@@ -3,7 +3,7 @@ package app.linkpoint.core.diagnostics
 import app.linkpoint.core.net.Http
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import kotlin.random.Random
 
 /**

@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     kotlin("multiplatform") version "2.4.21"
     kotlin("plugin.serialization") version "2.4.21"
@@ -9,8 +11,16 @@ version = "0.1.0"
 
 kotlin {
     // Android — consumed directly by Linkpoint-Android (Kotlin / Compose).
-    androidTarget()
-    jvm()
+    androidTarget {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
+    jvm {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
 
     // Apple family — Kotlin/Native frameworks.
     // Consumed by Linkpoint-Apple (iOS) and linkpoint-mac (macOS).
@@ -106,6 +116,9 @@ kotlin {
         val linuxMain by creating {
             dependsOn(posixMain)
         }
+        val mingwMain by creating {
+            dependsOn(nativeMain)
+        }
         // Without the default hierarchy template applying, the per-target
         // leaf sets would depend only on commonMain and never see the
         // nativeMain/posixMain/appleMain chain (and its actuals). Wire each
@@ -129,17 +142,17 @@ kotlin {
             dependsOn(linuxMain)
         }
         val mingwX64Main by getting {
-            dependsOn(nativeMain)
+            dependsOn(mingwMain)
         }
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
             // Seam #8 (docs/CONCURRENCY-SEAM-DESIGN.md): explicit atomic
             // classes + locks only; no atomicfu Gradle plugin.
             implementation("org.jetbrains.kotlinx:atomicfu:0.29.0")
-            // Seam #7 (docs/DATETIME-SEAM-DESIGN.md): instants in
-            // commonMain; 0.6.2 is the last stable of the designed
-            // API line (0.7+ re-bases on kotlin.time stdlib types).
-            implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.6.2")
+            // Seam #7 (docs/DATETIME-SEAM-DESIGN.md): wall Clock and Instant
+            // come from kotlin.time stdlib; kotlinx-datetime 0.8.0 provides
+            // UTC LocalDateTime conversions (TimeZone.UTC / toLocalDateTime).
+            implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.8.1")
             // The migrated core uses kotlinx.serialization.json (was an
             // `api` dependency of the Android core module).
@@ -160,6 +173,15 @@ kotlin {
 android {
     namespace = "app.linkpoint.base"
     compileSdk = 34
+
+    defaultConfig {
+        minSdk = 21
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
 }
 
 // The migrated core suite is JUnit 4 (it ran under useJUnit() in
