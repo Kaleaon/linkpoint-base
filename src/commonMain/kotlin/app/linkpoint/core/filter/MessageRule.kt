@@ -1,6 +1,8 @@
 package app.linkpoint.core.filter
 
 import app.linkpoint.base.Uuid
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 /**
  * Omnifilter + CmdLine (U-65, design §14) — the CORE half: the message-rule
@@ -227,6 +229,334 @@ data class MessageHaystack(
  * First enabled rule in user order wins ([order], stable).
  */
 object MessageRuleEngine {
+    /** Maximum allowed length of a regex pattern in Omnifilter rules. */
+    const val MAX_REGEX_PATTERN_LENGTH = 256
+
+    /** Maximum character accesses permitted during a single regex match/search. */
+    const val MAX_REGEX_STEPS = 100_000
+
+    /** Maximum haystack slice length evaluated by a regex rule. */
+    const val MAX_REGEX_HAYSTACK_LENGTH = 16_384
+
+    private const val MAX_REGEX_GROUP_DEPTH = 16
+    private const val MAX_REGEX_QUANTIFIER_BOUND = 100
+    private const val MAX_REGEX_VARIABLE_OUTER_BOUND = 4
+    private const val MAX_REGEX_CACHE_SIZE = 256
+
+    private data class RegexCacheKey(val needle: String, val caseInsensitive: Boolean)
+
+    private val regexCacheLock = SynchronizedObject()
+    private val regexCache = LinkedHashMap<RegexCacheKey, Regex>()
+
+    private class RegexStepLimitExceededException : RuntimeException()
+
+    private class StepCounter(private val limit: Int) {
+        private var steps = 0
+
+        fun tick(amount: Int = 1) {
+            steps += amount
+            if (steps > limit) throw RegexStepLimitExceededException()
+        }
+    }
+
+    private class BoundedCharSequence(
+        private val delegate: CharSequence,
+        private val counter: StepCounter,
+    ) : CharSequence {
+        override val length: Int get() = delegate.length
+
+        override fun get(index: Int): Char {
+            counter.tick()
+            return delegate[index]
+        }
+
+        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence {
+            counter.tick()
+            return BoundedCharSequence(delegate.subSequence(startIndex, endIndex), counter)
+        }
+
+        override fun toString(): String {
+            counter.tick(delegate.length.coerceAtLeast(1))
+            return delegate.toString()
+        }
+    }
+
+    private enum class AtomKind { NONE, SIMPLE, GROUP }
+
+    private class GroupFrame(
+        var hasUnboundedQuantifier: Boolean = false,
+        var hasVariableQuantifier: Boolean = false,
+    )
+
+    private data class QuantifierRange(val min: Int, val max: Int?, val endIndex: Int)
+
+    /**
+     * Returns true if [pattern] satisfies Omnifilter's static regex safety
+     * checks: bounded length, no backreferences, no nested/chained quantifiers
+     * (including repeated wildcard groups such as `(.*a){25}`), bounded
+     * quantifier counts, and balanced groups/character classes.
+     */
+    fun isSafeRegex(pattern: String): Boolean {
+        if (pattern.length > MAX_REGEX_PATTERN_LENGTH) return false
+
+        val len = pattern.length
+        val frames = ArrayDeque<GroupFrame>()
+        frames.addLast(GroupFrame())
+        var lastAtom = AtomKind.NONE
+        var lastClosedGroup: GroupFrame? = null
+        var lastWasQuantifier = false
+        var i = 0
+
+        while (i < len) {
+            val c = pattern[i]
+            when (c) {
+                '\\' -> {
+                    if (i + 1 >= len) return false
+                    val next = pattern[i + 1]
+                    when {
+                        next == 'Q' -> {
+                            val endQuote = pattern.indexOf("\\E", startIndex = i + 2)
+                            i = if (endQuote >= 0) endQuote + 2 else len
+                        }
+                        next in '1'..'9' || next == 'k' -> return false
+                        next == 'p' || next == 'P' -> {
+                            i += 2
+                            if (i < len && pattern[i] == '{') {
+                                val closeBrace = pattern.indexOf('}', startIndex = i + 1)
+                                if (closeBrace < 0) return false
+                                i = closeBrace + 1
+                            }
+                        }
+                        else -> i += 2
+                    }
+                    lastAtom = AtomKind.SIMPLE
+                    lastClosedGroup = null
+                    lastWasQuantifier = false
+                }
+                '[' -> {
+                    i++
+                    if (i < len && pattern[i] == '^') i++
+                    if (i < len && pattern[i] == ']') i++
+                    var closed = false
+                    while (i < len) {
+                        when (pattern[i]) {
+                            '\\' -> {
+                                if (i + 1 >= len) return false
+                                i += 2
+                            }
+                            ']' -> {
+                                closed = true
+                                i++
+                                break
+                            }
+                            else -> i++
+                        }
+                    }
+                    if (!closed) return false
+                    lastAtom = AtomKind.SIMPLE
+                    lastClosedGroup = null
+                    lastWasQuantifier = false
+                }
+                '(' -> {
+                    if (i + 2 < len && pattern[i + 1] == '?' && pattern[i + 2] == '#') {
+                        val closeComment = pattern.indexOf(')', startIndex = i + 3)
+                        if (closeComment < 0) return false
+                        i = closeComment + 1
+                        continue
+                    }
+                    if (frames.size > MAX_REGEX_GROUP_DEPTH) return false
+                    frames.addLast(GroupFrame())
+                    i++
+                    if (i < len && pattern[i] == '?') {
+                        i++
+                        if (i >= len) return false
+                        when (pattern[i]) {
+                            ':', '=', '!', '>' -> i++
+                            '<' -> {
+                                i++
+                                if (i >= len) return false
+                                if (pattern[i] == '=' || pattern[i] == '!') {
+                                    i++
+                                } else {
+                                    val closeName = pattern.indexOf('>', startIndex = i)
+                                    if (closeName < 0) return false
+                                    i = closeName + 1
+                                }
+                            }
+                            else -> {
+                                // Inline flags like (?i) or (?i:...)
+                                while (i < len && (pattern[i].isLetter() || pattern[i] == '-')) i++
+                                if (i < len && pattern[i] == ':') i++
+                            }
+                        }
+                    }
+                    lastAtom = AtomKind.NONE
+                    lastClosedGroup = null
+                    lastWasQuantifier = false
+                }
+                ')' -> {
+                    if (frames.size <= 1) return false
+                    val closed = frames.removeLast()
+                    val parent = frames.last()
+                    if (closed.hasUnboundedQuantifier) parent.hasUnboundedQuantifier = true
+                    if (closed.hasVariableQuantifier) parent.hasVariableQuantifier = true
+                    lastAtom = AtomKind.GROUP
+                    lastClosedGroup = closed
+                    lastWasQuantifier = false
+                    i++
+                }
+                '*', '+', '?' -> {
+                    if (c == '?' && lastWasQuantifier) {
+                        // Lazy quantifier modifier (*?, +?, ??, {m,n}?)
+                        lastWasQuantifier = false
+                        lastAtom = AtomKind.NONE
+                        lastClosedGroup = null
+                        i++
+                        continue
+                    }
+                    if (lastAtom == AtomKind.NONE) return false
+                    val min = if (c == '+') 1 else 0
+                    val max: Int? = if (c == '?') 1 else null
+                    if (!applyQuantifier(frames.last(), lastAtom, lastClosedGroup, min, max)) return false
+                    lastAtom = AtomKind.NONE
+                    lastClosedGroup = null
+                    lastWasQuantifier = true
+                    i++
+                }
+                '{' -> {
+                    val range = parseQuantifierRange(pattern, i)
+                    if (range == null) {
+                        // Literal '{' (not a numeric quantifier)
+                        lastAtom = AtomKind.SIMPLE
+                        lastClosedGroup = null
+                        lastWasQuantifier = false
+                        i++
+                    } else {
+                        if (lastAtom == AtomKind.NONE) return false
+                        if (range.min > MAX_REGEX_QUANTIFIER_BOUND) return false
+                        if (range.max != null && (range.max > MAX_REGEX_QUANTIFIER_BOUND || range.max < range.min)) {
+                            return false
+                        }
+                        if (!applyQuantifier(frames.last(), lastAtom, lastClosedGroup, range.min, range.max)) {
+                            return false
+                        }
+                        lastAtom = AtomKind.NONE
+                        lastClosedGroup = null
+                        lastWasQuantifier = true
+                        i = range.endIndex
+                    }
+                }
+                '|', '^', '$' -> {
+                    lastAtom = AtomKind.NONE
+                    lastClosedGroup = null
+                    lastWasQuantifier = false
+                    i++
+                }
+                else -> {
+                    lastAtom = AtomKind.SIMPLE
+                    lastClosedGroup = null
+                    lastWasQuantifier = false
+                    i++
+                }
+            }
+        }
+        return frames.size == 1
+    }
+
+    /** Returns true if all non-empty [FieldMatchKind.REGEX] fields on [rule] pass [isSafeRegex]. */
+    fun hasSafeRegexPatterns(rule: MessageRule): Boolean {
+        if (rule.senderMatch == FieldMatchKind.REGEX && rule.sender.isNotEmpty() && !isSafeRegex(rule.sender)) {
+            return false
+        }
+        if (rule.contentMatch == FieldMatchKind.REGEX && rule.content.isNotEmpty() && !isSafeRegex(rule.content)) {
+            return false
+        }
+        return true
+    }
+
+    private fun applyQuantifier(
+        currentFrame: GroupFrame,
+        lastAtom: AtomKind,
+        lastClosedGroup: GroupFrame?,
+        min: Int,
+        max: Int?,
+    ): Boolean {
+        val isUnbounded = max == null
+        val isRepeating = max == null || max > 1
+        if (lastAtom == AtomKind.GROUP && lastClosedGroup != null) {
+            if (lastClosedGroup.hasUnboundedQuantifier && isRepeating) return false
+            if (lastClosedGroup.hasVariableQuantifier &&
+                (isUnbounded || (max != null && max > MAX_REGEX_VARIABLE_OUTER_BOUND))
+            ) {
+                return false
+            }
+        }
+        if (isUnbounded) {
+            currentFrame.hasUnboundedQuantifier = true
+            currentFrame.hasVariableQuantifier = true
+        } else if (min != max) {
+            currentFrame.hasVariableQuantifier = true
+        }
+        return true
+    }
+
+    private fun parseQuantifierRange(pattern: String, start: Int): QuantifierRange? {
+        val len = pattern.length
+        var j = start + 1
+        if (j >= len || !pattern[j].isDigit()) return null
+        var min = 0
+        while (j < len && pattern[j].isDigit()) {
+            min = (min * 10 + (pattern[j] - '0')).coerceAtMost(MAX_REGEX_QUANTIFIER_BOUND + 1)
+            j++
+        }
+        if (j >= len) return null
+        if (pattern[j] == '}') {
+            return QuantifierRange(min, min, j + 1)
+        }
+        if (pattern[j] != ',') return null
+        j++
+        if (j >= len) return null
+        if (pattern[j] == '}') {
+            return QuantifierRange(min, null, j + 1)
+        }
+        if (!pattern[j].isDigit()) return null
+        var max = 0
+        while (j < len && pattern[j].isDigit()) {
+            max = (max * 10 + (pattern[j] - '0')).coerceAtMost(MAX_REGEX_QUANTIFIER_BOUND + 1)
+            j++
+        }
+        if (j >= len || pattern[j] != '}') return null
+        return QuantifierRange(min, max, j + 1)
+    }
+
+    private fun compileRegex(needle: String, caseInsensitive: Boolean): Regex? {
+        if (!isSafeRegex(needle)) return null
+        val key = RegexCacheKey(needle, caseInsensitive)
+        synchronized(regexCacheLock) {
+            regexCache[key]?.let { return it }
+        }
+        val compiled = runCatching {
+            if (caseInsensitive) Regex(needle, RegexOption.IGNORE_CASE) else Regex(needle)
+        }.getOrNull() ?: return null
+        synchronized(regexCacheLock) {
+            if (regexCache.size >= MAX_REGEX_CACHE_SIZE) {
+                val eldestKey = regexCache.keys.firstOrNull()
+                if (eldestKey != null) regexCache.remove(eldestKey)
+            }
+            regexCache[key] = compiled
+        }
+        return compiled
+    }
+
+    private fun boundedHaystack(haystack: String): CharSequence {
+        val slice = if (haystack.length > MAX_REGEX_HAYSTACK_LENGTH) {
+            haystack.substring(0, MAX_REGEX_HAYSTACK_LENGTH)
+        } else {
+            haystack
+        }
+        return BoundedCharSequence(slice, StepCounter(MAX_REGEX_STEPS))
+    }
+
     /** First enabled rule in user order that matches, or null. */
     fun match(rules: List<MessageRule>, haystack: MessageHaystack): MessageRule? {
         val ordered = rules.sortedBy { it.order }
@@ -251,10 +581,12 @@ object MessageRuleEngine {
     fun matchStrings(needle: String, haystack: String, kind: FieldMatchKind, caseInsensitive: Boolean): Boolean =
         when (kind) {
             FieldMatchKind.REGEX -> {
-                val regex = runCatching {
-                    if (caseInsensitive) Regex(needle, RegexOption.IGNORE_CASE) else Regex(needle)
-                }.getOrNull() ?: return false
-                regex.matches(haystack)
+                val regex = compileRegex(needle, caseInsensitive) ?: return false
+                try {
+                    regex.matches(boundedHaystack(haystack))
+                } catch (_: RegexStepLimitExceededException) {
+                    false
+                }
             }
             FieldMatchKind.SUBSTRING -> {
                 val n = if (caseInsensitive) needle.lowercase() else needle
@@ -272,10 +604,12 @@ object MessageRuleEngine {
     fun searchStrings(needle: String, haystack: String, kind: FieldMatchKind, caseInsensitive: Boolean): Boolean =
         when (kind) {
             FieldMatchKind.REGEX -> {
-                val regex = runCatching {
-                    if (caseInsensitive) Regex(needle, RegexOption.IGNORE_CASE) else Regex(needle)
-                }.getOrNull() ?: return false
-                regex.containsMatchIn(haystack)
+                val regex = compileRegex(needle, caseInsensitive) ?: return false
+                try {
+                    regex.containsMatchIn(boundedHaystack(haystack))
+                } catch (_: RegexStepLimitExceededException) {
+                    false
+                }
             }
             FieldMatchKind.SUBSTRING -> {
                 val n = if (caseInsensitive) needle.lowercase() else needle
