@@ -7,6 +7,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 /**
  * Omnifilter (U-65): the rule model + matcher test vectors — the 13
@@ -299,5 +301,111 @@ class OmnifilterTest {
         val parsed = OmnifilterNotecard.parse(withoutEnabled)
         assertNotNull(parsed)
         assertEquals(alice, parsed.rules.first().ownerId)
+    }
+
+    @Test fun safeRegexValidatorAcceptsLegitimatePatternsAndRejectsUnsafeOnes() {
+        // Legitimate patterns continue to pass.
+        assertTrue(MessageRuleEngine.isSafeRegex("Alice.*"))
+        assertTrue(MessageRuleEngine.isSafeRegex("^hello\\s+world$"))
+        assertTrue(MessageRuleEngine.isSafeRegex("(?i)buy.*?now"))
+        assertTrue(MessageRuleEngine.isSafeRegex("(\\d{1,3}\\.){3}\\d{1,3}"))
+        assertTrue(MessageRuleEngine.isSafeRegex("[a+*]+"))
+        assertTrue(MessageRuleEngine.isSafeRegex("\\p{L}+"))
+        assertTrue(MessageRuleEngine.isSafeRegex("a".repeat(MessageRuleEngine.MAX_REGEX_PATTERN_LENGTH)))
+
+        // Unsafe / ReDoS patterns are rejected.
+        assertFalse(MessageRuleEngine.isSafeRegex("(.*a){25}"))
+        assertFalse(MessageRuleEngine.isSafeRegex("(a+)+$"))
+        assertFalse(MessageRuleEngine.isSafeRegex("(a*)*"))
+        assertFalse(MessageRuleEngine.isSafeRegex("((a+)b){2}"))
+        assertFalse(MessageRuleEngine.isSafeRegex("(a?){25}a{25}"))
+        assertFalse(MessageRuleEngine.isSafeRegex("(a)\\1"))
+        assertFalse(MessageRuleEngine.isSafeRegex("(?<x>a)\\k<x>"))
+        assertFalse(MessageRuleEngine.isSafeRegex("a".repeat(MessageRuleEngine.MAX_REGEX_PATTERN_LENGTH + 1)))
+        assertFalse(MessageRuleEngine.isSafeRegex("a{101}"))
+        assertFalse(MessageRuleEngine.isSafeRegex("a**"))
+        assertFalse(MessageRuleEngine.isSafeRegex("(["))
+    }
+
+    @Test fun redosPatternsFailClosedWithinMilliseconds() {
+        val evilInput = "a".repeat(26) + "!"
+        val haystack = MessageHaystack("Resident", evilInput, null, null, MessageSourceType.LOCAL_CHAT)
+
+        val notecardXml = OmnifilterNotecard.serialize(
+            OmnifilterRuleSet(
+                "Evil",
+                listOf(rule(name = "redos", enabled = true, content = "(.*a){25}", contentMatch = FieldMatchKind.REGEX)),
+            ),
+        )
+        assertNull(OmnifilterNotecard.parse(notecardXml))
+
+        val mark = TimeSource.Monotonic.markNow()
+        val directRule = rule(name = "redos", enabled = true, content = "(.*a){25}", contentMatch = FieldMatchKind.REGEX)
+        assertNull(MessageRuleEngine.match(listOf(directRule), haystack))
+        assertFalse(MessageRuleEngine.matchStrings("(.*a){25}", evilInput, FieldMatchKind.REGEX, false))
+        assertFalse(MessageRuleEngine.searchStrings("(.*a){25}", evilInput, FieldMatchKind.REGEX, false))
+        assertFalse(MessageRuleEngine.matchStrings("(a+)+$", evilInput, FieldMatchKind.REGEX, false))
+        assertFalse(MessageRuleEngine.searchStrings("(a+)+$", evilInput, FieldMatchKind.REGEX, false))
+        assertTrue(mark.elapsedNow() < 50.milliseconds, "ReDoS evaluation took too long: ${mark.elapsedNow()}")
+    }
+
+    @Test fun runtimeStepLimitStopsBacktrackingPatternsThatPassStaticCheck() {
+        val adversarial = "a".repeat(40) + "!"
+        // Patterns without nested quantifiers can still backtrack heavily; the
+        // bounded CharSequence step limit must cut them off quickly.
+        assertTrue(MessageRuleEngine.isSafeRegex("(a|aa)+$"))
+        assertTrue(MessageRuleEngine.isSafeRegex("a+a+a+a+a+a+b"))
+
+        val mark = TimeSource.Monotonic.markNow()
+        assertFalse(MessageRuleEngine.matchStrings("(a|aa)+$", adversarial, FieldMatchKind.REGEX, false))
+        assertFalse(MessageRuleEngine.searchStrings("(a|aa)+$", adversarial, FieldMatchKind.REGEX, false))
+        assertFalse(MessageRuleEngine.matchStrings("a+a+a+a+a+a+b", adversarial, FieldMatchKind.REGEX, false))
+        assertFalse(MessageRuleEngine.searchStrings("a+a+a+a+a+a+b", adversarial, FieldMatchKind.REGEX, false))
+        assertTrue(mark.elapsedNow() < 50.milliseconds, "Bounded regex step cutoff took too long: ${mark.elapsedNow()}")
+    }
+
+    @Test fun longLegitimateChatMessageStillMatchesSimpleRegex() {
+        val longMessage = "hello ".repeat(500) + "target-token-42" + " world".repeat(500)
+        val r = rule(content = "target-token-\\d+", contentMatch = FieldMatchKind.REGEX)
+        assertTrue(MessageRuleEngine.matches(r, chatHaystack(content = longMessage)))
+    }
+
+    @Test fun notecardAndSettingsImportEnforceRegexSafety() {
+        val safeNotecard = OmnifilterNotecard.serialize(
+            OmnifilterRuleSet(
+                "Safe",
+                listOf(rule(name = "ok", enabled = true, sender = "Vendor.*", senderMatch = FieldMatchKind.REGEX)),
+            ),
+        )
+        val parsedSafe = OmnifilterNotecard.parse(safeNotecard)
+        assertNotNull(parsedSafe)
+        assertTrue(parsedSafe.rules.first().enabled)
+
+        val unsafeSenderNotecard = OmnifilterNotecard.serialize(
+            OmnifilterRuleSet(
+                "UnsafeSender",
+                listOf(rule(name = "bad", enabled = true, sender = "(a+)+$", senderMatch = FieldMatchKind.REGEX)),
+            ),
+        )
+        assertNull(OmnifilterNotecard.parse(unsafeSenderNotecard))
+
+        // Settings parsing stays tolerant: valid rules remain enabled, unsafe regex rules are disabled.
+        val settings = OmnifilterSettings(
+            enabled = true,
+            selectedRuleSet = "Default",
+            ruleSets = listOf(
+                OmnifilterRuleSet(
+                    "Default",
+                    listOf(
+                        rule(name = "safe", order = 0, enabled = true, content = "spam\\d+", contentMatch = FieldMatchKind.REGEX),
+                        rule(name = "unsafe", order = 1, enabled = true, content = "(.*a){25}", contentMatch = FieldMatchKind.REGEX),
+                    ),
+                ),
+            ),
+        )
+        val reloaded = OmnifilterSettings.parse(settings.serialize())
+        val byName = reloaded.selectedRules().associateBy { it.name }
+        assertTrue(byName.getValue("safe").enabled)
+        assertFalse(byName.getValue("unsafe").enabled)
     }
 }

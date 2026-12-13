@@ -11,10 +11,10 @@ import kotlinx.coroutines.launch
 import app.linkpoint.base.Uuid
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 
 // Seam #7 (docs/DATETIME-SEAM-DESIGN.md §4 rules 2 + 7): timestamps are
-// kotlinx-datetime Clock.System ISO strings and ids are the common
+// kotlin.time.Clock.System ISO strings and ids are the common
 // Uuid.random() — both keep the exact string shapes the java.time /
 // java.util versions produced. The retry queue's monitor is seam #8's
 // SynchronizedObject form (docs/CONCURRENCY-SEAM-DESIGN.md §3).

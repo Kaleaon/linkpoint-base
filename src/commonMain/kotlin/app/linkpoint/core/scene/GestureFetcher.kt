@@ -1,14 +1,14 @@
 package app.linkpoint.core.scene
 
-import app.linkpoint.base.Uuid
-import app.linkpoint.core.concurrent.SynchronizedMap
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.concurrent.SynchronizedMap
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 /**
  * Downloads gesture assets from the region's ViewerAsset capability
@@ -24,8 +24,15 @@ class GestureFetcher(
     private val capability: () -> String?,
     private val enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
+    maxIoConcurrent: Int = maxConcurrent,
+    maxDecodeConcurrent: Int = maxConcurrent,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val gate = Semaphore(maxConcurrent)
+    private val pipeline = AssetFetchPipeline(
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
+    )
     private val cache = SynchronizedMap<Uuid, Deferred<Result<Gesture>>>()
 
     /** The parsed gesture if it has arrived, null while pending, failed or unavailable. */
@@ -40,22 +47,19 @@ class GestureFetcher(
         if (!enabled()) return null
         cache[id]?.let { return it }
         val cap = capability() ?: return null
-        val job =
-            scope.async {
-                gate.withPermit {
-                    runCatching {
-                        val sep = if (cap.contains('?')) '&' else '?'
-                        val r =
-                            http.get(
-                                "$cap${sep}asset_id=$id",
-                                mapOf("Accept" to "application/octet-stream"),
-                                30_000,
-                            )
-                        if (!r.ok) throw HttpException("Gesture $id: HTTP ${r.status}", r.status)
-                        Gesture.parse(r.body) ?: throw HttpException("Gesture $id: not a valid v2 gesture asset")
-                    }
-                }
-            }
+        val job = scope.async {
+            pipeline.execute(
+                download = {
+                    val sep = if (cap.contains('?')) '&' else '?'
+                    val r = http.get("$cap${sep}asset_id=$id", mapOf("Accept" to "application/octet-stream"), 30_000)
+                    if (!r.ok) throw HttpException("Gesture $id: HTTP ${r.status}", r.status)
+                    r.body
+                },
+                decode = { body ->
+                    Gesture.parse(body) ?: throw HttpException("Gesture $id: not a valid v2 gesture asset")
+                },
+            )
+        }
         val prior = cache.putIfAbsent(id, job)
         if (prior != null) {
             job.cancel()
