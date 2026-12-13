@@ -1,8 +1,9 @@
 package app.linkpoint.core.tools
 
-import kotlinx.datetime.Clock
-import kotlinx.datetime.Instant
+import kotlin.time.Clock
+import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 
 /** Build an iCalendar (.ics) file for one event (RFC 5545), so a notice can go into any calendar app. */
@@ -30,8 +31,8 @@ object Ics {
         val d = t.toLocalDateTime(TimeZone.UTC)
         return buildString {
             append(d.year.toString().padStart(4, '0'))
-            append(d.monthNumber.toString().padStart(2, '0'))
-            append(d.dayOfMonth.toString().padStart(2, '0'))
+            append(d.month.number.toString().padStart(2, '0'))
+            append(d.day.toString().padStart(2, '0'))
             append('T')
             append(d.hour.toString().padStart(2, '0'))
             append(d.minute.toString().padStart(2, '0'))

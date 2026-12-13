@@ -1,6 +1,6 @@
 package app.linkpoint.core.tools
 
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
