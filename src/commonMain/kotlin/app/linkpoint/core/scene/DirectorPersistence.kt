@@ -150,11 +150,11 @@ object DirectorPersistence {
 
     private fun parseKeyframe(entry: Map<*, *>): DirectorKeyframe? {
         val id = entry["id"] as? String ?: Uuid.random().toString()
-        val time = num(entry["time"]) ?: return null
-        val position = (entry["position"] as? List<*>)?.let { vec3(it) } ?: return null
-        val rotation = (entry["rotation"] as? List<*>)?.let { vec4(it) } ?: return null
-        val fov = num(entry["fov"])?.toFloat() ?: CameraPreset.DEFAULT_FOV_RADIANS
-        val duration = num(entry["duration"]) ?: DirectorKeyframe.DEFAULT_SEGMENT_SECONDS
+        val time = llsdDouble(entry["time"]) ?: return null
+        val position = (entry["position"] as? List<*>)?.let { llsdVec3(it) } ?: return null
+        val rotation = (entry["rotation"] as? List<*>)?.let { llsdQuat(it) } ?: return null
+        val fov = llsdDouble(entry["fov"])?.toFloat() ?: CameraPreset.DEFAULT_FOV_RADIANS
+        val duration = llsdDouble(entry["duration"]) ?: DirectorKeyframe.DEFAULT_SEGMENT_SECONDS
         val stop = entry["stop"] as? Boolean ?: false
         val lock = when (val rawLock = entry["lock"]) {
             null -> null
@@ -177,27 +177,5 @@ object DirectorPersistence {
         }
         val target = DirectorLockTarget(kind, id, joint)
         return if (target.isWellFormed()) target else null
-    }
-
-    private fun num(v: Any?): Double? = when (v) {
-        is Number -> v.toDouble()
-        else -> null
-    }
-
-    private fun vec3(list: List<*>): Vec3? {
-        if (list.size != 3) return null
-        val x = num(list[0]) ?: return null
-        val y = num(list[1]) ?: return null
-        val z = num(list[2]) ?: return null
-        return Vec3(x.toFloat(), y.toFloat(), z.toFloat())
-    }
-
-    private fun vec4(list: List<*>): Quat? {
-        if (list.size != 4) return null
-        val x = num(list[0]) ?: return null
-        val y = num(list[1]) ?: return null
-        val z = num(list[2]) ?: return null
-        val w = num(list[3]) ?: return null
-        return Quat(x.toFloat(), y.toFloat(), z.toFloat(), w.toFloat())
     }
 }

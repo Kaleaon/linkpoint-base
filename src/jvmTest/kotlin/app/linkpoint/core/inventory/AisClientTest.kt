@@ -40,14 +40,14 @@ class AisClientTest {
         val aisClient = AisClient(transport, "http://grid.example/ais")
 
         try {
-            aisClient.copyCategory("folder-1", "folder-2")
+            aisClient.copyCategory(folderId, targetFolderId)
             fail("Expected AisCapabilityUnavailableException")
         } catch (e: AisCapabilityUnavailableException) {
             assertEquals(405, e.statusCode)
         }
 
         try {
-            aisClient.createLink("folder-1", "66666666-6666-6666-6666-666666666666", 25, 8, "link", "")
+            aisClient.createLink(folderId, "66666666-6666-6666-6666-666666666666", 25, 8, "link", "")
             fail("Expected AisCapabilityUnavailableException")
         } catch (e: AisCapabilityUnavailableException) {
             assertEquals(405, e.statusCode)
@@ -69,6 +69,10 @@ class AisClientTest {
 
     private val parentId = "11111111-1111-1111-1111-111111111111"
     private val createdId = "22222222-2222-2222-2222-222222222222"
+    private val folderId = "44444444-4444-4444-4444-444444444444"
+    private val targetFolderId = "55555555-5555-5555-5555-555555555555"
+    private val itemId = "77777777-7777-7777-7777-777777777777"
+    private val categoryId = "88888888-8888-8888-8888-888888888888"
 
     @Test
     fun testCreateFolderSendsLlsdCategoriesBodyAndReadsCreatedId() = runBlocking {
@@ -106,9 +110,9 @@ class AisClientTest {
     fun testUpdateItemPatchesWithLlsdBody() = runBlocking {
         val transport = RecordingTransport("<llsd><map></map></llsd>")
         val client = AisClient(transport, "http://grid.example/ais")
-        assertTrue(client.updateItem("item-1", mapOf("name" to "Renamed")))
+        assertTrue(client.updateItem(itemId, mapOf("name" to "Renamed")))
         assertEquals("PATCH", transport.method)
-        assertEquals("http://grid.example/ais/item/item-1", transport.url)
+        assertEquals("http://grid.example/ais/item/$itemId", transport.url)
         assertTrue(transport.body!!.contains("<key>name</key><string>Renamed</string>"))
     }
 
@@ -116,9 +120,9 @@ class AisClientTest {
     fun testUpdateCategoryPatchesWithLlsdBody() = runBlocking {
         val transport = RecordingTransport("<llsd><map></map></llsd>")
         val client = AisClient(transport, "http://grid.example/ais")
-        assertTrue(client.updateCategory("cat-1", mapOf("name" to "Renamed", "type" to 6)))
+        assertTrue(client.updateCategory(categoryId, mapOf("name" to "Renamed", "type" to 6)))
         assertEquals("PATCH", transport.method)
-        assertEquals("http://grid.example/ais/category/cat-1", transport.url)
+        assertEquals("http://grid.example/ais/category/$categoryId", transport.url)
         assertTrue(transport.body!!.contains("<key>type</key><integer>6</integer>"))
     }
 
@@ -147,12 +151,12 @@ class AisClientTest {
             """<llsd><map><key>_created_categories</key><array><uuid>$createdId</uuid></array></map></llsd>"""
         )
         val client = AisClient(transport, "http://grid.example/ais")
-        val id = client.copyCategory(parentId, "dest-folder")
+        val id = client.copyCategory(parentId, targetFolderId)
         assertEquals(createdId, id)
         assertEquals("COPY", transport.method)
         assertTrue(transport.url!!.startsWith("http://grid.example/ais/category/$parentId?tid="))
         // The Destination header is the destination id as a plain string, not a URL.
-        assertEquals("dest-folder", transport.headers["Destination"])
+        assertEquals(targetFolderId, transport.headers["Destination"])
     }
 
     @Test
@@ -160,13 +164,13 @@ class AisClientTest {
         val transport = RecordingTransport(failure = AisHttpException(410, "Gone"))
         val client = AisClient(transport, "http://grid.example/ais")
         try {
-            client.deleteItem("item-1")
+            client.deleteItem(itemId)
             fail("Expected AisAlreadyGoneException")
         } catch (e: AisAlreadyGoneException) {
             assertEquals(410, e.statusCode)
         }
         try {
-            client.deleteFolder("folder-1")
+            client.deleteFolder(folderId)
             fail("Expected AisAlreadyGoneException")
         } catch (e: AisAlreadyGoneException) {
             assertEquals(410, e.statusCode)
@@ -194,7 +198,7 @@ class AisClientTest {
         }
         val aisClient = AisClient(transport, "http://grid.example/ais")
 
-        val resultId = aisClient.postInventory("folder-1", """{"name":"New Item"}""")
+        val resultId = aisClient.postInventory(folderId, """{"name":"New Item"}""")
         assertEquals("item-uuid-9999", resultId)
     }
 
@@ -218,7 +222,7 @@ class AisClientTest {
         }
         val aisClient = AisClient(transport, "http://grid.example/ais")
 
-        val resultId = aisClient.postInventory("folder-1", """{"target":"6666"}""")
+        val resultId = aisClient.postInventory(folderId, """{"target":"6666"}""")
         assertEquals("link-item-uuid-7777", resultId)
     }
 
@@ -241,7 +245,43 @@ class AisClientTest {
         }
         val aisClient = AisClient(transport, "http://grid.example/ais")
 
-        val resultId = aisClient.postInventory("folder-1", """{"name":"Custom"}""")
+        val resultId = aisClient.postInventory(folderId, """{"name":"Custom"}""")
         assertEquals("custom-vendor-id-1234", resultId)
+    }
+
+    @Test
+    fun testAisClientRejectsNonUuidAndInjectionIdsBeforeTransport() = runBlocking {
+        val transport = RecordingTransport("<llsd><map></map></llsd>")
+        val client = AisClient(transport, "http://grid.example/ais")
+        val badIds = listOf(
+            "not-a-uuid",
+            "../admin",
+            "$folderId\r\nX-Injected: 1",
+            "$folderId\nX-Injected: 1",
+            "$folderId\u0000",
+            "$folderId?extra=1",
+        )
+
+        suspend fun assertRejected(block: suspend () -> Unit) {
+            try {
+                block()
+                fail("Expected IllegalArgumentException for malformed UUID")
+            } catch (_: IllegalArgumentException) {
+                assertNull("Transport must not be invoked on invalid ID", transport.url)
+            }
+        }
+
+        for (bad in badIds) {
+            assertRejected { client.copyCategory(bad, targetFolderId) }
+            assertRejected { client.copyCategory(folderId, bad) }
+            assertRejected { client.createFolder(bad, "Folder", -1) }
+            assertRejected { client.deleteFolder(bad) }
+            assertRejected { client.deleteItem(bad) }
+            assertRejected { client.createLink(bad, itemId, 25, 8, "Link", "") }
+            assertRejected { client.createLink(folderId, bad, 25, 8, "Link", "") }
+            assertRejected { client.updateItem(bad, mapOf("name" to "Renamed")) }
+            assertRejected { client.updateCategory(bad, mapOf("name" to "Renamed")) }
+            assertRejected { client.postInventory(bad, "{}") }
+        }
     }
 }

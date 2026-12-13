@@ -1,3 +1,4 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
 plugins {
@@ -15,8 +16,16 @@ version = providers.gradleProperty("releaseVersion")
 
 kotlin {
     // Android — consumed directly by Linkpoint-Android (Kotlin / Compose).
-    androidTarget()
-    jvm()
+    androidTarget {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
+    jvm {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
 
     // Apple family — Kotlin/Native frameworks.
     // Consumed by Linkpoint-Apple (iOS) and linkpoint-mac (macOS).
@@ -36,10 +45,23 @@ kotlin {
         }
     }
     listOf(linuxX64(), linuxArm64()).forEach {
-        it.compilations.getByName("main").cinterops.create("libcurl") {
-            definitionFile.set(project.file("src/linuxMain/nativeInterop/cinterop/libcurl.def"))
-            if (libcurlIncludeDir != null) {
-                includeDirs(libcurlIncludeDir)
+        val multiarchInclude = when (it.name) {
+            "linuxX64" -> "/usr/include/x86_64-linux-gnu"
+            "linuxArm64" -> "/usr/include/aarch64-linux-gnu"
+            else -> null
+        }
+        it.compilations.getByName("main") {
+            cinterops {
+                val libcurl by creating {
+                    defFile(project.file("src/linuxMain/nativeInterop/cinterop/libcurl.def"))
+                    if (libcurlIncludeDir != null) {
+                        includeDirs(libcurlIncludeDir)
+                    }
+                    if (multiarchInclude != null) {
+                        compilerOpts("-idirafter", multiarchInclude)
+                    }
+                    compilerOpts("-idirafter", "/usr/include")
+                }
             }
         }
         it.binaries.sharedLib {
@@ -139,6 +161,9 @@ kotlin {
         val linuxMain by creating {
             dependsOn(posixMain)
         }
+        val mingwMain by creating {
+            dependsOn(nativeMain)
+        }
         // Without the default hierarchy template applying, the per-target
         // leaf sets would depend only on commonMain and never see the
         // nativeMain/posixMain/appleMain chain (and its actuals). Wire each
@@ -161,9 +186,6 @@ kotlin {
         val linuxArm64Main by getting {
             dependsOn(linuxMain)
         }
-        val mingwMain by creating {
-            dependsOn(nativeMain)
-        }
         val mingwX64Main by getting {
             dependsOn(mingwMain)
         }
@@ -172,10 +194,10 @@ kotlin {
             // Seam #8 (docs/CONCURRENCY-SEAM-DESIGN.md): explicit atomic
             // classes + locks only; no atomicfu Gradle plugin.
             implementation("org.jetbrains.kotlinx:atomicfu:0.29.0")
-            // Seam #7 (docs/DATETIME-SEAM-DESIGN.md): instants in
-            // commonMain; 0.6.2 is the last stable of the designed
-            // API line (0.7+ re-bases on kotlin.time stdlib types).
-            implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.6.2")
+            // Seam #7 (docs/DATETIME-SEAM-DESIGN.md): wall Clock and Instant
+            // come from kotlin.time stdlib; kotlinx-datetime 0.8.0 provides
+            // UTC LocalDateTime conversions (TimeZone.UTC / toLocalDateTime).
+            implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.8.1")
             // The migrated core uses kotlinx.serialization.json (was an
             // `api` dependency of the Android core module).
@@ -183,12 +205,12 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
         }
         jvmTest.dependencies {
             // The migrated core test suite is JUnit 4, as it was in
             // Linkpoint-Android's core module.
             implementation("junit:junit:4.13.2")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
         }
     }
 }
@@ -196,6 +218,52 @@ kotlin {
 android {
     namespace = "app.linkpoint.base"
     compileSdk = 34
+
+    defaultConfig {
+        minSdk = 21
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+val verifyCommonTestImports by tasks.registering {
+    group = "verification"
+    description = "Fails if any file in src/commonTest imports org.junit.* or java.*."
+    val commonTestDir = layout.projectDirectory.dir("src/commonTest")
+    inputs.dir(commonTestDir)
+    doLast {
+        val forbiddenImport = Regex("""^\s*import\s+(org\.junit|java)\.""")
+        val violations = mutableListOf<String>()
+        commonTestDir.asFileTree.matching { include("**/*.kt") }.files.sorted().forEach { file ->
+            file.readLines().forEachIndexed { index, line ->
+                if (forbiddenImport.containsMatchIn(line)) {
+                    val relPath = file.relativeTo(project.projectDir).path
+                    violations += "$relPath:${index + 1}: ${line.trim()}"
+                }
+            }
+        }
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "Forbidden JVM-only imports found in src/commonTest (use kotlin.test.* instead):\n" +
+                    violations.joinToString("\n"),
+            )
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(verifyCommonTestImports)
+}
+
+tasks.matching {
+    it.name.startsWith("compileTestKotlin") ||
+        it.name == "compileDebugUnitTestKotlinAndroid" ||
+        it.name == "compileReleaseUnitTestKotlinAndroid"
+}.configureEach {
+    dependsOn(verifyCommonTestImports)
 }
 
 // The migrated core suite is JUnit 4 (it ran under useJUnit() in
