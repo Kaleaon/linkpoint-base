@@ -1,7 +1,7 @@
 package app.linkpoint.core.model
 
 import app.linkpoint.base.Uuid
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 
 enum class ChatKind { LOCAL, IM, OBJECT_IM, SYSTEM }
 

@@ -136,10 +136,10 @@ kotlin {
             // Seam #8 (docs/CONCURRENCY-SEAM-DESIGN.md): explicit atomic
             // classes + locks only; no atomicfu Gradle plugin.
             implementation("org.jetbrains.kotlinx:atomicfu:0.29.0")
-            // Seam #7 (docs/DATETIME-SEAM-DESIGN.md): instants in
-            // commonMain; 0.6.2 is the last stable of the designed
-            // API line (0.7+ re-bases on kotlin.time stdlib types).
-            implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.6.2")
+            // Seam #7 (docs/DATETIME-SEAM-DESIGN.md): wall Clock and Instant
+            // come from kotlin.time stdlib; kotlinx-datetime 0.8.0 provides
+            // UTC LocalDateTime conversions (TimeZone.UTC / toLocalDateTime).
+            implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.8.1")
             // The migrated core uses kotlinx.serialization.json (was an
             // `api` dependency of the Android core module).
