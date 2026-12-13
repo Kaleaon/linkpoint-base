@@ -128,23 +128,40 @@ internal class CodeBlock(val x0: Int, val y0: Int, val x1: Int, val y1: Int) {
 }
 
 /** The bit-plane coding passes of Annex D for one code-block. */
-internal class BlockDecoder(
-    private val w: Int,
-    private val h: Int,
-    private val orient: Int, // 0 LL, 1 HL, 2 LH, 3 HH
-    private val vsc: Boolean,
-    private val reset: Boolean,
-    private val segSym: Boolean,
-) {
-    private val stride = w + 2
-    private val st = ByteArray((w + 2) * (h + 2))
-    val mag = IntArray(w * h)
-    val bitsDecoded = ByteArray(w * h)
+internal class BlockDecoder {
+    private var w = 0
+    private var h = 0
+    private var orient = 0 // 0 LL, 1 HL, 2 LH, 3 HH
+    private var vsc = false
+    private var reset = false
+    private var segSym = false
+    private var stride = 0
+    private var st = ByteArray(0)
+    var mag = IntArray(0)
+        private set
+    var bitsDecoded = ByteArray(0)
+        private set
     private val ctx = ByteArray(19)
     private var mq: MqDecoder? = null
     private var raw: RawDecoder? = null
 
-    init { resetContexts() }
+    fun reset(w: Int, h: Int, orient: Int, vsc: Boolean, reset: Boolean, segSym: Boolean) {
+        this.w = w
+        this.h = h
+        this.orient = orient
+        this.vsc = vsc
+        this.reset = reset
+        this.segSym = segSym
+        this.stride = w + 2
+        val stSize = (w + 2) * (h + 2)
+        if (st.size < stSize) st = ByteArray(stSize) else st.fill(0, 0, stSize)
+        val n = w * h
+        if (mag.size < n) mag = IntArray(n) else mag.fill(0, 0, n)
+        if (bitsDecoded.size < n) bitsDecoded = ByteArray(n) else bitsDecoded.fill(0, 0, n)
+        mq = null
+        raw = null
+        resetContexts()
+    }
 
     fun resetContexts() {
         ctx.fill(0)
@@ -195,12 +212,8 @@ internal class BlockDecoder(
         val s = if (noSouth) 0 else st[i + stride].toInt()
         val hc = signContribution(l and SIG, l and NEG != 0, r and SIG, r and NEG != 0)
         val vc = signContribution(n and SIG, n and NEG != 0, s and SIG, s and NEG != 0)
-        val (c, xor) = when {
-            hc == 1 -> when (vc) { 1 -> 13 to 0; 0 -> 12 to 0; else -> 11 to 0 }
-            hc == 0 -> when (vc) { 1 -> 10 to 0; 0 -> 9 to 0; else -> 10 to 1 }
-            else -> when (vc) { 1 -> 11 to 1; 0 -> 12 to 1; else -> 13 to 1 }
-        }
-        return mq!!.decode(ctx, c) xor xor
+        val key = (hc + 1) * 3 + (vc + 1)
+        return mq!!.decode(ctx, SIGN_CTX[key]) xor SIGN_XOR[key]
     }
 
     private fun bit(context: Int): Int = if (raw != null) raw!!.bit() else mq!!.decode(ctx, context)
@@ -283,7 +296,8 @@ internal class BlockDecoder(
         }
         if (segSym) { repeat(4) { mq!!.decode(ctx, 17) } }
         // Clear the visited marks for the next bit-plane.
-        for (k in st.indices) st[k] = (st[k].toInt() and VISITED.inv()).toByte()
+        val stSize = (w + 2) * (h + 2)
+        for (k in 0 until stSize) st[k] = (st[k].toInt() and VISITED.inv()).toByte()
     }
 
     /** Run pass number [passType] (0 propagation, 1 refinement, 2 cleanup). */
@@ -297,4 +311,10 @@ internal class BlockDecoder(
     }
 
     fun isNegative(x: Int, y: Int) = st[at(x, y)].toInt() and NEG != 0
+
+    private companion object {
+        // Indexed by (hc + 1) * 3 + (vc + 1) for hc, vc in -1..1 (ISO 15444-1 Table D.2).
+        val SIGN_CTX = intArrayOf(13, 12, 11, 10, 9, 10, 11, 12, 13)
+        val SIGN_XOR = intArrayOf(1, 1, 1, 1, 0, 0, 0, 0, 0)
+    }
 }
