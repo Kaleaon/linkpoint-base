@@ -249,7 +249,7 @@ tasks.named<Test>("jvmTest") {
 }
 
 spotless {
-    ratchetFrom("c43c873105e8fc6a974b4ab1624393f0a609203d")
+    ratchetFrom("f9daa79233e24170bab1e42f5ded162a552152f5")
     kotlin {
         target("src/**/*.kt")
         ktlint("1.5.0")
@@ -276,6 +276,7 @@ detekt {
             "src/jvmMain/kotlin",
             "src/jvmTest/kotlin",
             "src/linuxMain/kotlin",
+            "src/linuxX64Test/kotlin",
             "src/mingwMain/kotlin",
             "src/nativeMain/kotlin",
             "src/posixMain/kotlin",

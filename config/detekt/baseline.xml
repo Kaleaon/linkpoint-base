@@ -179,7 +179,6 @@
     <ID>EmptyElseBlock:SoundAssetTest.kt$SoundAssetTest$if (cond()) return</ID>
     <ID>EmptyFunctionBlock:OpenSimLiveSessionTest.kt$OpenSimLiveSessionTest.Recorder${}</ID>
     <ID>EmptyFunctionBlock:WireTest.kt$WireTest.&lt;no name provided&gt;${}</ID>
-    <ID>FunctionNaming:AisClient.kt$AisClient$private fun String?.isNull_or_Empty(): Boolean</ID>
     <ID>FunctionOnlyReturningConstant:SlData.kt$SlData$fun leaveFrame(): String</ID>
     <ID>FunctionOnlyReturningConstant:SlData.kt$SlData$fun pingFrame(): String</ID>
     <ID>LargeClass:J2kDecoder.kt$Codestream</ID>
@@ -383,8 +382,7 @@
     <ID>LoopWithTooManyJumpStatements:SoundFetcher.kt$SoundFetcher$while</ID>
     <ID>LoopWithTooManyJumpStatements:SoundScene.kt$SoundScene$for</ID>
     <ID>LoopWithTooManyJumpStatements:SoundScene.kt$SoundScene$while</ID>
-    <ID>LoopWithTooManyJumpStatements:UdpSocketPosix.kt$while</ID>
-    <ID>LoopWithTooManyJumpStatements:UdpSocketWinSock.kt$while</ID>
+    <ID>LoopWithTooManyJumpStatements:UdpSocketNative.kt$while</ID>
     <ID>LoopWithTooManyJumpStatements:UrlConnectionHttpKeepAliveTest.kt$UrlConnectionHttpKeepAliveTest.KeepAliveLoopbackServer$while</ID>
     <ID>LoopWithTooManyJumpStatements:ViewerSession.kt$ViewerSession$for</ID>
     <ID>LoopWithTooManyJumpStatements:ViewerSession.kt$ViewerSession$while</ID>
@@ -1672,7 +1670,6 @@
     <ID>MagicNumber:LlMesh.kt$LlMesh$0.5f</ID>
     <ID>MagicNumber:LlMesh.kt$LlMesh$0xFF</ID>
     <ID>MagicNumber:LlMesh.kt$LlMesh$16</ID>
-    <ID>MagicNumber:LlMesh.kt$LlMesh$1e-12f</ID>
     <ID>MagicNumber:LlMesh.kt$LlMesh$1e-6f</ID>
     <ID>MagicNumber:LlMesh.kt$LlMesh$255</ID>
     <ID>MagicNumber:LlMesh.kt$LlMesh$3</ID>
@@ -1715,6 +1712,8 @@
     <ID>MagicNumber:MaterialWriter.kt$MaterialWriter$60_000</ID>
     <ID>MagicNumber:Math.kt$Quat$1e-12f</ID>
     <ID>MagicNumber:Math.kt$Vec3$1e-12f</ID>
+    <ID>MagicNumber:MeshFace.kt$1e-12f</ID>
+    <ID>MagicNumber:MeshFace.kt$3</ID>
     <ID>MagicNumber:MeshFace.kt$MeshFace$3</ID>
     <ID>MagicNumber:MessageRule.kt$MessageHaystack.Companion$16</ID>
     <ID>MagicNumber:MessageRule.kt$MessageHaystack.Companion$3</ID>
@@ -2730,7 +2729,6 @@
     <ID>MagicNumber:PrimVolume.kt$PrimVolume$48</ID>
     <ID>MagicNumber:PrimVolume.kt$PrimVolume$4f</ID>
     <ID>MagicNumber:PrimVolume.kt$PrimVolume$5</ID>
-    <ID>MagicNumber:PrimVolume.kt$PrimVolume.Builder$1e-12f</ID>
     <ID>MagicNumber:PrimVolume.kt$PrimVolume.Builder$3</ID>
     <ID>MagicNumber:RegionEnvironment.kt$RegionEnvironment$1000</ID>
     <ID>MagicNumber:RegionEnvironment.kt$RegionEnvironment.Companion$14400.0</ID>
@@ -2752,7 +2750,6 @@
     <ID>MagicNumber:Sculpt.kt$Sculpt$0x40</ID>
     <ID>MagicNumber:Sculpt.kt$Sculpt$0x80</ID>
     <ID>MagicNumber:Sculpt.kt$Sculpt$0xFF</ID>
-    <ID>MagicNumber:Sculpt.kt$Sculpt$1e-12f</ID>
     <ID>MagicNumber:Sculpt.kt$Sculpt$1e-9f</ID>
     <ID>MagicNumber:Sculpt.kt$Sculpt$255f</ID>
     <ID>MagicNumber:Sculpt.kt$Sculpt$3</ID>
@@ -3115,14 +3112,33 @@
     <ID>MagicNumber:TextureEntry.kt$TextureEntry.Companion$7</ID>
     <ID>MagicNumber:TextureEntry.kt$TextureEntry.Companion$8</ID>
     <ID>MagicNumber:UdpSocketJvm.kt$JvmUdpSocket$500</ID>
+    <ID>MagicNumber:UdpSocketNative.kt$16</ID>
+    <ID>MagicNumber:UdpSocketNative.kt$8</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0x000a</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0x00b0</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0x0280</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0x0370</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0x0db8</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0x2001</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0x7334</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0x85a3</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0x8a2e</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0xFF</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0xc000</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0xfe80</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$0xffff</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$16</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$3</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$4</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$5</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$6</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$7</ID>
+    <ID>MagicNumber:UdpSocketNativeTest.kt$UdpSocketNativeTest$8</ID>
     <ID>MagicNumber:UdpSocketPosix.kt$0xFF</ID>
-    <ID>MagicNumber:UdpSocketPosix.kt$16</ID>
     <ID>MagicNumber:UdpSocketPosix.kt$3</ID>
     <ID>MagicNumber:UdpSocketPosix.kt$8</ID>
     <ID>MagicNumber:UdpSocketPosix.kt$PosixUdpSocket$500_000</ID>
-    <ID>MagicNumber:UdpSocketWinSock.kt$16</ID>
     <ID>MagicNumber:UdpSocketWinSock.kt$3</ID>
-    <ID>MagicNumber:UdpSocketWinSock.kt$8</ID>
     <ID>MagicNumber:UdpSocketWinSock.kt$WinSockUdpSocket$500</ID>
     <ID>MagicNumber:Uuid.kt$Uuid$12</ID>
     <ID>MagicNumber:Uuid.kt$Uuid$16</ID>
@@ -4625,7 +4641,7 @@
     <ID>MaxLineLength:LlMesh.kt$LlMesh$val declared = map["skin"].asLlsdMap()?.let { (it["size"] as? Number)?.toInt() ?: 0 }?.let { it &gt; 0 } ?: false</ID>
     <ID>MaxLineLength:LlMesh.kt$LlMesh$val faces = faces(block.value.asLlsdList() ?: throw IllegalArgumentException("Mesh block is not an array"), skin?.jointNames?.size ?: 0)</ID>
     <ID>MaxLineLength:LlMesh.kt$LlMesh$val idx = IntArray(tris.size / 2) { u16(tris, it * 2) }.filter { it &lt; n }.let { f -&gt; IntArray(f.size - f.size % 3) { f[it] } }</ID>
-    <ID>MaxLineLength:LlMesh.kt$LlMesh$val normals = if (nb != null &amp;&amp; nb.size &gt;= n * 6) FloatArray(n * 3) { u16(nb, it * 2) / 65535f * 2f - 1f } else computeNormals(pos, idx)</ID>
+    <ID>MaxLineLength:LlMesh.kt$LlMesh$val normals = if (nb != null &amp;&amp; nb.size &gt;= n * 6) FloatArray(n * 3) { u16(nb, it * 2) / 65535f * 2f - 1f } else computeMeshNormals(pos, idx, resetXYOnFallback = false)</ID>
     <ID>MaxLineLength:LlMesh.kt$LlMesh$val tmax = floats(td?.get("Max")?.let { listOf(it.asLlsdList()?.getOrNull(0), it.asLlsdList()?.getOrNull(1), 0f) }) ?: floatArrayOf(1f, 1f, 0f)</ID>
     <ID>MaxLineLength:LlMesh.kt$LlMesh$val tmin = floats(td?.get("Min")?.let { listOf(it.asLlsdList()?.getOrNull(0), it.asLlsdList()?.getOrNull(1), 0f) }) ?: floatArrayOf(0f, 0f, 0f)</ID>
     <ID>MaxLineLength:LlMesh.kt$LlMesh$val uvs = if (tb != null &amp;&amp; tb.size &gt;= n * 4) FloatArray(n * 2) { i -&gt; tmin[i % 2] + u16(tb, i * 2) / 65535f * (tmax[i % 2] - tmin[i % 2]) } else FloatArray(n * 2)</ID>
@@ -5307,7 +5323,6 @@
     <ID>MaxLineLength:PrimVolume.kt$PrimVolume$return Profile(listOf(Loop(pts, IntArray(n) { 1 }, BooleanArray(n) { it in 1 until n - 1 }, false)), 1, false, true, true)</ID>
     <ID>MaxLineLength:PrimVolume.kt$PrimVolume$tubeX = (0.32f * p.pathScaleX).coerceIn(0.02f, 1f)</ID>
     <ID>MaxLineLength:PrimVolume.kt$PrimVolume.Builder$fun add(x: Float, y: Float, z: Float, u: Float, v: Float): Int</ID>
-    <ID>MaxLineLength:PrimVolume.kt$PrimVolume.Builder$if (l &gt; 1e-12f) { n[i] /= l; n[i + 1] /= l; n[i + 2] /= l } else { n[i] = 0f; n[i + 1] = 0f; n[i + 2] = 1f }</ID>
     <ID>MaxLineLength:PrimVolumeTest.kt$PrimVolumeTest$for</ID>
     <ID>MaxLineLength:PrimVolumeTest.kt$PrimVolumeTest$for (f in m.faces) for (i in 0 until f.vertexCount) { val x = f.positions[i * 3]; val y = f.positions[i * 3 + 1]; minR = minOf(minR, sqrt(x * x + y * y)) }</ID>
     <ID>MaxLineLength:PrimVolumeTest.kt$PrimVolumeTest$for (i in 0 until top.vertexCount) if (abs(top.positions[i * 3] + 0.5f) &lt; 1e-3f &amp;&amp; abs(top.positions[i * 3 + 1] - 0.5f) &lt; 1e-3f) found = true</ID>
@@ -5915,8 +5930,7 @@
     <ID>ReturnCount:BakeController.kt$BakeController$private suspend fun attempt(cofVersion: Int, checkAlreadyRequested: Boolean): BakeOutcome</ID>
     <ID>ReturnCount:BakeController.kt$BakeController$suspend fun requestBake(cofVersion: Int): BakeOutcome</ID>
     <ID>ReturnCount:BundledResourceApple.kt$public actual fun readBundledResource(path: String): ByteArray?</ID>
-    <ID>ReturnCount:BundledResourceLinux.kt$private fun readFileBytes(filePath: String): ByteArray?</ID>
-    <ID>ReturnCount:BundledResourceMingw.kt$private fun readFileBytes(filePath: String): ByteArray?</ID>
+    <ID>ReturnCount:BundledResourceNative.kt$internal fun readFileBytes(filePath: String): ByteArray?</ID>
     <ID>ReturnCount:Camera.kt$CameraPresetSettings.Companion$private fun parseVec3(value: String): CameraOffset?</ID>
     <ID>ReturnCount:CameraSessionTest.kt$CameraSessionTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
     <ID>ReturnCount:Caps.kt$Caps$suspend fun fetchSimulatorFeatures(http: Http, featuresUrl: String): Map&lt;String, Any?&gt;?</ID>
@@ -6253,9 +6267,6 @@
     <ID>UnusedParameter:MacroEngine.kt$MacroEngine$settings: MacroSettings</ID>
     <ID>UnusedParameter:PrimVolume.kt$PrimVolume$kind: Int</ID>
     <ID>UnusedParameter:ViewerSession.kt$ViewerSession$offer: PendingOffer.LoadUrl</ID>
-    <ID>UnusedPrivateMember:AisClient.kt$AisClient$private fun String?.isNull_or_Empty(): Boolean</ID>
-    <ID>UnusedPrivateMember:GltfMaterial.kt$GltfMaterial.Companion$private fun JsonElement?.d(default: Double): Double</ID>
-    <ID>UnusedPrivateMember:GltfMaterial.kt$GltfMaterial.Companion$private fun JsonElement?.obj(): JsonObject?</ID>
     <ID>UnusedPrivateProperty:AvatarComplexityTest.kt$AvatarComplexityTest$private val texB = Uuid(2L, 2L)</ID>
     <ID>UnusedPrivateProperty:ComplexityDebounceAndIndexTest.kt$ComplexityDebounceAndIndexTest$c</ID>
     <ID>UnusedPrivateProperty:JoinFlow.kt$JoinFlow$val action = segments[2]</ID>
@@ -6314,6 +6325,7 @@
     <ID>WildcardImport:BundledResourceApple.kt$import kotlinx.cinterop.*</ID>
     <ID>WildcardImport:BundledResourceLinux.kt$import kotlinx.cinterop.*</ID>
     <ID>WildcardImport:BundledResourceMingw.kt$import kotlinx.cinterop.*</ID>
+    <ID>WildcardImport:BundledResourceNative.kt$import kotlinx.cinterop.*</ID>
     <ID>WildcardImport:CameraSessionTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:CentralBakeTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:DirectorSessionTest.kt$import org.junit.Assert.*</ID>
