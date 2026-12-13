@@ -44,12 +44,34 @@ object Caps {
 
 class SimEvent(val message: String, val body: Map<String, Any?>)
 
+/** Classification of why [EventQueue.run] stopped polling. */
+sealed class EventQueueExit {
+    /** The simulator returned HTTP 404 — the event queue endpoint expired or was recycled. */
+    data class Expired(val message: String = "The event queue is gone (HTTP 404)") : EventQueueExit()
+
+    /** Repeated transport or server errors exceeded the consecutive failure budget. */
+    data class TransientFailure(val message: String, val cause: Throwable? = null) : EventQueueExit()
+
+    /** Polling stopped because the coroutine scope was cancelled. */
+    data object Cancelled : EventQueueExit()
+}
+
 /**
  * Long-polls the EventQueueGet capability. Teleports, region crossings and many other messages
  * reach a viewer only this way.
  */
-class EventQueue(private val http: Http, private val url: String) {
-    suspend fun run(scope: CoroutineScope, onEvent: suspend (SimEvent) -> Unit, onError: (String) -> Unit = {}) {
+class EventQueue(
+    private val http: Http,
+    private val url: String,
+    private val maxConsecutiveFailures: Int = 5,
+    private val retryBaseDelayMs: Long = 1_000L,
+) {
+    suspend fun run(
+        scope: CoroutineScope,
+        onEvent: suspend (SimEvent) -> Unit,
+        onError: (String) -> Unit = {},
+        onHealthy: () -> Unit = {},
+    ): EventQueueExit {
         var ack: Int? = null
         var failures = 0
         while (scope.isActive) {
@@ -57,11 +79,20 @@ class EventQueue(private val http: Http, private val url: String) {
                 val req = Llsd.toXml(mapOf("ack" to ack, "done" to false))
                 val r = http.post(url, req.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 100_000)
                 when {
-                    r.status == 404 -> { onError("The event queue is gone (HTTP 404)"); return }
-                    r.status == 499 || r.status == 502 || r.status == 504 -> { failures = 0; continue } // poll timed out with no events
+                    r.status == 404 -> {
+                        val exit = EventQueueExit.Expired()
+                        onError(exit.message)
+                        return exit
+                    }
+                    r.status == 499 || r.status == 502 || r.status == 504 -> {
+                        failures = 0
+                        onHealthy()
+                        continue
+                    } // poll timed out with no events
                     !r.ok -> throw HttpException("Event queue answered HTTP ${r.status}", r.status)
                 }
                 failures = 0
+                onHealthy()
                 val root = Llsd.parseXml(r.body).asLlsdMap() ?: continue
                 (root["id"] as? Int)?.let { ack = it }
                 for (e in root["events"].asLlsdList().orEmpty()) {
@@ -73,9 +104,15 @@ class EventQueue(private val http: Http, private val url: String) {
                 throw e
             } catch (e: Exception) {
                 failures++
-                if (failures >= 5) { onError("The event queue keeps failing: ${e.message}"); return }
-                delay(1_000L * failures)
+                if (failures >= maxConsecutiveFailures) {
+                    val msg = "The event queue keeps failing: ${e.message ?: e::class.simpleName}"
+                    val exit = EventQueueExit.TransientFailure(msg, e)
+                    onError(exit.message)
+                    return exit
+                }
+                delay(retryBaseDelayMs * failures)
             }
         }
+        return EventQueueExit.Cancelled
     }
 }
