@@ -49,6 +49,8 @@ of the whole module remain unverified.
 ## Layout
 
 - `src/commonMain` — platform-neutral Kotlin. No platform imports, ever.
+- `src/commonTest` — shared multiplatform unit tests using `kotlin.test.*`
+  and `kotlinx.coroutines.test.runTest`. No `org.junit.*` or `java.*` imports.
 - `src/jvmMain`, `src/nativeMain`, … — the `actual` side of each seam,
   one per platform family.
 - `src/jvmTest` — the migrated core test suite (JUnit 4), including
@@ -63,6 +65,16 @@ of the whole module remain unverified.
 - `docs/VOICE-SIGNALING.md` — WebRTC voice: the SimulatorFeatures gate,
   the cap signaling flow, the SLData channel, the app-facing API on
   `ViewerSession.voice`, and the platform engine boundary.
+
+## Testing
+
+Verify shared multiplatform test imports, common metadata compilation, and the JVM test suite locally:
+
+```bash
+./gradlew verifyCommonTestImports compileCommonMainKotlinMetadata jvmTest
+```
+
+`verifyCommonTestImports` also runs automatically as part of `check` and all target test compilation tasks (`compileTestKotlin*`, `compileDebugUnitTestKotlinAndroid`, `compileReleaseUnitTestKotlinAndroid`) to prevent `org.junit.*` or `java.*` imports from entering `src/commonTest`.
 
 ## Licence
 
