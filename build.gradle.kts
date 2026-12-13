@@ -106,6 +106,9 @@ kotlin {
         val linuxMain by creating {
             dependsOn(posixMain)
         }
+        val mingwMain by creating {
+            dependsOn(nativeMain)
+        }
         // Without the default hierarchy template applying, the per-target
         // leaf sets would depend only on commonMain and never see the
         // nativeMain/posixMain/appleMain chain (and its actuals). Wire each
@@ -129,7 +132,7 @@ kotlin {
             dependsOn(linuxMain)
         }
         val mingwX64Main by getting {
-            dependsOn(nativeMain)
+            dependsOn(mingwMain)
         }
         commonMain.dependencies {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
