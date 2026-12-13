@@ -5,7 +5,6 @@ import app.linkpoint.core.io.ZlibInflater
 import app.linkpoint.core.llsd.LlsdBinary
 import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
-import kotlin.math.sqrt
 
 /** Decodes Second Life mesh assets (LLMesh): an LLSD header, then zlib-compressed LLSD blocks per level of detail. */
 object LlMesh {
@@ -142,7 +141,7 @@ object LlMesh {
             val idx = IntArray(tris.size / 2) { u16(tris, it * 2) }.filter { it < n }.let { f -> IntArray(f.size - f.size % 3) { f[it] } }
 
             val nb = m["Normal"] as? ByteArray
-            val normals = if (nb != null && nb.size >= n * 6) FloatArray(n * 3) { u16(nb, it * 2) / 65535f * 2f - 1f } else computeNormals(pos, idx)
+            val normals = if (nb != null && nb.size >= n * 6) FloatArray(n * 3) { u16(nb, it * 2) / 65535f * 2f - 1f } else computeMeshNormals(pos, idx, resetXYOnFallback = false)
 
             val tb = m["TexCoord0"] as? ByteArray
             val td = m["TexCoord0Domain"].asLlsdMap()
@@ -153,25 +152,5 @@ object LlMesh {
             out += MeshFace(index, pos, normals, uvs, idx, rig?.first, rig?.second)
         }
         return out
-    }
-
-    private fun computeNormals(p: FloatArray, idx: IntArray): FloatArray {
-        val n = FloatArray(p.size)
-        var i = 0
-        while (i + 2 < idx.size) {
-            val a = idx[i] * 3; val b = idx[i + 1] * 3; val c = idx[i + 2] * 3
-            val ux = p[b] - p[a]; val uy = p[b + 1] - p[a + 1]; val uz = p[b + 2] - p[a + 2]
-            val vx = p[c] - p[a]; val vy = p[c + 1] - p[a + 1]; val vz = p[c + 2] - p[a + 2]
-            val nx = uy * vz - uz * vy; val ny = uz * vx - ux * vz; val nz = ux * vy - uy * vx
-            for (q in intArrayOf(a, b, c)) { n[q] += nx; n[q + 1] += ny; n[q + 2] += nz }
-            i += 3
-        }
-        var k = 0
-        while (k < n.size) {
-            val l = sqrt(n[k] * n[k] + n[k + 1] * n[k + 1] + n[k + 2] * n[k + 2])
-            if (l > 1e-12f) { n[k] /= l; n[k + 1] /= l; n[k + 2] /= l } else n[k + 2] = 1f
-            k += 3
-        }
-        return n
     }
 }
