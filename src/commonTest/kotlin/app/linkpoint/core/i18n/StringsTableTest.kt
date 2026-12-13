@@ -1,9 +1,9 @@
 package app.linkpoint.core.i18n
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /**
  * U-63: the hand-rolled strings table (D63.1) + the canonical inventory
@@ -44,7 +44,7 @@ class StringsTableTest {
             for (lang in listOf("fr", "ja")) {
                 val text = StringsTable.text(entry.key, lang)
                 val langVars = varPat.findAll(text).map { it.groupValues[1] }.toSet()
-                assertEquals("variable mismatch ${entry.key} in $lang", enVars, langVars)
+                assertEquals(enVars, langVars, "variable mismatch ${entry.key} in $lang")
             }
         }
     }
@@ -101,7 +101,7 @@ class StringsTableTest {
         assertEquals(22, screens.size)
         for (screen in screens) {
             val key = "screen.$screen"
-            assertTrue("$key missing from the inventory", StringKeys.ALL.any { it.key == key })
+            assertTrue(StringKeys.ALL.any { it.key == key }, "$key missing from the inventory")
             // Non-blank in every shipped language (some translations are
             // legitimately identical to English — Chat, Diagnostics,
             // Transactions, Radar, Cache — so this asserts presence,

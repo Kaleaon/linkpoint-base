@@ -8,7 +8,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** [Http] over java.net, which is available on every Android version without extra dependencies. */
-class UrlConnectionHttp : BaseHttp() {
+class UrlConnectionHttp internal constructor(
+    private val openConnection: (URL) -> HttpURLConnection,
+) : BaseHttp() {
+    constructor() : this({ it.openConnection() as HttpURLConnection })
+
     /**
      * Arbitrary verbs go through [execute], with one platform
      * limit: `HttpURLConnection` accepts only GET/POST/HEAD/
@@ -26,7 +30,7 @@ class UrlConnectionHttp : BaseHttp() {
     ): HttpResponse = try {
         withContext(Dispatchers.IO) {
             val u = URL(url)
-            val conn = u.openConnection() as HttpURLConnection
+            val conn = openConnection(u)
             try {
                 conn.requestMethod = method
                 conn.connectTimeout = timeoutMs
@@ -55,8 +59,9 @@ class UrlConnectionHttp : BaseHttp() {
                     stream.use { readBounded(it, maxResponseBytes, status) }
                 }
                 HttpResponse(status, responseBody)
-            } finally {
-                conn.disconnect()
+            } catch (t: Throwable) {
+                runCatching { conn.disconnect() }
+                throw t
             }
         }
     } catch (e: java.net.ProtocolException) {

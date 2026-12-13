@@ -1,9 +1,9 @@
 package app.linkpoint.core.i18n
 
 import app.linkpoint.base.systemLanguage
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * U-63: the resolve ladder + grid code — Aurora's selection model

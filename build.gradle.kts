@@ -32,8 +32,24 @@ kotlin {
     // Desktop native — Kotlin/Native shared libraries with a C ABI.
     // Consumed by linkpoint-pc (Windows) and linkpoint-linux.
     mingwX64()
-    linuxX64()
-    linuxArm64()
+    listOf(linuxX64(), linuxArm64()).forEach {
+        val multiarchInclude = when (it.name) {
+            "linuxX64" -> "/usr/include/x86_64-linux-gnu"
+            "linuxArm64" -> "/usr/include/aarch64-linux-gnu"
+            else -> null
+        }
+        it.compilations.getByName("main") {
+            cinterops {
+                val libcurl by creating {
+                    defFile(project.file("src/linuxMain/nativeInterop/cinterop/libcurl.def"))
+                    if (multiarchInclude != null) {
+                        compilerOpts("-idirafter", multiarchInclude)
+                    }
+                    compilerOpts("-idirafter", "/usr/include")
+                }
+            }
+        }
+    }
 
     // Framework binaries for the Apple targets. Without a declared
     // framework binary, KMP generates no link*Framework* tasks at all —
@@ -160,12 +176,12 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
         }
         jvmTest.dependencies {
             // The migrated core test suite is JUnit 4, as it was in
             // Linkpoint-Android's core module.
             implementation("junit:junit:4.13.2")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
         }
     }
 }
@@ -182,6 +198,43 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+val verifyCommonTestImports by tasks.registering {
+    group = "verification"
+    description = "Fails if any file in src/commonTest imports org.junit.* or java.*."
+    val commonTestDir = layout.projectDirectory.dir("src/commonTest")
+    inputs.dir(commonTestDir)
+    doLast {
+        val forbiddenImport = Regex("""^\s*import\s+(org\.junit|java)\.""")
+        val violations = mutableListOf<String>()
+        commonTestDir.asFileTree.matching { include("**/*.kt") }.files.sorted().forEach { file ->
+            file.readLines().forEachIndexed { index, line ->
+                if (forbiddenImport.containsMatchIn(line)) {
+                    val relPath = file.relativeTo(project.projectDir).path
+                    violations += "$relPath:${index + 1}: ${line.trim()}"
+                }
+            }
+        }
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "Forbidden JVM-only imports found in src/commonTest (use kotlin.test.* instead):\n" +
+                    violations.joinToString("\n"),
+            )
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(verifyCommonTestImports)
+}
+
+tasks.matching {
+    it.name.startsWith("compileTestKotlin") ||
+        it.name == "compileDebugUnitTestKotlinAndroid" ||
+        it.name == "compileReleaseUnitTestKotlinAndroid"
+}.configureEach {
+    dependsOn(verifyCommonTestImports)
 }
 
 // The migrated core suite is JUnit 4 (it ran under useJUnit() in

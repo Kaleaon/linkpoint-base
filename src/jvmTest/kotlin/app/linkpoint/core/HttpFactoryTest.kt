@@ -36,4 +36,26 @@ class HttpFactoryTest {
             }
         }
     }
+
+    @Test fun urlConnectionHttpRejectsCrlfAndInvalidMethodBeforeNetwork() = runBlocking {
+        val http = UrlConnectionHttp()
+        try {
+            http.get("https://grid.example/", headers = mapOf("X-Test" to "val\r\nInjected: 1"))
+            fail("Expected IllegalArgumentException for CRLF header value")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        try {
+            http.post("https://grid.example/", ByteArray(0), "text/plain\nX-Injected: 1")
+            fail("Expected IllegalArgumentException for LF contentType")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        try {
+            http.request("GET\r\n", "https://grid.example/")
+            fail("Expected IllegalArgumentException for invalid HTTP method")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+    }
 }

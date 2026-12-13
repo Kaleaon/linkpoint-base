@@ -2,12 +2,11 @@ package app.linkpoint.core.scene
 
 import app.linkpoint.base.Uuid
 import kotlin.random.Random
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * U-52: the AO model, the built-in UUID table, the LLSD serial form, and the
@@ -118,7 +117,7 @@ class AnimationOverrideTest {
             "DO_NOT_DISTURB" to BuiltInAnimations.DO_NOT_DISTURB, "SNAPSHOT" to BuiltInAnimations.SNAPSHOT,
         )
         assertEquals(expected.keys, actual.keys)
-        for ((name, uuid) in expected) assertEquals(name, Uuid.fromString(uuid), actual[name])
+        for ((name, uuid) in expected) assertEquals(Uuid.fromString(uuid), actual[name], name)
         assertEquals(listOf(BuiltInAnimations.STAND_1, BuiltInAnimations.STAND_2, BuiltInAnimations.STAND_3, BuiltInAnimations.STAND_4), BuiltInAnimations.STAND_VARIANTS)
         assertEquals(listOf(BuiltInAnimations.WALK, BuiltInAnimations.RUN, BuiltInAnimations.CROUCHWALK, BuiltInAnimations.TURNLEFT, BuiltInAnimations.TURNRIGHT), BuiltInAnimations.AGENT_WALK_ANIMS)
     }
