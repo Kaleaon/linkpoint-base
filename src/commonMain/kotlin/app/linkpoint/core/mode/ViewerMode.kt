@@ -1,5 +1,7 @@
 package app.linkpoint.core.mode
 
+import app.linkpoint.core.io.KeyValueSettingsParser
+
 /**
  * Simplified / onboarding mode (U-56, Scenegate) — the CORE half.
  *
@@ -160,20 +162,10 @@ data class ViewerModeState(
         fun parse(text: String): ViewerModeState {
             var mode: ViewerMode? = null
             var firstRun = true
-            for (rawLine in text.lines()) {
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith("#")) continue
-                val eq = line.indexOf('=')
-                if (eq < 0) continue
-                val key = line.substring(0, eq).trim()
-                val value = line.substring(eq + 1).trim()
+            KeyValueSettingsParser.forEachEntry(text) { key, value ->
                 when (key) {
                     "mode" -> mode = ViewerMode.parse(value)
-                    "first_run" -> firstRun = when (value.lowercase()) {
-                        "true", "1" -> true
-                        "false", "0" -> false
-                        else -> true
-                    }
+                    "first_run" -> firstRun = KeyValueSettingsParser.parseBooleanOrNull(value) ?: true
                 }
             }
             return ViewerModeState(mode = mode ?: ViewerMode.Extended, firstRun = firstRun)

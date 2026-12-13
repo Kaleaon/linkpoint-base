@@ -4,8 +4,10 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.CapabilityAssetCache
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 
 /**
  * Downloads animation assets from the region's ViewerAsset capability
@@ -24,13 +26,18 @@ class AnimationFetcher(
     capability: () -> String?,
     enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
+    maxIoConcurrent: Int = maxConcurrent,
+    maxDecodeConcurrent: Int = maxConcurrent,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val cache = CapabilityAssetCache(
         http = http,
         scope = scope,
         capability = capability,
         enabled = enabled,
-        maxConcurrent = maxConcurrent,
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
         queryParam = "animatn_id",
         headers = mapOf("Accept" to "application/octet-stream"),
         timeoutMs = 30_000,

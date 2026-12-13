@@ -1,5 +1,6 @@
 package app.linkpoint.core.scene
 
+import app.linkpoint.core.io.KeyValueSettingsParser
 import app.linkpoint.core.mode.CameraOffset
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -375,31 +376,27 @@ data class CameraPresetSettings(
                 if (p.name.isNotBlank()) customs += p.build()
                 current = null
             }
-            for (rawLine in text.lines()) {
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith("#")) continue
+            KeyValueSettingsParser.forEachContentLine(text) { line ->
                 if (line.startsWith("[preset")) {
                     flush()
                     val name = line.substringAfter('"', "").substringBefore('"', "")
                     current = MutablePreset(name)
-                    continue
+                    return@forEachContentLine
                 }
-                val eq = line.indexOf('=')
-                if (eq < 0) continue
-                val key = line.substring(0, eq).trim()
-                val value = line.substring(eq + 1).trim()
-                val p = current
-                if (p == null) {
-                    when (key) {
-                        "active" -> if (value.isNotBlank()) activeName = value
-                    }
-                } else {
-                    when (key) {
-                        "camera_offset" -> parseVec3(value)?.let { p.cameraOffset = it }
-                        "focus_offset" -> parseVec3(value)?.let { p.focusOffset = it }
-                        "fov" -> value.toFloatOrNull()?.let { p.fov = it }
-                        "offset_scale" -> value.toFloatOrNull()?.let { p.offsetScale = it }
-                        "zoom_fraction" -> value.toFloatOrNull()?.let { p.zoomFraction = it }
+                KeyValueSettingsParser.parseEntry(line) { key, value ->
+                    val p = current
+                    if (p == null) {
+                        when (key) {
+                            "active" -> if (value.isNotBlank()) activeName = value
+                        }
+                    } else {
+                        when (key) {
+                            "camera_offset" -> parseVec3(value)?.let { p.cameraOffset = it }
+                            "focus_offset" -> parseVec3(value)?.let { p.focusOffset = it }
+                            "fov" -> value.toFloatOrNull()?.let { p.fov = it }
+                            "offset_scale" -> value.toFloatOrNull()?.let { p.offsetScale = it }
+                            "zoom_fraction" -> value.toFloatOrNull()?.let { p.zoomFraction = it }
+                        }
                     }
                 }
             }

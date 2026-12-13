@@ -91,22 +91,26 @@ public class ChatHistoryClient(
     private suspend fun requestWithRetry(block: suspend () -> HttpResponse): HttpResponse? {
         var attempt = 0
         while (true) {
-            val result = runCatching {
-                paceMutex.withLock {
+            val result = try {
+                val waitMs = paceMutex.withLock {
                     val now = clockMs()
-                    if (now < nextAllowedMs) sleepMs(nextAllowedMs - now)
-                    val startedAt = clockMs()
-                    try {
-                        block()
-                    } finally {
-                        nextAllowedMs = maxOf(nextAllowedMs, startedAt + CHAT_HISTORY_REQUEST_SPACING_MS)
-                    }
+                    val slot = maxOf(now, nextAllowedMs)
+                    nextAllowedMs = slot + CHAT_HISTORY_REQUEST_SPACING_MS
+                    slot - now
                 }
+                if (waitMs > 0L) sleepMs(waitMs)
+                Result.success(block())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Result.failure(e)
             }
             val response = result.getOrNull()
             if (response != null) {
                 if (response.status == 429) {
-                    nextAllowedMs = maxOf(nextAllowedMs, clockMs() + CHAT_HISTORY_RATE_LIMIT_DELAY_MS)
+                    paceMutex.withLock {
+                        nextAllowedMs = maxOf(nextAllowedMs, clockMs() + CHAT_HISTORY_RATE_LIMIT_DELAY_MS)
+                    }
                     return null
                 }
                 if (response.ok || !isRetryableStatus(response.status)) return response

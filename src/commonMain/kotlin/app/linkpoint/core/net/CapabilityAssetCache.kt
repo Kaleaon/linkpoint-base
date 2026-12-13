@@ -2,21 +2,21 @@ package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.concurrent.SynchronizedMap
-import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.EmptyCoroutineContext
+import app.linkpoint.core.scene.AssetFetchPipeline
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 /**
  * Shared single-flight HTTP asset download and decode cache for capability-backed fetchers.
  *
  * Results (including failures) are remembered per [Uuid] so an asset is requested once. Concurrent
  * callers for the same [Uuid] join the same in-flight [Deferred]; if two calls race to insert,
- * the losing coroutine is cancelled.
+ * the losing coroutine is cancelled. Downloads and CPU decodes run through [AssetFetchPipeline]
+ * with independent IO and decode concurrency limits.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class CapabilityAssetCache<T>(
@@ -24,15 +24,20 @@ internal class CapabilityAssetCache<T>(
     private val scope: CoroutineScope,
     private val capability: () -> String?,
     private val enabled: () -> Boolean = { true },
-    maxConcurrent: Int = 4,
-    private val coroutineContext: CoroutineContext = EmptyCoroutineContext,
+    maxIoConcurrent: Int = 4,
+    maxDecodeConcurrent: Int = 4,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val queryParam: String,
     private val headers: Map<String, String> = emptyMap(),
     private val timeoutMs: Int = 60_000,
     private val errorLabel: String,
     private val decode: (Uuid, ByteArray) -> T,
 ) {
-    private val gate = Semaphore(maxConcurrent)
+    private val pipeline = AssetFetchPipeline(
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
+    )
     private val cache = SynchronizedMap<Uuid, Deferred<Result<T>>>()
 
     fun peek(id: Uuid): T? {
@@ -56,15 +61,16 @@ internal class CapabilityAssetCache<T>(
         if (!enabled()) return null
         cache[id]?.let { return it }
         val cap = capability() ?: return null
-        val job = scope.async(coroutineContext) {
-            gate.withPermit {
-                runCatching {
+        val job = scope.async {
+            pipeline.execute(
+                download = {
                     val sep = if (cap.contains('?')) '&' else '?'
                     val r = http.get("$cap${sep}$queryParam=$id", headers, timeoutMs)
                     if (!r.ok) throw HttpException("$errorLabel $id: HTTP ${r.status}", r.status)
-                    decode(id, r.body)
-                }
-            }
+                    r.body
+                },
+                decode = { body -> decode(id, body) },
+            )
         }
         val prior = cache.putIfAbsent(id, job)
         if (prior != null) {

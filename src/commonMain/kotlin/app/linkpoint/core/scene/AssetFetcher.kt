@@ -3,6 +3,7 @@ package app.linkpoint.core.scene
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.CapabilityAssetCache
 import app.linkpoint.core.net.Http
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -17,13 +18,18 @@ class MeshFetcher(
     capability: () -> String?,
     enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
+    maxIoConcurrent: Int = maxConcurrent,
+    maxDecodeConcurrent: Int = maxConcurrent,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val cache = CapabilityAssetCache(
         http = http,
         scope = scope,
         capability = capability,
         enabled = enabled,
-        maxConcurrent = maxConcurrent,
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
         queryParam = "mesh_id",
         headers = mapOf("Accept" to "application/vnd.ll.mesh"),
         timeoutMs = 60_000,
@@ -54,13 +60,18 @@ class MaterialFetcher(
     capability: () -> String?,
     enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
+    maxIoConcurrent: Int = maxConcurrent,
+    maxDecodeConcurrent: Int = maxConcurrent,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val cache = CapabilityAssetCache(
         http = http,
         scope = scope,
         capability = capability,
         enabled = enabled,
-        maxConcurrent = maxConcurrent,
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
         queryParam = "material_id",
         headers = emptyMap(),
         timeoutMs = 60_000,
@@ -89,14 +100,18 @@ class SculptFetcher(
     capability: () -> String?,
     enabled: () -> Boolean = { true },
     private val maxDimension: Int = 64,
+    maxIoConcurrent: Int = 4,
+    maxDecodeConcurrent: Int = 2,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val cache = CapabilityAssetCache(
         http = http,
         scope = scope,
         capability = capability,
         enabled = enabled,
-        maxConcurrent = 2,
-        coroutineContext = Dispatchers.Default,
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
         queryParam = "texture_id",
         headers = mapOf("Accept" to "image/x-j2c"),
         timeoutMs = 60_000,
