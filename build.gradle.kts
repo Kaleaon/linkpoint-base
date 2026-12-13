@@ -22,8 +22,24 @@ kotlin {
     // Desktop native — Kotlin/Native shared libraries with a C ABI.
     // Consumed by linkpoint-pc (Windows) and linkpoint-linux.
     mingwX64()
-    linuxX64()
-    linuxArm64()
+    listOf(linuxX64(), linuxArm64()).forEach {
+        val multiarchInclude = when (it.name) {
+            "linuxX64" -> "/usr/include/x86_64-linux-gnu"
+            "linuxArm64" -> "/usr/include/aarch64-linux-gnu"
+            else -> null
+        }
+        it.compilations.getByName("main") {
+            cinterops {
+                val libcurl by creating {
+                    defFile(project.file("src/linuxMain/nativeInterop/cinterop/libcurl.def"))
+                    if (multiarchInclude != null) {
+                        compilerOpts("-idirafter", multiarchInclude)
+                    }
+                    compilerOpts("-idirafter", "/usr/include")
+                }
+            }
+        }
+    }
 
     // Framework binaries for the Apple targets. Without a declared
     // framework binary, KMP generates no link*Framework* tasks at all —
