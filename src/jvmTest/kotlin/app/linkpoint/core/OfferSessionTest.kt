@@ -412,6 +412,54 @@ class OfferSessionTest {
         scope.cancel()
     }
 
+    @Test fun invalidLoadUrlAndImDialog28OffersAreRejected() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val socket = ScriptedSocket()
+        val (session, _) = newSession(scope, socket)
+        connect(session, socket)
+        val objectId = Uuid(8000L, 10L)
+
+        fun loadUrlPacket(seq: Int, url: String) = packet(
+            seq,
+            Msg.LoadURL,
+            WireWriter().str1("Sign").uuid(objectId).uuid(offerer).bool(false)
+                .str1("Visit").str1(url).toByteArray(),
+        )
+
+        val benignControlUrl = "http://example.com/control"
+        val inertLoadUrl = "file:///tmp/inert-loadurl-marker"
+        val inertIm28Url = "unsafe-scheme://inert-im28-marker"
+        val sentinelUrl = "https://example.com/sentinel"
+
+        socket.enqueue(loadUrlPacket(2, benignControlUrl))
+        socket.enqueue(loadUrlPacket(3, inertLoadUrl))
+        socket.enqueue(loadUrlPacket(4, "javascript:alert(1)"))
+        socket.enqueue(loadUrlPacket(5, "https://user:pass@example.com/creds"))
+        socket.enqueue(loadUrlPacket(6, "https://example.com/ctrl\nline"))
+        socket.enqueue(loadUrlPacket(7, "example.com/schemeless"))
+        socket.enqueue(packet(8, Msg.ImprovedInstantMessage,
+            imBody(offerer, 28, Uuid(8000L, 11L), "System", "Bad IM 28 scheme", "$inertIm28Url\u0000".encodeToByteArray())))
+        socket.enqueue(packet(9, Msg.ImprovedInstantMessage,
+            imBody(offerer, 28, Uuid(8000L, 12L), "System", "Bad IM 28 creds", "https://u:p@example.org\u0000".encodeToByteArray())))
+        socket.enqueue(packet(10, Msg.ImprovedInstantMessage,
+            imBody(offerer, 28, Uuid(8000L, 13L), "System", "Bad IM 28 embedded nul", "https://example.org/\u0000x\u0000".encodeToByteArray())))
+        socket.enqueue(packet(11, Msg.ImprovedInstantMessage,
+            imBody(offerer, 28, Uuid(8000L, 14L), "System", "Valid IM 28", "HTTPS://example.org/valid".encodeToByteArray())))
+        socket.enqueue(loadUrlPacket(12, sentinelUrl))
+
+        await("sentinel load-url offer surfaced") {
+            session.offers.value.filterIsInstance<PendingOffer.LoadUrl>().any { it.url == sentinelUrl }
+        }
+
+        val surfacedUrls = session.offers.value.filterIsInstance<PendingOffer.LoadUrl>().map { it.url }
+        assertEquals(listOf(benignControlUrl, "HTTPS://example.org/valid", sentinelUrl), surfacedUrls)
+        assertFalse(surfacedUrls.contains(inertLoadUrl))
+        assertFalse(surfacedUrls.contains(inertIm28Url))
+        assertTrue(session.chat.value.none { it.text.contains("Bad IM 28") })
+        assertTrue(session.chat.value.any { it.text.contains("Valid IM 28") })
+        scope.cancel()
+    }
+
     // ---- the lure decline and the notice attachment -------------------------------
 
     @Test fun lureDeclineSendsDenyTeleport() = runBlocking {

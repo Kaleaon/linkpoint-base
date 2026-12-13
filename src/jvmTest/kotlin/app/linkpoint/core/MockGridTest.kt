@@ -29,7 +29,7 @@ class MockGridTest {
         MockGrid().start().use { grid ->
             val http = UrlConnectionHttp()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val result = LoginClient.login(http, LoginRequest(Grid("mock", "Mock", grid.loginUrl), "Mock Resident", "pw", deviceId = "t"))
+            val result = LoginClient.login(http, LoginRequest(Grid("mock", "Mock", grid.loginUrl), "Mock Resident", "pw", deviceId = "t", allowCleartextHttp = true))
             assertEquals(grid.agent.toString(), result.agentId)
 
             val s = ViewerSession(http, scope)

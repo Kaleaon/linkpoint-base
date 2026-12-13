@@ -38,7 +38,7 @@ class OpenSimLiveSocialTest {
         val s = ViewerSession(http, scope)
         val end = System.currentTimeMillis() + 120_000
         while (true) {
-            try { s.connect(LoginClient.login(http, LoginRequest(Grid("opensim-local", "Local OpenSim", url!!), name, pw, start = start, deviceId = "live-social-$name"))); break }
+            try { s.connect(LoginClient.login(http, LoginRequest(Grid("opensim-local", "Local OpenSim", url!!), name, pw, start = start, deviceId = "live-social-$name", allowCleartextHttp = true))); break }
             catch (e: LoginFailure) { if (!(e.message ?: "").contains("already logged in") || System.currentTimeMillis() > end) throw e; delay(3000) }
         }
         eventually(what = "$name: region handshake") { s.region.value?.takeIf { !it.name.isNullOrEmpty() } }

@@ -2,6 +2,7 @@ package app.linkpoint.core.im
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.InventoryState
+import app.linkpoint.core.tools.WebAddress
 
 /**
  * The pure protocol rules behind actionable offers and dialogs (U-24):
@@ -94,13 +95,39 @@ fun parseGroupInviteBucket(bucket: ByteArray): GroupInviteBucket? {
 }
 
 /**
+ * Validate an untrusted URL from a LoadURL packet or IM dialog 28
+ * bucket. Only well-formed `http://` and `https://` URLs with a valid
+ * host, no embedded credentials, and no control characters are
+ * accepted; everything else returns null so downstream shells never
+ * hand arbitrary URI schemes to OS handlers.
+ */
+fun validateLoadUrl(raw: String): String? {
+    if (raw.any { it < ' ' || it == '\u007F' }) return null
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("http://", ignoreCase = true) &&
+        !trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+        return null
+    }
+    val addr = WebAddress.parse(trimmed) ?: return null
+    val scheme = addr.scheme.lowercase()
+    if (scheme != "http" && scheme != "https") return null
+    if (addr.userInfo != null) return null
+    if (addr.host.isNullOrEmpty()) return null
+    return addr.text
+}
+
+/**
  * Decode a system load-URL offer's binary bucket (IM dialog 28): the
- * URL is the bucket's bytes minus the trailing NUL the sender packs.
- * An empty bucket is malformed (the viewer aborts on it).
+ * URL is the bucket's bytes minus an optional trailing NUL the sender
+ * packs, validated as an `http://` or `https://` URL. An empty bucket
+ * or an invalid URL is rejected.
  */
 fun parseGotoUrlBucket(bucket: ByteArray): String? {
     if (bucket.isEmpty()) return null
-    return bucket.decodeToString(0, bucket.size - 1)
+    val end = if (bucket.last() == 0.toByte()) bucket.size - 1 else bucket.size
+    if (end == 0) return null
+    return validateLoadUrl(bucket.decodeToString(0, end))
 }
 
 /**

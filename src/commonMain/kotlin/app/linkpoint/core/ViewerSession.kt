@@ -26,6 +26,7 @@ import app.linkpoint.core.im.parseGotoUrlBucket
 import app.linkpoint.core.im.parseGroupInviteBucket
 import app.linkpoint.core.im.parseTaskOfferBucket
 import app.linkpoint.core.im.toRawBytes
+import app.linkpoint.core.im.validateLoadUrl
 import app.linkpoint.core.input.*
 import app.linkpoint.core.macro.*
 import app.linkpoint.core.mode.*
@@ -56,13 +57,18 @@ import app.linkpoint.core.terrain.TerrainDecoder
 import app.linkpoint.core.concurrent.SynchronizedMap
 import kotlin.math.pow
 import kotlin.math.sqrt
+import kotlin.time.Clock
 import kotlin.time.TimeSource
 import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.*
-import kotlinx.datetime.Clock
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * A live Second Life session: one UDP circuit, the capability event queue, and the state the UI
@@ -109,6 +115,9 @@ class ViewerSession(
     private val handshakeTimeoutMs: Long = 30_000,
     private val silenceTimeoutMs: Long = 60_000,
     private val watchdogIntervalMs: Long = 5_000,
+    private val complexityDebounceMs: Long = 250L,
+    private val complexityMaxWaitMs: Long = 1_000L,
+    private val complexityDispatcher: CoroutineDispatcher = Dispatchers.Default,
     val networkMonitor: NetworkMonitor = BasicNetworkMonitor(),
     val errorRecoveryManager: ErrorRecoveryManager = ErrorRecoveryManager(networkMonitor, scope),
 ) {
@@ -655,6 +664,11 @@ class ViewerSession(
     private val avatarRenderTimes = SynchronizedMap<Uuid, Float>()
 
     private val complexityGatherer by lazy { AvatarComplexityGatherer(scene, appearances, attachments) }
+    private val complexityTrigger = Channel<Unit>(Channel.CONFLATED)
+    private val complexityWorkerLock = SynchronizedObject()
+    private var complexityWorkerJob: Job? = null
+    private val _complexityRecomputeCount = atomic(0L)
+    internal val complexityRecomputeCount: Long get() = _complexityRecomputeCount.value
     private var renderInfoLoop: AvatarRenderInfoLoop? = null
 
     /**
@@ -740,6 +754,7 @@ class ViewerSession(
         _recoveryState.value = SessionRecoveryState(isOnline = networkMonitor.isOnline.value)
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _filterLog.value = emptyList(); drawDistanceOverrideMeters = null; bandwidthKbps = defaultBandwidthKbps(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); gestureFetcher.clear(); ownAnimations.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions(); _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE; directorMachine.reset(); _directorTrack.value = null; _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE; directorTicker?.cancel(); directorTicker = null
+        cancelComplexityWorker()
         _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
@@ -1025,6 +1040,7 @@ class ViewerSession(
         // Stop listening to the old simulator and forget its region *before* the new circuit starts: the new
         // simulator begins streaming terrain and objects as soon as it accepts us, and those must not be wiped.
         previousJobs.forEach { it.cancel() }
+        cancelComplexityWorker()
         scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); _nearby.value = emptyList()
         _parcel.value = null; _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
 
@@ -1079,6 +1095,7 @@ class ViewerSession(
     }
 
     private var capsJob: Job? = null
+    private var eventQueueJob: Job? = null
     @Volatile private var currentSimIp: String = ""
     @Volatile private var currentSimPort: Int = 0
     @Volatile private var currentCircuitCode: Int = 0
@@ -1099,6 +1116,7 @@ class ViewerSession(
 
     private fun startCaps(seed: String) {
         capsJob?.cancel()
+        eventQueueJob?.cancel()
         currentSeedCapability = seed
         if (seed.isBlank()) {
             capsSettled.complete(Unit)
@@ -1106,8 +1124,8 @@ class ViewerSession(
         }
         capsJob = scope.launch {
             try {
-                val caps = Caps.fetch(http, seed)
-                applyFetchedCapsAndRunEventQueue(seed, caps)
+                val seedResult = Caps.fetchWithFeatures(http, seed)
+                applyFetchedCapsAndRunEventQueue(seed, seedResult)
             } catch (e: CancellationException) {
                 capsSettled.complete(Unit)
                 throw e
@@ -1118,37 +1136,58 @@ class ViewerSession(
         }
     }
 
-    private fun restartCapsWithFetched(seed: String, caps: Map<String, String>) {
-        capsJob?.cancel()
+    private fun restartCapsWithFetched(seed: String, seedResult: Caps.SeedResult) {
         currentSeedCapability = seed
-        capsJob = scope.launch {
-            try {
-                applyFetchedCapsAndRunEventQueue(seed, caps)
-            } catch (e: CancellationException) {
-                capsSettled.complete(Unit)
-                throw e
-            }
+        val caps = seedResult.caps
+        _capabilities.value = caps
+        capsSettled.complete(Unit)
+        val eq = caps["EventQueueGet"] ?: return
+        startEventQueueLoop(seed, eq)
+    }
+
+    private fun startEventQueueLoop(seed: String, eq: String) {
+        eventQueueJob?.cancel()
+        eventQueueJob = scope.launch {
+            val exit = EventQueue(http, eq).run(
+                scope = this,
+                onEvent = ::onEvent,
+                onHealthy = {
+                    consecutiveEventQueueRecoveries = 0
+                    if (_state.value == ConnectionState.RECOVERING) {
+                        _state.value = ConnectionState.CONNECTED
+                    }
+                    if (_recoveryState.value.phase == RecoveryPhase.DETECTING || _recoveryState.value.phase == RecoveryPhase.RECONNECTING) {
+                        _recoveryState.value = SessionRecoveryState(
+                            phase = RecoveryPhase.RECOVERED,
+                            isOnline = networkMonitor.isOnline.value,
+                            message = t(StringKeys.SESSION_RECOVERED),
+                        )
+                    }
+                },
+            )
+            handleEventQueueExit(seed, exit)
         }
     }
 
-    private suspend fun CoroutineScope.applyFetchedCapsAndRunEventQueue(seed: String, caps: Map<String, String>) {
+    private suspend fun CoroutineScope.applyFetchedCapsAndRunEventQueue(seed: String, seedResult: Caps.SeedResult) {
+        val caps = seedResult.caps
         _capabilities.value = caps
         capsSettled.complete(Unit)
-        // Voice gate: SimulatorFeatures are fetched per region
-        // entry; entering a region leaves the old region's voice.
-        launch { voice.onRegionEntered(seed) }
+        // Voice and game-control gates: resolve SimulatorFeatures once per
+        // region entry (inline from seed or a single GET to the cap URL)
+        // and pass the map to both gates without extra seed POSTs.
+        // Fails closed — a region that never answers leaves game-control
+        // shut and voice availability Unknown.
+        launch {
+            _gameControlEnabled.value = false
+            val features = Caps.fetchSimulatorFeatures(http, seedResult)
+            _gameControlEnabled.value = GameControlGate.isEnabled(features)
+            voice.onRegionEntered(seed, prefetchedFeatures = features, featuresKnown = true)
+        }
         // UI language (U-63): the grid learns the agent language
         // after login / region change, per LLAgentLanguage::update.
         // No-op when the region does not offer the cap.
         launch { updateAgentLanguage() }
-        // Game-control gate (U-55): SimulatorFeatures are fetched
-        // per region entry; entering a region re-reads
-        // GameControlEnabled. Fails closed — a region that never
-        // answers leaves the gate shut and no GameControlData is
-        // ever sent (the engine's send deadline is left untouched
-        // while closed, so the first frame after the feature
-        // appears sends immediately).
-        launch { _gameControlEnabled.value = GameControlGate.fetch(http, seed) }
         // AvatarRenderInfo loop (U-57): the region reports avatar
         // weights (GET every 15 s) and this viewer reports its
         // own (POST every 60 s + 2 s per avatar). Only when the
@@ -1175,24 +1214,7 @@ class ViewerSession(
             }
         }
         val eq = caps["EventQueueGet"] ?: return
-        val exit = EventQueue(http, eq).run(
-            scope = this,
-            onEvent = ::onEvent,
-            onHealthy = {
-                consecutiveEventQueueRecoveries = 0
-                if (_state.value == ConnectionState.RECOVERING) {
-                    _state.value = ConnectionState.CONNECTED
-                }
-                if (_recoveryState.value.phase == RecoveryPhase.DETECTING || _recoveryState.value.phase == RecoveryPhase.RECONNECTING) {
-                    _recoveryState.value = SessionRecoveryState(
-                        phase = RecoveryPhase.RECOVERED,
-                        isOnline = networkMonitor.isOnline.value,
-                        message = t(StringKeys.SESSION_RECOVERED),
-                    )
-                }
-            },
-        )
-        handleEventQueueExit(seed, exit)
+        startEventQueueLoop(seed, eq)
     }
 
     private suspend fun handleEventQueueExit(seed: String, exit: EventQueueExit) {
@@ -1277,8 +1299,8 @@ class ViewerSession(
             },
         ) {
             if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
-            val freshCaps = Caps.fetch(http, seed)
-            if (freshCaps["EventQueueGet"].isNullOrBlank()) {
+            val freshSeedResult = Caps.fetchWithFeatures(http, seed)
+            if (freshSeedResult.caps["EventQueueGet"].isNullOrBlank()) {
                 throw HttpException("Seed capability did not return EventQueueGet", 404)
             }
             if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
@@ -1288,7 +1310,7 @@ class ViewerSession(
                 isOnline = networkMonitor.isOnline.value,
                 message = t(StringKeys.SESSION_RECOVERED),
             )
-            restartCapsWithFetched(seed, freshCaps)
+            restartCapsWithFetched(seed, freshSeedResult)
         }
     }
 
@@ -1553,12 +1575,13 @@ class ViewerSession(
             for (localId in result.killed) { attachments.removeObject(localId); if (animesh.removeObject(localId)) animeshChanged = true }
             // U-57: an avatar or attachment-tree object arriving in full
             // changes the ARC inputs (appearance, attachments, scale,
-            // sculpt, faces) — recompute the region's complexity values.
+            // sculpt, faces) — schedule a debounced complexity refresh.
             // U-58: an animesh root/child arriving, or a record flipping,
-            // changes the control-avatar costs too. (A killed linkset child
-            // does not recompute — the same staleness class as U-57's
-            // attachment kills; the next Full update recomputes.)
-            if (result.full.any { it.isAvatar || it.parentId != 0L || animesh.isAnimeshPart(it, scene) } || animeshChanged) recomputeAvatarComplexity()
+            // changes the control-avatar costs too. Ordinary world linkset
+            // child prims are ignored.
+            if (animeshChanged || result.full.any { it.isAvatar || (it.parentId != 0L && scene.root(it)?.isAvatar == true) || animesh.isAnimeshPart(it, scene) }) {
+                scheduleComplexityRecompute()
+            }
             return
         }
         when (val m = Messages.parse(rx.id, rx.body)) {
@@ -1749,8 +1772,8 @@ class ViewerSession(
                 appearances.apply(m)
                 attachments.applyAppearance(m.agentId, m.attachments)
                 // U-57: a new appearance changes the body-parts cost and
-                // the worn-attachment list — recompute this avatar.
-                recomputeAvatarComplexity()
+                // the worn-attachment list — schedule a debounced recompute.
+                scheduleComplexityRecompute()
             }
             is Incoming.AgentWearablesUpdate -> ownAppearance.applyWearablesUpdate(m)
             is Incoming.AvatarAnimation -> {
@@ -2074,10 +2097,11 @@ class ViewerSession(
      * outright — there is no reply to send for a LoadURL.
      */
     private fun onLoadUrl(m: Incoming.LoadUrl) {
+        val url = validateLoadUrl(m.url) ?: return
         if (muteStore.isMutedAny(m.objectId, m.objectName)) return
         if (muteStore.isMutedAny(m.ownerId, null)) return
         val offer = PendingOffer.LoadUrl(
-            Uuid.random(), m.ownerId, m.objectName, m.message, m.url, m.objectId, m.ownerIsGroup,
+            Uuid.random(), m.ownerId, m.objectName, m.message, url, m.objectId, m.ownerIsGroup,
         )
         val haystack = MessageHaystack(m.objectName, m.message, _region.value?.name, m.ownerId, MessageSourceType.LOAD_URL)
         if (maybeAutoAnswerLoadUrl(offer, haystack)) return
@@ -3425,24 +3449,48 @@ class ViewerSession(
 
     /**
      * One GetDisplayNames round for [ids] (at most 90 per request, the
-     * cap's documented batch): true when every batch answered — ids the
-     * grid does not know are simply absent from its answer, which still
-     * counts as answered — false on the first HTTP or parse failure.
+     * cap's documented batch) executed concurrently with bounded
+     * parallelism: true when every batch answered — ids the grid does
+     * not know are simply absent from its answer, which still counts as
+     * answered — false when any batch has an HTTP or parse failure
+     * (valid batches still apply to [nameStore]).
      */
-    private suspend fun fetchDisplayNames(capUrl: String, ids: List<Uuid>): Boolean {
-        for (chunk in ids.chunked(90)) {
-            val r = http.get(
-                app.linkpoint.core.names.DisplayNamesProtocol.url(capUrl, chunk),
-                mapOf("Accept" to "application/llsd+xml"), 30_000,
-            )
-            if (!r.ok) return false
-            val parsed = app.linkpoint.core.names.DisplayNamesProtocol.parseResponse(Llsd.parseXml(r.body)) ?: return false
-            if (parsed.names.isNotEmpty()) {
-                nameStore.putAll(parsed.names)
-                refreshFriendNames()
-            }
+    private suspend fun fetchDisplayNames(
+        capUrl: String,
+        ids: List<Uuid>,
+        maxConcurrent: Int = 4,
+    ): Boolean {
+        val chunks = ids.chunked(90)
+        if (chunks.isEmpty()) return true
+        val gate = Semaphore(maxConcurrent)
+        val results = coroutineScope {
+            chunks.map { chunk ->
+                async {
+                    gate.withPermit {
+                        try {
+                            val r = http.get(
+                                app.linkpoint.core.names.DisplayNamesProtocol.url(capUrl, chunk),
+                                mapOf("Accept" to "application/llsd+xml"),
+                                30_000,
+                            )
+                            if (!r.ok) return@withPermit false
+                            val parsed = app.linkpoint.core.names.DisplayNamesProtocol.parseResponse(Llsd.parseXml(r.body))
+                                ?: return@withPermit false
+                            if (parsed.names.isNotEmpty()) {
+                                nameStore.putAll(parsed.names)
+                                refreshFriendNames()
+                            }
+                            true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                }
+            }.awaitAll()
         }
-        return true
+        return results.all { it }
     }
 
     // ---- actions ---------------------------------------------------------------------------------
@@ -3586,7 +3634,7 @@ class ViewerSession(
      * mute list simply skip the round — the loop retries next hour.
      * The job lives in [jobs] and dies on disconnect.
      */
-    private suspend fun syncChatHistoryAtLogin() {
+    private suspend fun syncChatHistoryAtLogin(maxConcurrent: Int = 4) {
         if (chatHistoryRequested) return
         chatHistoryRequested = true
         withTimeoutOrNull(20_000) { capsSettled.await() }
@@ -3602,10 +3650,22 @@ class ViewerSession(
                 }
                 if (fetch != null) {
                     chatHistoryStore.updateList(fetch.entries, clock())
-                    for (entry in fetch.entries) {
-                        if (_state.value != ConnectionState.CONNECTED) return
-                        if (chatHistoryStore.needsSync(entry.residentId)) {
-                            syncChatHistoryResident(entry.residentId)
+                    val pending = fetch.entries
+                        .map { it.residentId }
+                        .distinct()
+                        .filter { chatHistoryStore.needsSync(it) }
+                    if (pending.isNotEmpty()) {
+                        val gate = Semaphore(maxConcurrent)
+                        coroutineScope {
+                            pending.forEach { residentId ->
+                                launch {
+                                    gate.withPermit {
+                                        if (_state.value == ConnectionState.CONNECTED) {
+                                            syncChatHistoryResident(residentId)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3632,11 +3692,20 @@ class ViewerSession(
         if (muteStore.isMuted(residentId, null, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) return
         val advertisedAtPassStart = chatHistoryStore.historyFor(residentId)?.advertisedToken
         chatHistoryStore.beginSync(residentId, clock())
+        val stagedRows = ArrayList<app.linkpoint.core.im.ServiceChatRow>()
+        var firstPageApplied = false
+        var terminal = false
+        var terminalApplied = false
+        fun flushStaged(isTerminal: Boolean) {
+            if (stagedRows.isEmpty() && (!isTerminal || terminalApplied)) return
+            chatHistoryStore.applyPage(residentId, stagedRows, isTerminal, advertisedAtPassStart, clock())
+            stagedRows.clear()
+            if (isTerminal) terminalApplied = true
+        }
         try {
             var cursor: String? = null
             var rowsStaged = 0
             var bytesStaged = 0L
-            var terminal = false
             while (!terminal && _state.value == ConnectionState.CONNECTED) {
                 val fetch = chatHistoryClient.fetchPage(
                     agentId,
@@ -3648,16 +3717,25 @@ class ViewerSession(
                 if (bytesStaged > app.linkpoint.core.im.CHAT_HISTORY_MAX_PASS_BYTES) break
                 rowsStaged += fetch.page.rows.size
                 if (rowsStaged > app.linkpoint.core.im.CHAT_HISTORY_MAX_PASS_ROWS) break
-                chatHistoryStore.applyPage(residentId, fetch.page.rows, fetch.page.terminal, advertisedAtPassStart, clock())
+                if (!firstPageApplied) {
+                    chatHistoryStore.applyPage(residentId, fetch.page.rows, fetch.page.terminal, advertisedAtPassStart, clock())
+                    firstPageApplied = true
+                    if (fetch.page.terminal) terminalApplied = true
+                } else {
+                    stagedRows.addAll(fetch.page.rows)
+                }
                 terminal = fetch.page.terminal
                 cursor = fetch.page.nextCursor
                 if (cursor == null) break
             }
+            flushStaged(terminal)
             if (!terminal) chatHistoryStore.endSync(residentId, clock())
         } catch (e: CancellationException) {
+            flushStaged(false)
             chatHistoryStore.endSync(residentId, clock())
             throw e
         } catch (e: Exception) {
+            flushStaged(false)
             chatHistoryStore.endSync(residentId, clock())
         }
     }
@@ -4347,25 +4425,35 @@ class ViewerSession(
         // the model so far, the categories this reply carries,
         // and the root (which counts as known even before its
         // own folder record lands).
-        val known = before.folders.keys + carriedCategories.map { it.id } +
-            groups.map { it.folderId }.filter { it != Uuid.ZERO } + listOfNotNull(before.rootId)
+        val replyFolderIds = HashSet<Uuid>(carriedCategories.size + groups.size)
+        for (c in carriedCategories) replyFolderIds.add(c.id)
+        for (g in groups) {
+            if (g.folderId != Uuid.ZERO) replyFolderIds.add(g.folderId)
+        }
         val lostItems = mutableListOf<InventoryItem>()
-        val filedItems = HashMap<Uuid, List<InventoryItem>>()
+        val filedItems = HashMap<Uuid, MutableList<InventoryItem>>()
         for (g in groups) {
             if (g.folderId == Uuid.ZERO) {
                 lostItems += g.items
                 continue
             }
             for (item in g.items) {
-                if (item.parentId == Uuid.ZERO || (item.parentId != g.folderId && item.parentId !in known)) {
+                val parentId = item.parentId
+                if (parentId == Uuid.ZERO ||
+                    (parentId != g.folderId &&
+                        parentId !in before.folders &&
+                        parentId != before.rootId &&
+                        parentId !in replyFolderIds)
+                ) {
                     lostItems += item
                 } else if (!lostOnly) {
-                    filedItems[g.folderId] = filedItems[g.folderId].orEmpty() + item
+                    filedItems.getOrPut(g.folderId) { ArrayList() }.add(item)
                 }
             }
         }
-        val lostAndFoundId = (before.folders.values + carriedCategories)
+        val lostAndFoundId = before.folders.values
             .firstOrNull { it.typeDefault == InventoryOrphans.FT_LOST_AND_FOUND }?.id
+            ?: carriedCategories.firstOrNull { it.typeDefault == InventoryOrphans.FT_LOST_AND_FOUND }?.id
         val filingTarget = lostAndFoundId ?: before.rootId
         _inventory.update { st ->
             var items = st.items
@@ -4399,8 +4487,14 @@ class ViewerSession(
         }
         if (carriedCategories.isNotEmpty()) {
             val now = _inventory.value
-            val orphans = InventoryOrphans.findOrphanedFolders(now.folders, now.rootId)
-                .filter { candidate -> carriedCategories.any { it.id == candidate.id } }
+            val seenIds = HashSet<Uuid>(carriedCategories.size)
+            val candidates = ArrayList<InventoryFolder>(carriedCategories.size)
+            for (c in carriedCategories) {
+                if (seenIds.add(c.id)) {
+                    now.folders[c.id]?.let { candidates.add(it) }
+                }
+            }
+            val orphans = InventoryOrphans.findOrphanedFolders(now.folders, now.rootId, candidates)
             applyFolderRecovery(orphans)
         }
     }
@@ -5380,13 +5474,16 @@ class ViewerSession(
         voice.onDisconnected()
         gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions()
         renderInfoLoop?.stop(); renderInfoLoop = null
-        _avatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
+        cancelComplexityWorker()
+        _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _loginFirstLogin.value = null // U-56: per-login; the mode state itself survives (per-account preference).
         jobs.forEach { it.cancel() }; jobs.clear()
         directorTicker?.cancel(); directorTicker = null; directorMachine.reset(); _directorTrack.value = null; _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE
         chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear()
         capsJob?.cancel()
+        eventQueueJob?.cancel()
         circuitJobs.forEach { it.cancel() }; circuitJobs.clear()
+        cancelComplexityWorker()
         circuit?.close(); circuit = null
         closeChildren()
         _nearby.value = emptyList()
@@ -5541,27 +5638,71 @@ class ViewerSession(
     fun reportedComplexityFor(id: Uuid): Int? = _reportedComplexity.value[id]
 
     /**
+     * Signal the conflated background worker to recompute avatar and control-avatar
+     * complexity off the UDP message-collection coroutine. Non-blocking.
+     */
+    private fun scheduleComplexityRecompute() {
+        complexityTrigger.trySend(Unit)
+        synchronized(complexityWorkerLock) {
+            if (complexityWorkerJob?.isActive != true) {
+                complexityWorkerJob = scope.launch(complexityDispatcher) {
+                    complexityRecomputeLoop()
+                }
+            }
+        }
+    }
+
+    /** Cancel any pending debounced complexity recomputation and drain stale signals. */
+    private fun cancelComplexityWorker() {
+        val job = synchronized(complexityWorkerLock) {
+            complexityWorkerJob.also { complexityWorkerJob = null }
+        }
+        job?.cancel()
+        complexityTrigger.tryReceive()
+    }
+
+    private suspend fun complexityRecomputeLoop() {
+        val debounceMs = complexityDebounceMs.coerceAtLeast(0L)
+        val maxWaitMs = complexityMaxWaitMs.coerceAtLeast(debounceMs)
+        while (currentCoroutineContext().isActive) {
+            complexityTrigger.receive()
+            if (debounceMs > 0L) {
+                val deadline = clock() + maxWaitMs
+                while (true) {
+                    val remaining = deadline - clock()
+                    if (remaining <= 0L) break
+                    val waitMs = minOf(debounceMs, remaining)
+                    val gotMore = withTimeoutOrNull(waitMs) { complexityTrigger.receive() }
+                    if (gotMore == null) break
+                }
+            }
+            recomputeAvatarComplexity()
+        }
+    }
+
+    /**
      * Recompute every avatar's ARC total from the scene + appearance
-     * stores. Triggered on appearance/attachment change (below) — the
-     * viewer's trigger is `mVisualComplexityStale` with a recompute at
-     * most once per 200 frames; the core has no frame clock, so the
-     * session recomputes event-driven on the same triggers instead
-     * (documented divergence, same inputs, same formula).
+     * stores. Automatic triggers from incoming packets are debounced on
+     * a background worker via [scheduleComplexityRecompute]; direct calls
+     * execute synchronously and populate [avatarComplexity] and
+     * [controlAvatarComplexity] before returning.
      */
     fun recomputeAvatarComplexity() {
+        val index = complexityGatherer.snapshotIndex()
         val ids = LinkedHashSet<Uuid>()
-        for (obj in scene.snapshot()) if (obj.isAvatar) obj.fullId?.let { ids += it }
+        for (obj in index.objects) if (obj.isAvatar) obj.fullId?.let { ids += it }
         if (::agentId.isInitialized) ids += agentId
-        _avatarComplexity.value = complexityGatherer.gatherAll(ids, complexityProviders)
+        _avatarComplexity.value = complexityGatherer.gatherAll(ids, complexityProviders, index)
             .mapValues { it.value.total }
         // U-58: one cost per known animesh root (attached or in-world),
         // so the control avatar's own render decision reads its own
         // complexity; attached roots additionally join their owner's
         // total through the gatherer's control-avatar component.
         _controlAvatarComplexity.value = animesh.snapshot().associate { record ->
-            val root = scene.get(record.rootLocalId)
-            record.objectId to (root?.let { complexityGatherer.controlAvatarCost(it, complexityProviders).toLong() } ?: 0L)
+            val root = index.byLocalId[record.rootLocalId]
+            record.objectId to (root?.let { complexityGatherer.controlAvatarCost(it, complexityProviders, index).toLong() } ?: 0L)
         }
+        _complexityRecomputeCount.incrementAndGet()
     }
 
     /** The pure render decision for one avatar at a shell-supplied visibility rank (self = 1; see [decideRender]). */
@@ -5607,9 +5748,8 @@ class ViewerSession(
     /** True when the avatar is within [rangeMeters] of self (Catznip "nearby avatars" exception); false when either avatar object is absent. */
     private fun isNearbyAvatar(id: Uuid, rangeMeters: Float): Boolean {
         if (!::agentId.isInitialized) return false
-        val snapshot = scene.snapshot()
-        val selfObj = snapshot.firstOrNull { it.isAvatar && it.fullId == agentId } ?: return false
-        val other = snapshot.firstOrNull { it.isAvatar && it.fullId == id } ?: return false
+        val selfObj = scene.findByFullId(agentId)?.takeIf { it.isAvatar } ?: return false
+        val other = scene.findByFullId(id)?.takeIf { it.isAvatar } ?: return false
         val dx = selfObj.position.x - other.position.x
         val dy = selfObj.position.y - other.position.y
         val dz = selfObj.position.z - other.position.z

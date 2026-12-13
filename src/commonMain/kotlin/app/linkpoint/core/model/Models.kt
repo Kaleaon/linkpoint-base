@@ -1,7 +1,7 @@
 package app.linkpoint.core.model
 
 import app.linkpoint.base.Uuid
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 
 enum class ChatKind { LOCAL, IM, OBJECT_IM, SYSTEM }
 
@@ -155,7 +155,19 @@ data class InventoryState(
     /** Folders whose contents have been fetched. */
     val loaded: Set<Uuid> = emptySet(),
 ) {
-    fun children(folder: Uuid): List<InventoryFolder> = folders.values.filter { it.parentId == folder }.sortedBy { it.name.lowercase() }
+    private val childrenByParent: Map<Uuid, List<InventoryFolder>> by lazy {
+        val grouped = HashMap<Uuid, MutableList<InventoryFolder>>()
+        for (folder in folders.values) {
+            val parentId = folder.parentId ?: continue
+            grouped.getOrPut(parentId) { ArrayList() }.add(folder)
+        }
+        for (list in grouped.values) {
+            if (list.size > 1) list.sortBy { it.name.lowercase() }
+        }
+        grouped
+    }
+
+    fun children(folder: Uuid): List<InventoryFolder> = childrenByParent[folder].orEmpty()
 }
 
 data class GroupInfo(
