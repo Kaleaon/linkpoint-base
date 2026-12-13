@@ -2,9 +2,11 @@ package app.linkpoint.core.scene
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.concurrent.SynchronizedMap
+import kotlin.concurrent.Volatile
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 
 /**
  * Avatar attachment points (design §14 U-30). The table is the official viewer's own
@@ -175,8 +177,15 @@ class RigBinding(
  * separately for the shell's Pass-2 draw; nothing here draws.
  */
 class AttachmentStore(private val selfId: () -> Uuid?) {
+    private class AttachmentIndex(
+        val byObjectId: Map<Uuid, AvatarAttachment> = emptyMap(),
+        val byLocalId: Map<Long, AvatarAttachment> = emptyMap(),
+    )
+
+    private val lock = SynchronizedObject()
     private val _attachments = MutableStateFlow<Map<Uuid, Map<Int, AvatarAttachment>>>(emptyMap())
     val attachments: StateFlow<Map<Uuid, Map<Int, AvatarAttachment>>> = _attachments
+    @Volatile private var index = AttachmentIndex()
 
     /** Our own rez requests awaiting their appearance echo: point id → inventory item id. */
     private val pendingSelfRez = SynchronizedMap<Int, Uuid>()
@@ -184,11 +193,14 @@ class AttachmentStore(private val selfId: () -> Uuid?) {
     fun attachmentsFor(agentId: Uuid): Map<Int, AvatarAttachment> = _attachments.value[agentId] ?: emptyMap()
     fun attachment(agentId: Uuid, point: AttachmentPoint): AvatarAttachment? = attachmentsFor(agentId)[point.id]
     fun attachmentByLocalId(localId: Long): AvatarAttachment? =
-        _attachments.value.values.asSequence().flatMap { it.values }.firstOrNull { it.objectLocalId == localId }
+        if (localId == 0L) {
+            _attachments.value.values.asSequence().flatMap { it.values }.firstOrNull { it.objectLocalId == 0L }
+        } else {
+            index.byLocalId[localId]
+        }
 
     /** Find the record for an object id, whatever agent wears it. */
-    fun attachmentByObjectId(objectId: Uuid): AvatarAttachment? =
-        _attachments.value.values.asSequence().flatMap { it.values }.firstOrNull { it.objectId == objectId }
+    fun attachmentByObjectId(objectId: Uuid): AvatarAttachment? = index.byObjectId[objectId]
 
     /** Worn attachments on HUD points (31–38), for the shell's Pass-2 draw. */
     fun hudAttachments(agentId: Uuid): List<AvatarAttachment> =
@@ -204,8 +216,9 @@ class AttachmentStore(private val selfId: () -> Uuid?) {
      * same object id keeps its local id, item id and rig; our own rez's pending
      * item id is attached to the object that appears on that point, then forgotten.
      */
-    fun applyAppearance(agentId: Uuid, worn: List<Pair<Uuid, Int>>): Boolean {
-        val previous = attachmentsFor(agentId)
+    fun applyAppearance(agentId: Uuid, worn: List<Pair<Uuid, Int>>): Boolean = synchronized(lock) {
+        val current = _attachments.value
+        val previous = current[agentId] ?: emptyMap()
         val byObject = previous.values.associateBy { it.objectId }
         val isSelf = agentId == selfId()
         val next = LinkedHashMap<Int, AvatarAttachment>()
@@ -220,8 +233,22 @@ class AttachmentStore(private val selfId: () -> Uuid?) {
                 rigResolved = old?.rigResolved ?: false,
             )
         }
-        _attachments.update { it + (agentId to next) }
-        return true
+        val currentIndex = index
+        val nextByObject = HashMap(currentIndex.byObjectId)
+        val nextByLocal = HashMap(currentIndex.byLocalId)
+        for (old in previous.values) {
+            if (nextByObject[old.objectId]?.agentId == agentId) nextByObject.remove(old.objectId)
+            if (old.objectLocalId != 0L && nextByLocal[old.objectLocalId]?.agentId == agentId) {
+                nextByLocal.remove(old.objectLocalId)
+            }
+        }
+        for (a in next.values) {
+            nextByObject[a.objectId] = a
+            if (a.objectLocalId != 0L) nextByLocal[a.objectLocalId] = a
+        }
+        index = AttachmentIndex(nextByObject, nextByLocal)
+        _attachments.value = current + (agentId to next)
+        true
     }
 
     /**
@@ -238,10 +265,12 @@ class AttachmentStore(private val selfId: () -> Uuid?) {
         val fullId = obj.fullId ?: return false
         val isRigged = obj.sculpt?.kind == SculptKind.MESH
         val meshAssetId = if (isRigged) obj.sculpt?.assetId else null
-        _attachments.update { current ->
+        synchronized(lock) {
+            val current = _attachments.value
             val agent = current[parentAgentId] ?: emptyMap()
-            val old = agent.values.firstOrNull { it.objectId == fullId }
-                ?: agent[point.id]?.takeIf { it.objectId == fullId }
+            val oldAtPoint = agent[point.id]
+            val old = index.byObjectId[fullId]?.takeIf { it.agentId == parentAgentId }
+                ?: oldAtPoint?.takeIf { it.objectId == fullId }
             val merged = AvatarAttachment(
                 agentId = parentAgentId, point = point, objectId = fullId,
                 objectLocalId = obj.localId, itemId = old?.itemId,
@@ -251,23 +280,43 @@ class AttachmentStore(private val selfId: () -> Uuid?) {
                 rig = if (old?.meshAssetId == meshAssetId) old?.rig else null,
                 rigResolved = if (old?.meshAssetId == meshAssetId) old?.rigResolved ?: false else false,
             )
-            current + (parentAgentId to (agent + (point.id to merged)))
+            val currentIndex = index
+            val nextByObject = HashMap(currentIndex.byObjectId)
+            val nextByLocal = HashMap(currentIndex.byLocalId)
+            if (oldAtPoint != null && oldAtPoint.objectId != fullId) {
+                if (nextByObject[oldAtPoint.objectId] == oldAtPoint) nextByObject.remove(oldAtPoint.objectId)
+                if (oldAtPoint.objectLocalId != 0L && nextByLocal[oldAtPoint.objectLocalId] == oldAtPoint) {
+                    nextByLocal.remove(oldAtPoint.objectLocalId)
+                }
+            }
+            if (old != null && old.objectLocalId != 0L && old.objectLocalId != obj.localId) {
+                if (nextByLocal[old.objectLocalId] == old) nextByLocal.remove(old.objectLocalId)
+            }
+            nextByObject[fullId] = merged
+            if (obj.localId != 0L) nextByLocal[obj.localId] = merged
+            index = AttachmentIndex(nextByObject, nextByLocal)
+            _attachments.value = current + (parentAgentId to (agent + (point.id to merged)))
         }
         return true
     }
 
     /** Attach a resolved rig to the record for [objectId] (from a fetched mesh asset). */
-    fun setRig(objectId: Uuid, rig: RigBinding): Boolean {
-        var found = false
-        _attachments.update { current ->
-            val next = current.mapValues { (_, agent) ->
-                agent.mapValues { (_, a) ->
-                    if (a.objectId == objectId) { found = true; a.copy(rig = rig, rigResolved = true) } else a
-                }
-            }
-            next
+    fun setRig(objectId: Uuid, rig: RigBinding): Boolean = synchronized(lock) {
+        val currentIndex = index
+        val existing = currentIndex.byObjectId[objectId] ?: return false
+        val current = _attachments.value
+        val agent = current[existing.agentId] ?: return false
+        val updated = existing.copy(rig = rig, rigResolved = true)
+        val nextAgent = agent + (existing.point.id to updated)
+        val nextByObject = currentIndex.byObjectId + (objectId to updated)
+        val nextByLocal = if (updated.objectLocalId != 0L) {
+            currentIndex.byLocalId + (updated.objectLocalId to updated)
+        } else {
+            currentIndex.byLocalId
         }
-        return found
+        index = AttachmentIndex(nextByObject, nextByLocal)
+        _attachments.value = current + (existing.agentId to nextAgent)
+        true
     }
 
     /**
@@ -275,17 +324,22 @@ class AttachmentStore(private val selfId: () -> Uuid?) {
      * asset has no skin, or the fetch failed (see [ViewerSession.requestAttachmentRig]).
      * The record keeps `rig = null` and `rigResolved = true`, so the shell stops asking.
      */
-    fun markRigResolved(objectId: Uuid): Boolean {
-        var found = false
-        _attachments.update { current ->
-            val next = current.mapValues { (_, agent) ->
-                agent.mapValues { (_, a) ->
-                    if (a.objectId == objectId) { found = true; a.copy(rigResolved = true) } else a
-                }
-            }
-            next
+    fun markRigResolved(objectId: Uuid): Boolean = synchronized(lock) {
+        val currentIndex = index
+        val existing = currentIndex.byObjectId[objectId] ?: return false
+        val current = _attachments.value
+        val agent = current[existing.agentId] ?: return false
+        val updated = existing.copy(rigResolved = true)
+        val nextAgent = agent + (existing.point.id to updated)
+        val nextByObject = currentIndex.byObjectId + (objectId to updated)
+        val nextByLocal = if (updated.objectLocalId != 0L) {
+            currentIndex.byLocalId + (updated.objectLocalId to updated)
+        } else {
+            currentIndex.byLocalId
         }
-        return found
+        index = AttachmentIndex(nextByObject, nextByLocal)
+        _attachments.value = current + (existing.agentId to nextAgent)
+        true
     }
 
     /** Remember our own rez so the appearance echo can carry the item id to the object id. */
@@ -300,18 +354,46 @@ class AttachmentStore(private val selfId: () -> Uuid?) {
 
     /** Drop the record for a killed object, by local id. */
     fun removeObject(localId: Long) {
-        _attachments.update { current ->
-            current.mapValues { (_, agent) -> agent.filterValues { it.objectLocalId != localId } }
-                .filterValues { it.isNotEmpty() }
+        if (localId == 0L || index.byLocalId[localId] == null) return
+        synchronized(lock) {
+            val currentIndex = index
+            val existing = currentIndex.byLocalId[localId] ?: return
+            val current = _attachments.value
+            val agent = current[existing.agentId] ?: return
+            val nextAgent = agent.filterValues { it.objectLocalId != localId }
+            val nextState = if (nextAgent.isEmpty()) current - existing.agentId else current + (existing.agentId to nextAgent)
+            val nextByLocal = currentIndex.byLocalId - localId
+            val nextByObject = if (currentIndex.byObjectId[existing.objectId]?.objectLocalId == localId) {
+                currentIndex.byObjectId - existing.objectId
+            } else {
+                currentIndex.byObjectId
+            }
+            index = AttachmentIndex(nextByObject, nextByLocal)
+            _attachments.value = nextState
         }
     }
 
     /** Drop one agent's whole worn set (e.g. they left the region). */
     fun removeAgent(agentId: Uuid) {
-        _attachments.update { it - agentId }
+        synchronized(lock) {
+            val current = _attachments.value
+            val previous = current[agentId] ?: return
+            val currentIndex = index
+            val nextByObject = HashMap(currentIndex.byObjectId)
+            val nextByLocal = HashMap(currentIndex.byLocalId)
+            for (old in previous.values) {
+                if (nextByObject[old.objectId]?.agentId == agentId) nextByObject.remove(old.objectId)
+                if (old.objectLocalId != 0L && nextByLocal[old.objectLocalId]?.agentId == agentId) {
+                    nextByLocal.remove(old.objectLocalId)
+                }
+            }
+            index = AttachmentIndex(nextByObject, nextByLocal)
+            _attachments.value = current - agentId
+        }
     }
 
-    fun clear() {
+    fun clear() = synchronized(lock) {
+        index = AttachmentIndex()
         _attachments.value = emptyMap()
         pendingSelfRez.clear()
     }

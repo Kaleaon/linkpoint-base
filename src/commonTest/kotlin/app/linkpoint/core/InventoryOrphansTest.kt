@@ -4,6 +4,7 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.inventory.InventoryOrphans
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
+import app.linkpoint.core.model.InventoryState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -134,5 +135,97 @@ class InventoryOrphansTest {
         )
         val orphans = InventoryOrphans.findOrphanedItems(items, setOf(root, plain))
         assertEquals(listOf(Uuid(1000L, 41L), Uuid(1000L, 42L)), orphans.map { it.id })
+    }
+
+    @Test fun candidateScopedDetectionChecksOnlyProvidedCandidates() {
+        val preExistingOrphan = Uuid(1000L, 50L)
+        val newOrphan = Uuid(1000L, 51L)
+        val newHealthy = Uuid(1000L, 52L)
+        val folders = healthy() + mapOf(
+            preExistingOrphan to folder(preExistingOrphan, missing),
+            newOrphan to folder(newOrphan, missing),
+            newHealthy to folder(newHealthy, plain),
+        )
+        val scoped = InventoryOrphans.findOrphanedFolders(
+            folders = folders,
+            rootId = root,
+            candidates = listOf(folders.getValue(newOrphan), folders.getValue(newHealthy)),
+        )
+        assertEquals(listOf(newOrphan), scoped.map { it.id })
+        assertTrue(InventoryOrphans.findOrphanedFolders(folders, root, emptyList()).isEmpty())
+    }
+
+    @Test fun cycleMemoizationNeverFlagsHangersOnRegardlessOfOrder() {
+        val a = Uuid(1000L, 60L)
+        val b = Uuid(1000L, 61L)
+        val c = Uuid(1000L, 62L)
+        val hanger1 = Uuid(1000L, 63L)
+        val hanger2 = Uuid(1000L, 64L)
+        val selfParent = Uuid(1000L, 65L)
+        val selfHanger = Uuid(1000L, 66L)
+        val folders = healthy() + mapOf(
+            // Deliberately place hangers-on before cycle members in map order.
+            hanger2 to folder(hanger2, hanger1),
+            hanger1 to folder(hanger1, a),
+            a to folder(a, b),
+            b to folder(b, c),
+            c to folder(c, a),
+            selfHanger to folder(selfHanger, selfParent),
+            selfParent to folder(selfParent, selfParent),
+        )
+        assertEquals(
+            setOf(a, b, c, selfParent),
+            InventoryOrphans.findOrphanedFolders(folders, root).map { it.id }.toSet(),
+        )
+        // Also verify candidate order with cycle members first, then hangers-on.
+        val reverseCandidates = listOf(a, b, c, selfParent, hanger1, hanger2, selfHanger)
+            .map { folders.getValue(it) }
+        assertEquals(
+            setOf(a, b, c, selfParent),
+            InventoryOrphans.findOrphanedFolders(folders, root, reverseCandidates).map { it.id }.toSet(),
+        )
+    }
+
+    @Test fun rootInCorruptCycleIsNeverFlaggedAsOrphan() {
+        val loop = Uuid(1000L, 70L)
+        val hanger = Uuid(1000L, 71L)
+        val folders = healthy() + mapOf(
+            root to folder(root, loop, InventoryOrphans.FT_ROOT_INVENTORY),
+            loop to folder(loop, root),
+            hanger to folder(hanger, loop),
+        )
+        val orphans = InventoryOrphans.findOrphanedFolders(folders, root).map { it.id }.toSet()
+        assertEquals(setOf(loop), orphans)
+    }
+
+    @Test fun inventoryStateChildrenAreLazilyIndexedAndSortedCaseInsensitively() {
+        val z = Uuid(1000L, 80L)
+        val aUpper = Uuid(1000L, 81L)
+        val bLower = Uuid(1000L, 82L)
+        val sub = Uuid(1000L, 83L)
+        val state = InventoryState(
+            rootId = root,
+            folders = mapOf(
+                root to folder(root, null, InventoryOrphans.FT_ROOT_INVENTORY, "My Inventory"),
+                z to folder(z, root, name = "zebra"),
+                aUpper to folder(aUpper, root, name = "Alpha"),
+                bLower to folder(bLower, root, name = "beta"),
+                sub to folder(sub, aUpper, name = "Nested"),
+            ),
+        )
+        assertEquals(listOf("Alpha", "beta", "zebra"), state.children(root).map { it.name })
+        assertEquals(listOf("Nested"), state.children(aUpper).map { it.name })
+        assertTrue(state.children(bLower).isEmpty())
+        assertTrue(state.children(missing).isEmpty())
+
+        // Equality and hashCode are unaffected by realizing the lazy index.
+        val untouched = state.copy()
+        assertEquals(untouched, state)
+        assertEquals(untouched.hashCode(), state.hashCode())
+
+        // Copying with an updated folder map reflects the new children.
+        val added = Uuid(1000L, 84L)
+        val updated = state.copy(folders = state.folders + (added to folder(added, root, name = "aardvark")))
+        assertEquals(listOf("aardvark", "Alpha", "beta", "zebra"), updated.children(root).map { it.name })
     }
 }

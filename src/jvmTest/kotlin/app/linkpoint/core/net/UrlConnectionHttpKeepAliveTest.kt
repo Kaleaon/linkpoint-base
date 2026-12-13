@@ -130,6 +130,7 @@ class UrlConnectionHttpKeepAliveTest {
         override fun getDoOutput(): Boolean = delegate.doOutput
         override fun getOutputStream(): OutputStream = delegate.outputStream
         override fun getResponseCode(): Int = delegate.responseCode
+        override fun getHeaderField(name: String?): String? = delegate.getHeaderField(name)
         override fun getErrorStream(): InputStream? = delegate.errorStream
         override fun getInputStream(): InputStream = delegate.inputStream
         override fun connect() = delegate.connect()

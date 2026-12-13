@@ -31,11 +31,12 @@ package app.linkpoint.core.io
  */
 class ZlibInflater {
     private var input = ByteArray(0)
-    private var inStart = 0
+    private var inPos = 0
     private var inEnd = 0
 
-    /** Bits consumed from the input so far (the bit reader's position). */
-    private var bitPos = 0
+    /** 64-bit LSB-first bit accumulator and number of valid bits currently buffered in [bitBuf]. */
+    private var bitBuf = 0L
+    private var bitCount = 0
 
     private enum class Phase { HEADER, BLOCK_HEAD, STORED_HEAD, STORED_COPY, DYNAMIC_HEAD, SYMBOLS, TRAILER, DONE }
 
@@ -65,9 +66,10 @@ class ZlibInflater {
     fun setInput(data: ByteArray, off: Int = 0, len: Int = data.size - off) {
         require(off >= 0 && len >= 0 && off + len <= data.size) { "Bad input slice" }
         input = data
-        inStart = off
+        inPos = off
         inEnd = off + len
-        bitPos = 0
+        bitBuf = 0L
+        bitCount = 0
         stalled = false
     }
 
@@ -123,13 +125,14 @@ class ZlibInflater {
     }
 
     private fun header() {
-        if (inEnd - inStart - (bitPos ushr 3) < 2) throw NeedInput
-        val cmf = byteAt(bitPos ushr 3)
-        val flg = byteAt((bitPos ushr 3) + 1)
+        alignAndRewind()
+        if (inEnd - inPos < 2) throw NeedInput
+        val cmf = input[inPos].toInt() and 0xFF
+        val flg = input[inPos + 1].toInt() and 0xFF
         if (cmf and 0x0F != 8) throw IllegalArgumentException("Unknown compression method: $cmf")
         if (cmf ushr 4 > 7) throw IllegalArgumentException("Invalid window size: ${cmf ushr 4}")
         if ((cmf * 256 + flg) % 31 != 0) throw IllegalArgumentException("Incorrect zlib check")
-        bitPos += 16
+        inPos += 2
         if (flg and 0x20 != 0) {
             dictionaryFlag = true
             phase = Phase.DONE
@@ -139,7 +142,9 @@ class ZlibInflater {
     }
 
     private fun blockHead() {
-        val save = bitPos
+        val savePos = inPos
+        val saveBuf = bitBuf
+        val saveCount = bitCount
         try {
             lastBlock = bits(1) != 0
             when (val type = bits(2)) {
@@ -153,36 +158,39 @@ class ZlibInflater {
                 else -> throw IllegalArgumentException("Invalid block type: $type")
             }
         } catch (e: NeedInput) {
-            bitPos = save
+            inPos = savePos
+            bitBuf = saveBuf
+            bitCount = saveCount
             throw e
         }
     }
 
     private fun storedHead() {
         // Skip to a byte boundary, then LEN/NLEN (little-endian u16s).
-        bitPos = (bitPos + 7) and -8
-        if (bitsAvailable() < 32) throw NeedInput
-        val len = byteAt(bitPos ushr 3) or (byteAt((bitPos ushr 3) + 1) shl 8)
-        val nlen = byteAt((bitPos ushr 3) + 2) or (byteAt((bitPos ushr 3) + 3) shl 8)
+        alignAndRewind()
+        if (inEnd - inPos < 4) throw NeedInput
+        val len = (input[inPos].toInt() and 0xFF) or ((input[inPos + 1].toInt() and 0xFF) shl 8)
+        val nlen = (input[inPos + 2].toInt() and 0xFF) or ((input[inPos + 3].toInt() and 0xFF) shl 8)
         if (len xor nlen != 0xFFFF) throw IllegalArgumentException("Invalid stored block lengths")
-        bitPos += 32
+        inPos += 4
         storedLeft = len
         phase = Phase.STORED_COPY
     }
 
-    /** Copy stored bytes; [storedLeft]/[bitPos] carry the resume point across calls. */
+    /** Copy stored bytes; [storedLeft]/[inPos] carry the resume point across calls. */
     private fun storedCopy() {
         while (storedLeft > 0) {
-            if (bitsAvailable() < 8) throw NeedInput
-            emit(byteAt(bitPos ushr 3))
-            bitPos += 8
+            if (inPos >= inEnd) throw NeedInput
+            emit(input[inPos++].toInt() and 0xFF)
             storedLeft--
         }
         phase = if (lastBlock) Phase.TRAILER else Phase.BLOCK_HEAD
     }
 
     private fun dynamicHead() {
-        val save = bitPos
+        val savePos = inPos
+        val saveBuf = bitBuf
+        val saveCount = bitCount
         try {
             val hlit = bits(5) + 257
             val hdist = bits(5) + 1
@@ -220,7 +228,9 @@ class ZlibInflater {
             distTable = Huffman.build(lengths.copyOfRange(hlit, lengths.size), hdist)
             phase = Phase.SYMBOLS
         } catch (e: NeedInput) {
-            bitPos = save
+            inPos = savePos
+            bitBuf = saveBuf
+            bitCount = saveCount
             throw e
         }
     }
@@ -231,7 +241,9 @@ class ZlibInflater {
      * call resumes exactly at its first bit).
      */
     private fun symbol(): Boolean {
-        val save = Checkpoint(bitPos, pendingTo, historyPos, produced, adlerA, adlerB)
+        val savePos = inPos
+        val saveBuf = bitBuf
+        val saveCount = bitCount
         try {
             val sym = litTable.decode(this)
             when {
@@ -256,19 +268,21 @@ class ZlibInflater {
             }
             return true
         } catch (e: NeedInput) {
-            save.restore()
+            inPos = savePos
+            bitBuf = saveBuf
+            bitCount = saveCount
             throw e
         }
     }
 
     private fun trailer() {
-        bitPos = (bitPos + 7) and -8
-        if (bitsAvailable() < 32) throw NeedInput
+        alignAndRewind()
+        if (inEnd - inPos < 4) throw NeedInput
         var expected = 0L
         for (k in 0 until 4) {
-            expected = (expected shl 8) or byteAt((bitPos ushr 3) + k).toLong()
+            expected = (expected shl 8) or (input[inPos + k].toLong() and 0xFFL)
         }
-        bitPos += 32
+        inPos += 4
         val actual = ((adlerB.toLong() shl 16) or adlerA.toLong()) and 0xFFFFFFFFL
         if (expected != actual) throw IllegalArgumentException("Adler-32 mismatch")
         finishedFlag = true
@@ -295,41 +309,42 @@ class ZlibInflater {
         pending[pendingTo++] = b.toByte()
     }
 
-    private fun byteAt(byteIndex: Int): Int = input[inStart + byteIndex].toInt() and 0xFF
+    /** Discard sub-byte padding bits and return any buffered whole bytes to [inPos]. */
+    private fun alignAndRewind() {
+        val skip = bitCount and 7
+        bitBuf = bitBuf ushr skip
+        bitCount -= skip
+        inPos -= bitCount ushr 3
+        bitBuf = 0L
+        bitCount = 0
+    }
 
-    private fun bitsAvailable(): Int = (inEnd - inStart - (bitPos ushr 3)) * 8 - (bitPos and 7)
+    /** Refill [bitBuf] up to 56..64 bits when fewer than [needed] bits are buffered. */
+    private fun refill(needed: Int) {
+        if (bitCount >= needed) return
+        while (bitCount <= 56 && inPos < inEnd) {
+            bitBuf = bitBuf or ((input[inPos++].toLong() and 0xFFL) shl bitCount)
+            bitCount += 8
+        }
+    }
 
     /** Read [n] bits (n ≤ 16), LSB-first; throws [NeedInput] when they are not all present. */
     private fun bits(n: Int): Int {
         if (n == 0) return 0
-        if (bitsAvailable() < n) throw NeedInput
-        val bytePos = bitPos ushr 3
-        val off = bitPos and 7
-        var w = 0L
-        for (k in 0 until 5) {
-            val idx = inStart + bytePos + k
-            if (idx < inEnd) w = w or ((input[idx].toLong() and 0xFF) shl (8 * k))
+        if (bitCount < n) {
+            refill(n)
+            if (bitCount < n) throw NeedInput
         }
-        bitPos += n
-        return ((w ushr off) and ((1L shl n) - 1)).toInt()
+        val v = peekBits(n)
+        dropBits(n)
+        return v
     }
 
-    private inner class Checkpoint(
-        private val bitPosSave: Int,
-        private val pendingToSave: Int,
-        private val historyPosSave: Int,
-        private val producedSave: Long,
-        private val adlerASave: Int,
-        private val adlerBSave: Int,
-    ) {
-        fun restore() {
-            bitPos = bitPosSave
-            pendingTo = pendingToSave
-            historyPos = historyPosSave
-            produced = producedSave
-            adlerA = adlerASave
-            adlerB = adlerBSave
-        }
+    private fun peekBits(n: Int): Int = (bitBuf and ((1L shl n) - 1L)).toInt()
+
+    private fun dropBits(n: Int) {
+        bitBuf = bitBuf ushr n
+        bitCount -= n
     }
 
     /**
@@ -340,19 +355,49 @@ class ZlibInflater {
      */
     private object NeedInput : Exception()
 
-    /** A canonical Huffman table: counts per code length + symbols in code order (puff's shape). */
+    /** A canonical Huffman table: 9-bit fast lookup table + canonical fallback (puff's shape). */
     private class Huffman private constructor(
         private val counts: IntArray,
         private val symbols: IntArray,
+        private val fast: IntArray,
     ) {
         fun decode(inf: ZlibInflater): Int {
+            if (inf.bitCount < FAST_BITS) inf.refill(FAST_BITS)
+            val avail = inf.bitCount
+            if (avail >= FAST_BITS) {
+                val entry = fast[inf.bitBuf.toInt() and FAST_MASK]
+                val len = entry and 0xF
+                if (len != 0) {
+                    inf.dropBits(len)
+                    return entry ushr 4
+                }
+            } else if (avail > 0) {
+                val entry = fast[inf.bitBuf.toInt() and ((1 shl avail) - 1)]
+                val len = entry and 0xF
+                if (len in 1..avail) {
+                    inf.dropBits(len)
+                    return entry ushr 4
+                }
+            }
+            return decodeSlow(inf)
+        }
+
+        private fun decodeSlow(inf: ZlibInflater): Int {
+            if (inf.bitCount < 15) inf.refill(15)
+            var buf = inf.bitBuf
+            val avail = inf.bitCount
             var code = 0
             var first = 0
             var index = 0
             for (len in 1..15) {
-                code = code or inf.bits(1)
+                if (len > avail) throw NeedInput
+                code = code or (buf.toInt() and 1)
+                buf = buf ushr 1
                 val count = counts[len]
-                if (code - first < count) return symbols[index + (code - first)]
+                if (code - first < count) {
+                    inf.dropBits(len)
+                    return symbols[index + (code - first)]
+                }
                 index += count
                 first = (first + count) shl 1
                 code = code shl 1
@@ -361,7 +406,11 @@ class ZlibInflater {
         }
 
         companion object {
-            val EMPTY = Huffman(IntArray(16), IntArray(0))
+            private const val FAST_BITS = 9
+            private const val FAST_SIZE = 1 shl FAST_BITS
+            private const val FAST_MASK = FAST_SIZE - 1
+
+            val EMPTY = Huffman(IntArray(16), IntArray(0), IntArray(FAST_SIZE))
 
             /**
              * Build a table from code lengths (0 = unused). Throws on an
@@ -387,7 +436,32 @@ class ZlibInflater {
                 for (i in 0 until n) {
                     if (lengths[i] != 0) symbols[offsets[lengths[i]]++] = i
                 }
-                return Huffman(counts, symbols)
+                val fast = IntArray(FAST_SIZE)
+                var code = 0
+                var index = 0
+                for (len in 1..FAST_BITS) {
+                    val count = counts[len]
+                    for (k in 0 until count) {
+                        val sym = symbols[index + k]
+                        var rev = 0
+                        var c = code
+                        for (b in 0 until len) {
+                            rev = (rev shl 1) or (c and 1)
+                            c = c ushr 1
+                        }
+                        val entry = (sym shl 4) or len
+                        val step = 1 shl len
+                        var slot = rev
+                        while (slot < FAST_SIZE) {
+                            fast[slot] = entry
+                            slot += step
+                        }
+                        code++
+                    }
+                    index += count
+                    code = code shl 1
+                }
+                return Huffman(counts, symbols, fast)
             }
         }
     }
