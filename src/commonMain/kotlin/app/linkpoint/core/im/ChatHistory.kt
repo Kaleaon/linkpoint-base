@@ -698,41 +698,113 @@ public fun filterDuplicates(
     live: List<LiveOccurrence>,
 ): List<ServiceChatRow> {
     if (serviceRows.isEmpty() || live.isEmpty()) return serviceRows
-    val minServiceTs = serviceRows.minOf { it.createdAtUnix }
-    val maxServiceTs = serviceRows.maxOf { it.createdAtUnix }
+    var minServiceTs = Long.MAX_VALUE
+    var maxServiceTs = Long.MIN_VALUE
+    for (row in serviceRows) {
+        val ts = row.createdAtUnix
+        if (ts < minServiceTs) minServiceTs = ts
+        if (ts > maxServiceTs) maxServiceTs = ts
+    }
     val windowStart = minServiceTs - CHAT_HISTORY_MAX_LOCAL_CLOCK_SKEW_SEC
     val windowEnd = maxServiceTs + CHAT_HISTORY_MAX_DELIVERY_DELAY_SEC
-    val deliveries = live.filter { it.timestampSec in windowStart..windowEnd }
-        .sortedWith(
-            compareBy<LiveOccurrence> {
-                when (it.timeSource) {
-                    LiveTimeSource.SENT -> 0
-                    LiveTimeSource.RECEIPT -> 1
-                    LiveTimeSource.LOCAL -> 2
-                }
-            }.thenByDescending { it.timestampSec },
-        )
-    val unmatched = serviceRows.toMutableList()
-    fun consume(row: ServiceChatRow): Boolean = unmatched.remove(row)
+    val inWindow = live.filter { it.timestampSec in windowStart..windowEnd }
+    if (inWindow.isEmpty()) return serviceRows
+    val deliveries = inWindow.sortedWith(
+        compareBy<LiveOccurrence> {
+            when (it.timeSource) {
+                LiveTimeSource.SENT -> 0
+                LiveTimeSource.RECEIPT -> 1
+                LiveTimeSource.LOCAL -> 2
+            }
+        }.thenByDescending { it.timestampSec },
+    )
+    val deliveryKeys = HashSet<Pair<Uuid, String>>(deliveries.size * 2)
+    for (delivery in deliveries) {
+        deliveryKeys.add(delivery.fromId to delivery.originalText)
+    }
+    val buckets = HashMap<Pair<Uuid, String>, ArrayList<Int>>(deliveryKeys.size * 2)
+    for (i in serviceRows.indices) {
+        val row = serviceRows[i]
+        val key = row.fromId to row.message
+        if (key in deliveryKeys) {
+            buckets.getOrPut(key) { ArrayList() }.add(i)
+        }
+    }
+    if (buckets.isEmpty()) return serviceRows
+
+    val descComparator = compareByDescending<Int> { serviceRows[it].createdAtUnix }.thenBy { it }
+    for (bucket in buckets.values) {
+        if (bucket.size > 1) bucket.sortWith(descComparator)
+    }
+
+    val consumed = BooleanArray(serviceRows.size)
+    var consumedCount = 0
+
     // Exact sends and receipts first, in the priority order above.
     for (delivery in deliveries) {
         if (delivery.timeSource == LiveTimeSource.LOCAL) continue
-        val ordered = unmatched.sortedByDescending { it.createdAtUnix }
-        for (row in ordered) {
+        if (delivery.timestampSec <= 0) continue
+        val bucket = buckets[delivery.fromId to delivery.originalText] ?: continue
+        val maxAllowedTs: Long
+        val minAllowedTs: Long
+        if (delivery.timeSource == LiveTimeSource.SENT) {
+            maxAllowedTs = delivery.timestampSec
+            minAllowedTs = delivery.timestampSec
+        } else {
+            maxAllowedTs = delivery.timestampSec + CHAT_HISTORY_MAX_SERVICE_LEAD_SEC
+            minAllowedTs = delivery.timestampSec - CHAT_HISTORY_MAX_DELIVERY_DELAY_SEC
+        }
+        // Binary search for the first position in the descending bucket with createdAtUnix <= maxAllowedTs.
+        var lo = 0
+        var hi = bucket.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (serviceRows[bucket[mid]].createdAtUnix > maxAllowedTs) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        for (p in lo until bucket.size) {
+            val rowIndex = bucket[p]
+            val row = serviceRows[rowIndex]
+            if (row.createdAtUnix < minAllowedTs) break
+            if (consumed[rowIndex]) continue
             if (sameOccurrence(row, delivery)) {
-                consume(row)
+                consumed[rowIndex] = true
+                consumedCount++
                 break
             }
         }
     }
+
     // Local echoes, set-wise per (sender, body) group.
-    val locals = deliveries.filter { it.timeSource == LiveTimeSource.LOCAL }
-    val localGroups = locals.groupBy { it.fromId to it.originalText }
-    val serviceGroups = unmatched.groupBy { it.fromId to it.message }
+    val localGroups = LinkedHashMap<Pair<Uuid, String>, ArrayList<LiveOccurrence>>()
+    for (delivery in deliveries) {
+        if (delivery.timeSource == LiveTimeSource.LOCAL) {
+            localGroups.getOrPut(delivery.fromId to delivery.originalText) { ArrayList() }.add(delivery)
+        }
+    }
     for ((key, groupLocals) in localGroups) {
-        val groupService = serviceGroups[key] ?: continue
-        val pairs = matchLocalOccurrences(groupLocals, groupService)
-        for ((_, row) in pairs) consume(row)
+        val bucket = buckets[key] ?: continue
+        val unconsumedIndices = ArrayList<Int>(bucket.size)
+        for (rowIndex in bucket) {
+            if (!consumed[rowIndex]) unconsumedIndices.add(rowIndex)
+        }
+        if (unconsumedIndices.isEmpty()) continue
+        val matchedIndices = matchLocalOccurrences(groupLocals, serviceRows, unconsumedIndices)
+        for (rowIndex in matchedIndices) {
+            if (!consumed[rowIndex]) {
+                consumed[rowIndex] = true
+                consumedCount++
+            }
+        }
+    }
+
+    if (consumedCount == 0) return serviceRows
+    val unmatched = ArrayList<ServiceChatRow>(serviceRows.size - consumedCount)
+    for (i in serviceRows.indices) {
+        if (!consumed[i]) unmatched.add(serviceRows[i])
     }
     return unmatched
 }
@@ -747,12 +819,15 @@ public fun filterDuplicates(
  */
 private fun matchLocalOccurrences(
     locals: List<LiveOccurrence>,
-    service: List<ServiceChatRow>,
-): List<Pair<LiveOccurrence, ServiceChatRow>> {
+    serviceRows: List<ServiceChatRow>,
+    serviceIndices: List<Int>,
+): List<Int> {
     val sortedLocals = locals.sortedBy { it.timestampSec }
-    val sortedService = service.sortedBy { it.createdAtUnix }
+    val sortedServiceIndices = serviceIndices.sortedWith(
+        compareBy<Int> { serviceRows[it].createdAtUnix }.thenBy { it },
+    )
     val n = sortedLocals.size
-    val m = sortedService.size
+    val m = sortedServiceIndices.size
     // dp[i][j] = best (pairs, -totalSkew) over the first i locals and first j service rows.
     val count = Array(n + 1) { IntArray(m + 1) }
     val skew = Array(n + 1) { LongArray(m + 1) }
@@ -761,7 +836,7 @@ private fun matchLocalOccurrences(
             var bestCount = maxOf(count[i - 1][j], count[i][j - 1])
             var bestSkew = if (count[i - 1][j] >= count[i][j - 1]) skew[i - 1][j] else skew[i][j - 1]
             val local = sortedLocals[i - 1]
-            val row = sortedService[j - 1]
+            val row = serviceRows[sortedServiceIndices[j - 1]]
             if (sameOccurrence(row, local)) {
                 val pairCount = count[i - 1][j - 1] + 1
                 val pairSkew = skew[i - 1][j - 1] + kotlin.math.abs(local.timestampSec - row.createdAtUnix)
@@ -775,17 +850,18 @@ private fun matchLocalOccurrences(
         }
     }
     // Trace back the chosen pairs.
-    val pairs = ArrayList<Pair<LiveOccurrence, ServiceChatRow>>()
+    val matched = ArrayList<Int>()
     var i = n
     var j = m
     while (i > 0 && j > 0) {
         val local = sortedLocals[i - 1]
-        val row = sortedService[j - 1]
+        val rowIndex = sortedServiceIndices[j - 1]
+        val row = serviceRows[rowIndex]
         if (sameOccurrence(row, local)) {
             val pairCount = count[i - 1][j - 1] + 1
             val pairSkew = skew[i - 1][j - 1] + kotlin.math.abs(local.timestampSec - row.createdAtUnix)
             if (count[i][j] == pairCount && skew[i][j] == pairSkew) {
-                pairs += local to row
+                matched += rowIndex
                 i--
                 j--
                 continue
@@ -799,7 +875,7 @@ private fun matchLocalOccurrences(
             j--
         }
     }
-    return pairs
+    return matched
 }
 
 /**
@@ -812,10 +888,63 @@ public fun mergeHistoryRows(
     loaded: List<ServiceChatRow>,
     fresh: List<ServiceChatRow>,
 ): List<ServiceChatRow> {
-    val byId = LinkedHashMap<String, ServiceChatRow>(loaded.size + fresh.size)
-    for (row in loaded) byId[row.msgId] = row
-    for (row in fresh) if (!byId.containsKey(row.msgId)) byId[row.msgId] = row
-    return byId.values.sortedByDescending { it.key }
+    if (loaded.isEmpty() && fresh.isEmpty()) return emptyList()
+    val knownIds = HashSet<String>((loaded.size + fresh.size).coerceAtLeast(16))
+    var loadedSorted = true
+    var loadedHasDuplicates = false
+    for (i in loaded.indices) {
+        val row = loaded[i]
+        if (!knownIds.add(row.msgId)) {
+            loadedHasDuplicates = true
+        }
+        if (loadedSorted && i > 0 && loaded[i - 1].key < row.key) {
+            loadedSorted = false
+        }
+    }
+    if (loadedHasDuplicates) {
+        val byId = LinkedHashMap<String, ServiceChatRow>(loaded.size + fresh.size)
+        for (row in loaded) byId[row.msgId] = row
+        for (row in fresh) if (!byId.containsKey(row.msgId)) byId[row.msgId] = row
+        return byId.values.sortedByDescending { it.key }
+    }
+    val uniqueFresh = ArrayList<ServiceChatRow>(fresh.size)
+    var freshSorted = true
+    for (row in fresh) {
+        if (knownIds.add(row.msgId)) {
+            if (freshSorted && uniqueFresh.isNotEmpty() && uniqueFresh[uniqueFresh.size - 1].key < row.key) {
+                freshSorted = false
+            }
+            uniqueFresh.add(row)
+        }
+    }
+    if (uniqueFresh.isEmpty()) {
+        return if (loadedSorted) loaded.toList() else loaded.sortedByDescending { it.key }
+    }
+    if (!freshSorted) {
+        uniqueFresh.sortByDescending { it.key }
+    }
+    if (loaded.isEmpty()) return uniqueFresh
+    val sortedLoaded = if (loadedSorted) loaded else loaded.sortedByDescending { it.key }
+    return mergeSortedHistoryRows(sortedLoaded, uniqueFresh)
+}
+
+private fun mergeSortedHistoryRows(
+    loaded: List<ServiceChatRow>,
+    fresh: List<ServiceChatRow>,
+): List<ServiceChatRow> {
+    val merged = ArrayList<ServiceChatRow>(loaded.size + fresh.size)
+    var i = 0
+    var j = 0
+    while (i < loaded.size && j < fresh.size) {
+        if (loaded[i].key >= fresh[j].key) {
+            merged.add(loaded[i++])
+        } else {
+            merged.add(fresh[j++])
+        }
+    }
+    while (i < loaded.size) merged.add(loaded[i++])
+    while (j < fresh.size) merged.add(fresh[j++])
+    return merged
 }
 
 /**
@@ -1001,10 +1130,31 @@ public class ChatHistoryStore {
         var added: List<ServiceChatRow> = emptyList()
         _histories.update { current ->
             val existing = current[residentId] ?: ResidentHistory(residentId)
-            val knownIds = existing.rows.map { it.msgId }.toHashSet()
-            added = rows.filter { it.msgId !in knownIds }
-            val merged = mergeHistoryRows(existing.rows, rows)
-            val newest = merged.maxOfOrNull { it.key }
+            val knownIds = HashSet<String>((existing.rows.size + rows.size).coerceAtLeast(16))
+            for (row in existing.rows) knownIds.add(row.msgId)
+            val newRows = ArrayList<ServiceChatRow>(rows.size)
+            val uniqueNewRows = ArrayList<ServiceChatRow>(rows.size)
+            var uniqueFreshSorted = true
+            val seenNewIds = HashSet<String>(rows.size.coerceAtLeast(16))
+            for (row in rows) {
+                if (row.msgId !in knownIds) {
+                    newRows.add(row)
+                    if (seenNewIds.add(row.msgId)) {
+                        if (uniqueFreshSorted && uniqueNewRows.isNotEmpty() && uniqueNewRows[uniqueNewRows.size - 1].key < row.key) {
+                            uniqueFreshSorted = false
+                        }
+                        uniqueNewRows.add(row)
+                    }
+                }
+            }
+            added = newRows
+            val merged = if (uniqueNewRows.isEmpty()) {
+                existing.rows
+            } else {
+                if (!uniqueFreshSorted) uniqueNewRows.sortByDescending { it.key }
+                if (existing.rows.isEmpty()) uniqueNewRows else mergeSortedHistoryRows(existing.rows, uniqueNewRows)
+            }
+            val newest = merged.firstOrNull()?.key
             current + (residentId to existing.copy(
                 rows = merged,
                 newest = newest,
