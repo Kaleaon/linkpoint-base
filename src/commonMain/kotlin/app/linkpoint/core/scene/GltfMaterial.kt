@@ -8,7 +8,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -119,11 +118,9 @@ data class GltfMaterial(
         private val json = Json { ignoreUnknownKeys = true }
 
         private fun JsonElement?.f(default: Float): Float = (this as? JsonPrimitive)?.floatOrNull ?: default
-        private fun JsonElement?.d(default: Double): Double = (this as? JsonPrimitive)?.doubleOrNull ?: default
         private fun JsonElement?.b(default: Boolean): Boolean = (this as? JsonPrimitive)?.booleanOrNull ?: default
         private fun JsonElement?.s(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
         private fun JsonElement?.arr(): JsonArray? = this as? JsonArray
-        private fun JsonElement?.obj(): JsonObject? = this as? JsonObject
         private fun JsonElement?.floats(n: Int): FloatArray? {
             val a = arr() ?: return null
             if (a.size < n) return null

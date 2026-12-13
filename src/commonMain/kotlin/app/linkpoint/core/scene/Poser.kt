@@ -163,16 +163,6 @@ class PoserSession {
         undoStack.clear()
         redoStack.clear()
     }
-
-    /** Drop every override and reset the interpolation + undo state. */
-    internal fun clearAll() {
-        overrides = emptyMap()
-        motionStates = emptyList()
-        current = emptyMap()
-        lastTime = null
-        undoStack.clear()
-        redoStack.clear()
-    }
 }
 
 /**
