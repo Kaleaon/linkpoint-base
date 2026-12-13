@@ -2,7 +2,6 @@ package app.linkpoint.core.scene
 
 import app.linkpoint.base.Uuid
 import kotlin.math.exp
-import kotlin.math.sqrt
 
 /**
  * Photo-studio poser (Firestorm's Poser), §14 U-53 — the core side.
@@ -161,16 +160,6 @@ class PoserSession {
 
     /** Drop the undo/redo stacks (Firestorm's T-pose clears the undo queue). */
     internal fun clearUndo() {
-        undoStack.clear()
-        redoStack.clear()
-    }
-
-    /** Drop every override and reset the interpolation + undo state. */
-    internal fun clearAll() {
-        overrides = emptyMap()
-        motionStates = emptyList()
-        current = emptyMap()
-        lastTime = null
         undoStack.clear()
         redoStack.clear()
     }
