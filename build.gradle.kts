@@ -242,8 +242,11 @@ tasks.matching {
     dependsOn(verifyCommonTestImports)
 }
 
-// Stage commonMain/resources beside native test executables so native
-// readBundledResource actuals resolve bundled windlight presets during tests.
+// Stage commonMain/resources beside native test executables inside <target>Test
+// doFirst (rather than a separate Copy task writing into linkDebugTest*'s output
+// directory) so Gradle 8.14.3 with caching/parallelism passes implicit-dependency
+// validation while native readBundledResource actuals resolve bundled presets.
+val commonMainResourcesDir = layout.projectDirectory.dir("src/commonMain/resources")
 listOf(
     "linuxX64" to "resources",
     "mingwX64" to "resources",
@@ -251,16 +254,21 @@ listOf(
     "macosX64" to "",
 ).forEach { (targetName, subDir) ->
     val testTaskName = "${targetName}Test"
-    val stageTaskName = "stage${targetName.replaceFirstChar { it.uppercase() }}TestResources"
     val destDir = layout.buildDirectory.dir(
         if (subDir.isEmpty()) "bin/$targetName/debugTest" else "bin/$targetName/debugTest/$subDir",
     )
-    val stageTask = tasks.register<Copy>(stageTaskName) {
-        from("src/commonMain/resources")
-        into(destDir)
-    }
     tasks.matching { it.name == testTaskName }.configureEach {
-        dependsOn(stageTask)
+        inputs.dir(commonMainResourcesDir)
+            .withPropertyName("bundledTestResources")
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+        doFirst {
+            val srcDir = commonMainResourcesDir.asFile
+            if (srcDir.isDirectory) {
+                val targetDir = destDir.get().asFile
+                targetDir.mkdirs()
+                srcDir.copyRecursively(targetDir, overwrite = true)
+            }
+        }
     }
 }
 
