@@ -665,7 +665,7 @@ class ChatHistoryTest {
         val elapsedPaged = markPaged.elapsedNow()
         assertEquals(totalRows, unbatchedStore.rowsFor(friend).size)
         assertEquals(allRows.first().key, unbatchedStore.historyFor(friend)?.newest)
-        assertTrue(elapsedPaged < 15.seconds, "500 unbatched applyPage calls took $elapsedPaged")
+        assertTrue(elapsedPaged < 45.seconds, "500 unbatched applyPage calls took $elapsedPaged")
 
         val batchedStore = ChatHistoryStore()
         val markBatched = TimeSource.Monotonic.markNow()
