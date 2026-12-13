@@ -2,6 +2,7 @@ package app.linkpoint.core.voice
 import kotlin.concurrent.Volatile
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.i18n.LocalizedMessage
 import kotlinx.atomicfu.AtomicRef
 import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -57,6 +58,8 @@ class VoiceChannelSession(
     private val localAgentId: Uuid? = null,
     /** The voice-processing settings to hand the engine at join time (U-62). */
     private val voiceProcessingSettings: () -> VoiceProcessingSettings = { VoiceProcessingSettings.DEFAULT },
+    /** Active UI language supplier for resolving plain-language voice failure messages. */
+    private val language: () -> String = { "en" },
 ) {
     private val scope: CoroutineScope =
         CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
@@ -67,6 +70,18 @@ class VoiceChannelSession(
     private val _failure = MutableStateFlow<String?>(null)
     /** Why the session reached FAILED, when it did. */
     val failure: StateFlow<String?> = _failure
+
+    private val _failureCode = MutableStateFlow<VoiceFailureCode?>(null)
+    /** Structured failure code for the last failure, when it occurred. */
+    val failureCode: StateFlow<VoiceFailureCode?> = _failureCode
+
+    private val _failureMessage = MutableStateFlow<LocalizedMessage?>(null)
+    /** Structured localized message for the last failure, when it occurred. */
+    val failureMessage: StateFlow<LocalizedMessage?> = _failureMessage
+
+    private val _failureDiagnostic = MutableStateFlow<String?>(null)
+    /** Raw technical diagnostic detail for logs only. */
+    val failureDiagnostic: StateFlow<String?> = _failureDiagnostic
 
     private val _participants = MutableStateFlow<Map<Uuid, VoiceParticipant>>(emptyMap())
     val participants: StateFlow<Map<Uuid, VoiceParticipant>> = _participants
@@ -139,16 +154,20 @@ class VoiceChannelSession(
      * decide, for grids that never answer SimulatorFeatures.
      */
     suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true, availability: VoiceAvailability) {
-        check(_state.value == VoiceSessionState.IDLE) { "Voice session is not idle" }
+        check(_state.value == VoiceSessionState.IDLE) {
+            LocalizedMessage(VoiceFailureCode.SESSION_BUSY.stringKey).resolve(language())
+        }
         if (availability is VoiceAvailability.Unavailable) {
-            fail(availability.reason)
-            throw VoiceException(availability.reason)
+            val localized = LocalizedMessage(VoiceFailureCode.UNAVAILABLE.stringKey)
+            val msg = availability.reason.ifBlank { localized.resolve(language()) }
+            fail(msg, VoiceFailureCode.UNAVAILABLE, localized, diagnostic = availability.reason)
+            throw VoiceException(msg, VoiceFailureCode.UNAVAILABLE, localized, diagnostic = availability.reason)
         }
         isPrimary = primary
         _state.value = VoiceSessionState.CONNECTING
         try {
             val provisionUrl = caps()["ProvisionVoiceAccountRequest"]
-                ?: throw VoiceException("ProvisionVoiceAccountRequest cap not granted")
+                ?: throw voiceFailure(VoiceFailureCode.NOT_AVAILABLE_IN_REGION, diagnostic = "ProvisionVoiceAccountRequest cap not granted")
             val channelFields = LinkedHashMap<String, Any?>()
             isSpatial = spec is VoiceChannelSpec.Local
 
@@ -166,10 +185,16 @@ class VoiceChannelSession(
                             if (info.voiceServerType.isNotEmpty() &&
                                 info.voiceServerType != WEBRTC_VOICE_SERVER_TYPE
                             ) {
-                                throw VoiceException("Parcel voice server is ${info.voiceServerType}, not WebRTC")
+                                throw voiceFailure(
+                                    VoiceFailureCode.PARCEL_UNSUPPORTED,
+                                    diagnostic = "Parcel voice server is ${info.voiceServerType}, not WebRTC",
+                                )
                             }
                             if (info.channelUri.isEmpty()) {
-                                throw VoiceException("Voice is disabled on this parcel")
+                                throw voiceFailure(
+                                    VoiceFailureCode.PARCEL_DISABLED,
+                                    diagnostic = "Voice is disabled on this parcel",
+                                )
                             }
                             if (parcelId == null && info.parcelLocalId != 0) {
                                 parcelId = info.parcelLocalId
@@ -211,7 +236,7 @@ class VoiceChannelSession(
             pc.setLocalDescription(munged)
 
             val answer = signaling.provision(provisionUrl, channelFields, munged)
-                ?: throw VoiceException("ProvisionVoiceAccountRequest failed")
+                ?: throw voiceFailure(VoiceFailureCode.CONNECT_FAILED, diagnostic = "ProvisionVoiceAccountRequest failed")
             viewerSession = answer.viewerSession
             // The answer's ice_servers arrived too late to configure this
             // peer connection (it had to exist before the offer); they
@@ -224,13 +249,15 @@ class VoiceChannelSession(
             startTrickleFlush()
             startSpatialTicker()
         } catch (e: VoiceException) {
-            fail(e.message ?: "Voice failed")
+            val localized = e.localized
+            fail(e.message ?: localized.resolve(language()), e.code, localized, diagnostic = e.diagnostic)
             closePeer()
             throw e
         } catch (e: Exception) {
-            fail(e.message ?: "Voice failed")
+            val ex = voiceFailure(VoiceFailureCode.FAILED, diagnostic = e.message, cause = e)
+            fail(ex.message ?: ex.localized.resolve(language()), ex.code, ex.localized, diagnostic = ex.diagnostic)
             closePeer()
-            throw VoiceException(e.message ?: "Voice failed")
+            throw ex
         }
     }
 
@@ -261,8 +288,25 @@ class VoiceChannelSession(
         }
     }
 
-    private fun fail(reason: String) {
+    private fun voiceFailure(
+        code: VoiceFailureCode,
+        diagnostic: String? = null,
+        cause: Throwable? = null,
+    ): VoiceException {
+        val localized = LocalizedMessage(code.stringKey)
+        return VoiceException(localized.resolve(language()), code, localized, diagnostic, cause)
+    }
+
+    private fun fail(
+        reason: String,
+        code: VoiceFailureCode = VoiceFailureCode.FAILED,
+        localized: LocalizedMessage = LocalizedMessage(code.stringKey),
+        diagnostic: String? = null,
+    ) {
         _failure.value = reason
+        _failureCode.value = code
+        _failureMessage.value = localized
+        _failureDiagnostic.value = diagnostic
         _state.value = VoiceSessionState.FAILED
     }
 
@@ -426,7 +470,15 @@ class VoiceChannelSession(
             // The viewer restarts the connection on trickle HTTP failure
             // (VOICE_STATE_SESSION_RETRY). Session-level retry policy
             // belongs to the app/client layer; here we only report it.
-            _events.tryEmit(VoiceEvent.TrickleFailed("ICE trickle POST failed"))
+            val localized = LocalizedMessage(VoiceFailureCode.SIGNALING_INTERRUPTED.stringKey)
+            _events.tryEmit(
+                VoiceEvent.TrickleFailed(
+                    message = localized.resolve(language()),
+                    code = VoiceFailureCode.SIGNALING_INTERRUPTED,
+                    localized = localized,
+                    diagnostic = "ICE trickle POST failed",
+                ),
+            )
         }
     }
 
@@ -503,7 +555,13 @@ class VoiceChannelSession(
             scope.launch {
                 if (_state.value == VoiceSessionState.CONNECTED) {
                     _events.tryEmit(VoiceEvent.IceConnectionFailed)
-                    fail("ICE connection failed")
+                    val localized = LocalizedMessage(VoiceFailureCode.CONNECTION_LOST.stringKey)
+                    fail(
+                        reason = localized.resolve(language()),
+                        code = VoiceFailureCode.CONNECTION_LOST,
+                        localized = localized,
+                        diagnostic = "ICE connection failed",
+                    )
                     // The viewer logs the voice session out on ICE failure.
                     val session = viewerSession
                     val provisionUrl = caps()["ProvisionVoiceAccountRequest"]

@@ -176,6 +176,24 @@ class LanguageSessionTest {
         assertFalse(h.session.languagePreference.value.purgeCacheOnNextStartup)
     }
 
+    @Test fun togglingLanguageIsPublicAlonePostsWithoutPurgeFlag() = runSession { h ->
+        await("language POST after login") { langPosts(h).isNotEmpty() }
+        val resolved = h.session.resolvedLanguage()
+        h.session.updateLanguagePreference(LanguagePreference(language = resolved, languageIsPublic = true))
+        h.session.markLanguageCachePurged()
+        assertFalse(h.session.languagePreference.value.purgeCacheOnNextStartup)
+
+        val before = langPosts(h).size
+        h.session.updateLanguagePreference(LanguagePreference(language = resolved, languageIsPublic = false))
+        await("language POST after toggling languageIsPublic") { langPosts(h).size > before }
+
+        val body = langPosts(h).last()
+        assertTrue("re-post carries language_is_public", body.contains("language_is_public"))
+        assertTrue("re-post carries false boolean", body.contains("<boolean>0</boolean>") || body.contains("<boolean>false</boolean>"))
+        assertFalse("languageIsPublic toggle alone must not set purge flag", h.session.languagePreference.value.purgeCacheOnNextStartup)
+        assertFalse(h.session.languagePreference.value.languageIsPublic)
+    }
+
     @Test fun preferencePersistsThroughSerialize() = runSession { h ->
         h.session.updateLanguagePreference(LanguagePreference(language = "ja", languageIsPublic = false))
         val text = h.session.languagePreferenceText()

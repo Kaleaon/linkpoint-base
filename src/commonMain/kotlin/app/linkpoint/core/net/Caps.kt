@@ -1,5 +1,7 @@
 package app.linkpoint.core.net
 
+import app.linkpoint.core.i18n.LocalizedMessage
+import app.linkpoint.core.i18n.StringKeys
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
@@ -36,7 +38,13 @@ object Caps {
 
     suspend fun fetch(http: Http, seedUrl: String, names: List<String> = WANTED): Map<String, String> {
         val r = http.post(seedUrl, Llsd.toXml(names).encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
-        if (!r.ok) throw HttpException("Seed capability answered HTTP ${r.status}", r.status)
+        if (!r.ok) {
+            throw HttpException(
+                message = "Seed capability answered HTTP ${r.status}",
+                status = r.status,
+                localized = LocalizedMessage(StringKeys.SESSION_CAPS_SERVER_ERROR),
+            )
+        }
         val map = Llsd.parseXml(r.body).asLlsdMap() ?: return emptyMap()
         return map.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
     }
@@ -44,12 +52,30 @@ object Caps {
 
 class SimEvent(val message: String, val body: Map<String, Any?>)
 
+/** Structured failure codes for [EventQueue]. */
+enum class EventQueueErrorCode(val stringKey: String) {
+    GONE(StringKeys.SESSION_EVENT_QUEUE_GONE),
+    FAILING(StringKeys.SESSION_EVENT_QUEUE_FAILING),
+}
+
+/** Structured error reported by [EventQueue.runWithError], keeping diagnostics separate from user-facing copy. */
+data class EventQueueError(
+    val code: EventQueueErrorCode,
+    val localized: LocalizedMessage = LocalizedMessage(code.stringKey),
+    val status: Int? = null,
+    val diagnostic: String? = null,
+)
+
 /**
  * Long-polls the EventQueueGet capability. Teleports, region crossings and many other messages
  * reach a viewer only this way.
  */
 class EventQueue(private val http: Http, private val url: String) {
     suspend fun run(scope: CoroutineScope, onEvent: suspend (SimEvent) -> Unit, onError: (String) -> Unit = {}) {
+        runWithError(scope, onEvent) { err -> onError(err.localized.resolve("en")) }
+    }
+
+    suspend fun runWithError(scope: CoroutineScope, onEvent: suspend (SimEvent) -> Unit, onError: (EventQueueError) -> Unit = {}) {
         var ack: Int? = null
         var failures = 0
         while (scope.isActive) {
@@ -57,9 +83,22 @@ class EventQueue(private val http: Http, private val url: String) {
                 val req = Llsd.toXml(mapOf("ack" to ack, "done" to false))
                 val r = http.post(url, req.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 100_000)
                 when {
-                    r.status == 404 -> { onError("The event queue is gone (HTTP 404)"); return }
+                    r.status == 404 -> {
+                        onError(
+                            EventQueueError(
+                                code = EventQueueErrorCode.GONE,
+                                status = 404,
+                                diagnostic = "The event queue is gone (HTTP 404)",
+                            ),
+                        )
+                        return
+                    }
                     r.status == 499 || r.status == 502 || r.status == 504 -> { failures = 0; continue } // poll timed out with no events
-                    !r.ok -> throw HttpException("Event queue answered HTTP ${r.status}", r.status)
+                    !r.ok -> throw HttpException(
+                        message = "Event queue answered HTTP ${r.status}",
+                        status = r.status,
+                        localized = LocalizedMessage(StringKeys.SESSION_EVENT_QUEUE_SERVER_ERROR),
+                    )
                 }
                 failures = 0
                 val root = Llsd.parseXml(r.body).asLlsdMap() ?: continue
@@ -73,7 +112,16 @@ class EventQueue(private val http: Http, private val url: String) {
                 throw e
             } catch (e: Exception) {
                 failures++
-                if (failures >= 5) { onError("The event queue keeps failing: ${e.message}"); return }
+                if (failures >= 5) {
+                    onError(
+                        EventQueueError(
+                            code = EventQueueErrorCode.FAILING,
+                            status = (e as? HttpException)?.status,
+                            diagnostic = e.message,
+                        ),
+                    )
+                    return
+                }
                 delay(1_000L * failures)
             }
         }

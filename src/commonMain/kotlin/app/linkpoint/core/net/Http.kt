@@ -103,4 +103,8 @@ expect fun createHttp(): Http
  * `java.io.IOException`. Message strings are unchanged from the
  * `IOException` throws they replace — tests assert on them.
  */
-class HttpException(message: String, val status: Int? = null) : Exception(message)
+class HttpException(
+    message: String,
+    val status: Int? = null,
+    val localized: app.linkpoint.core.i18n.LocalizedMessage? = null,
+) : Exception(message)
