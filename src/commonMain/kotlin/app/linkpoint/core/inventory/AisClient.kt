@@ -413,6 +413,4 @@ class AisClient(
             fallbackId
         }
     }
-
-    private fun String?.isNull_or_Empty(): Boolean = this == null || this.isEmpty()
 }
