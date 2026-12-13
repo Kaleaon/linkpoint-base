@@ -234,26 +234,8 @@ object PrimVolume {
         fun tri(a: Int, b: Int, c: Int) { idx += a; idx += b; idx += c }
         fun build(index: Int): MeshFace {
             val p = pos.toFloatArray()
-            val n = FloatArray(p.size)
-            var i = 0
-            while (i < idx.size) {
-                val a = idx[i] * 3; val b = idx[i + 1] * 3; val c = idx[i + 2] * 3
-                val ux = p[b] - p[a]; val uy = p[b + 1] - p[a + 1]; val uz = p[b + 2] - p[a + 2]
-                val vx = p[c] - p[a]; val vy = p[c + 1] - p[a + 1]; val vz = p[c + 2] - p[a + 2]
-                val nx = uy * vz - uz * vy; val ny = uz * vx - ux * vz; val nz = ux * vy - uy * vx
-                for (q in intArrayOf(a, b, c)) { n[q] += nx; n[q + 1] += ny; n[q + 2] += nz }
-                i += 3
-            }
-            return MeshFace(index, p, normalize(n), uv.toFloatArray(), idx.toIntArray())
-        }
-        fun normalize(n: FloatArray): FloatArray {
-            var i = 0
-            while (i < n.size) {
-                val l = sqrt(n[i] * n[i] + n[i + 1] * n[i + 1] + n[i + 2] * n[i + 2])
-                if (l > 1e-12f) { n[i] /= l; n[i + 1] /= l; n[i + 2] /= l } else { n[i] = 0f; n[i + 1] = 0f; n[i + 2] = 1f }
-                i += 3
-            }
-            return n
+            val indices = idx.toIntArray()
+            return MeshFace(index, p, computeMeshNormals(p, indices), uv.toFloatArray(), indices)
         }
     }
 
