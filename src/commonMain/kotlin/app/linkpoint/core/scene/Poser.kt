@@ -515,9 +515,9 @@ class Poser {
             // Rotation/position/scale are optional when absent (a joint
             // entry may carry only one channel); present-but-malformed
             // fails the whole load.
-            val rotation = if (entry.containsKey("rotation")) (entry["rotation"] as? List<*>)?.let { vec4(it) } ?: return false else Quat.IDENTITY
-            val position = if (entry.containsKey("position")) (entry["position"] as? List<*>)?.let { vec3(it) } ?: return false else null
-            val scale = if (entry.containsKey("scale")) (entry["scale"] as? List<*>)?.let { vec3(it) } ?: return false else null
+            val rotation = if (entry.containsKey("rotation")) (entry["rotation"] as? List<*>)?.let { llsdQuat(it) } ?: return false else Quat.IDENTITY
+            val position = if (entry.containsKey("position")) (entry["position"] as? List<*>)?.let { llsdVec3(it) } ?: return false else null
+            val scale = if (entry.containsKey("scale")) (entry["scale"] as? List<*>)?.let { llsdVec3(it) } ?: return false else null
             val zeroBase = entry["zero_base"] as? Boolean ?: false
             val override = if (absolute) {
                 val delta = rotation * baseRotation(name, base).inversed()
@@ -534,7 +534,7 @@ class Poser {
         for (raw in stateList) {
             val entry = raw as? Map<*, *> ?: return false
             val motion = (entry["motion"] as? String)?.let { runCatching { Uuid.parse(it) }.getOrNull() } ?: return false
-            val time = num(entry["last_update_time"]) ?: return false
+            val time = llsdDouble(entry["last_update_time"]) ?: return false
             val order = (entry["capture_order"] as? Number)?.toInt() ?: return false
             val inLayer = (entry["in_layer_order"] as? Number)?.toInt() ?: return false
             val numbers = (entry["joint_numbers"] as? List<*>)?.map { (it as? Number)?.toInt() ?: return false } ?: return false
@@ -545,28 +545,6 @@ class Poser {
         s.setOverrides(parsed)
         s.setMotionStates(states)
         return true
-    }
-
-    private fun num(v: Any?): Double? = when (v) {
-        is Number -> v.toDouble()
-        else -> null
-    }
-
-    private fun vec3(list: List<*>): Vec3? {
-        if (list.size != 3) return null
-        val x = num(list[0]) ?: return null
-        val y = num(list[1]) ?: return null
-        val z = num(list[2]) ?: return null
-        return Vec3(x.toFloat(), y.toFloat(), z.toFloat())
-    }
-
-    private fun vec4(list: List<*>): Quat? {
-        if (list.size != 4) return null
-        val x = num(list[0]) ?: return null
-        val y = num(list[1]) ?: return null
-        val z = num(list[2]) ?: return null
-        val w = num(list[3]) ?: return null
-        return Quat(x.toFloat(), y.toFloat(), z.toFloat(), w.toFloat())
     }
 
     companion object {

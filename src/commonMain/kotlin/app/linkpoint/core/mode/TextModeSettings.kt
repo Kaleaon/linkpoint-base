@@ -1,5 +1,7 @@
 package app.linkpoint.core.mode
 
+import app.linkpoint.core.io.KeyValueSettingsParser
+
 /**
  * Text-only client mode (U-60, Radegast) — the CORE half.
  *
@@ -41,15 +43,9 @@ data class TextModeSettings(
          */
         fun parse(text: String): TextModeSettings {
             var noAssetFetch = DEFAULT.noAssetFetch
-            for (rawLine in text.lines()) {
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith("#")) continue
-                val eq = line.indexOf('=')
-                if (eq < 0) continue
-                val key = line.substring(0, eq).trim()
-                val value = line.substring(eq + 1).trim()
+            KeyValueSettingsParser.forEachEntry(text) { key, value ->
                 when (key) {
-                    "no_asset_fetch" -> noAssetFetch = value.lowercase() == "true" || value == "1"
+                    "no_asset_fetch" -> noAssetFetch = KeyValueSettingsParser.parseBooleanOrNull(value) == true
                 }
             }
             return TextModeSettings(noAssetFetch)

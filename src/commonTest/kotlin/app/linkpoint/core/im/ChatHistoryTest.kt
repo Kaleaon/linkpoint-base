@@ -10,6 +10,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /**
  * U-54 protocol, format, dedup and store tests: UUIDv1 keys and
@@ -419,5 +421,271 @@ class ChatHistoryTest {
         assertTrue(store.historyAllowed())
         store.transcriptConsent = false
         assertFalse(store.historyAllowed())
+    }
+
+    private fun syntheticRow(
+        seq: Int,
+        ts: Long,
+        fromId: Uuid = friend,
+        message: String = "msg-$seq",
+        tailOffset: Long = 1L,
+    ): ServiceChatRow {
+        val ticks = 0x1f1ebbfb1d4f300UL + seq.toULong() * 10_000_000UL
+        val tail = (0x8000000000000000UL or tailOffset.toULong()).toLong()
+        val key = TimeUuidKey(ticks, tail)
+        val msgId = formatTimeUuid(key)
+        return ServiceChatRow(
+            conversationId = conversation,
+            msgId = msgId,
+            key = key,
+            fromId = fromId,
+            fromName = if (fromId == agent) "Me" else "Buddy Friend",
+            message = message,
+            dialog = 0,
+            createdAt = "2026-11-30T12:00:00Z",
+            createdAtUnix = ts,
+        )
+    }
+
+    /** Naive O(L * S log S) baseline matching the pre-optimization filterDuplicates semantics. */
+    private fun referenceFilterDuplicates(
+        serviceRows: List<ServiceChatRow>,
+        live: List<LiveOccurrence>,
+    ): List<ServiceChatRow> {
+        if (serviceRows.isEmpty() || live.isEmpty()) return serviceRows
+        val minServiceTs = serviceRows.minOf { it.createdAtUnix }
+        val maxServiceTs = serviceRows.maxOf { it.createdAtUnix }
+        val windowStart = minServiceTs - CHAT_HISTORY_MAX_LOCAL_CLOCK_SKEW_SEC
+        val windowEnd = maxServiceTs + CHAT_HISTORY_MAX_DELIVERY_DELAY_SEC
+        val deliveries = live.filter { it.timestampSec in windowStart..windowEnd }
+            .sortedWith(
+                compareBy<LiveOccurrence> {
+                    when (it.timeSource) {
+                        LiveTimeSource.SENT -> 0
+                        LiveTimeSource.RECEIPT -> 1
+                        LiveTimeSource.LOCAL -> 2
+                    }
+                }.thenByDescending { it.timestampSec },
+            )
+        val unmatched = serviceRows.toMutableList()
+        for (delivery in deliveries) {
+            if (delivery.timeSource == LiveTimeSource.LOCAL) continue
+            val ordered = unmatched.sortedByDescending { it.createdAtUnix }
+            for (row in ordered) {
+                if (sameOccurrence(row, delivery)) {
+                    unmatched.remove(row)
+                    break
+                }
+            }
+        }
+        val locals = deliveries.filter { it.timeSource == LiveTimeSource.LOCAL }
+        val localGroups = locals.groupBy { it.fromId to it.originalText }
+        val serviceGroups = unmatched.groupBy { it.fromId to it.message }
+        for ((key, groupLocals) in localGroups) {
+            val groupService = serviceGroups[key] ?: continue
+            val sortedLocals = groupLocals.sortedBy { it.timestampSec }
+            val sortedService = groupService.sortedBy { it.createdAtUnix }
+            val n = sortedLocals.size
+            val m = sortedService.size
+            val count = Array(n + 1) { IntArray(m + 1) }
+            val skew = Array(n + 1) { LongArray(m + 1) }
+            for (i in 1..n) {
+                for (j in 1..m) {
+                    var bestCount = maxOf(count[i - 1][j], count[i][j - 1])
+                    var bestSkew = if (count[i - 1][j] >= count[i][j - 1]) skew[i - 1][j] else skew[i][j - 1]
+                    val local = sortedLocals[i - 1]
+                    val row = sortedService[j - 1]
+                    if (sameOccurrence(row, local)) {
+                        val pairCount = count[i - 1][j - 1] + 1
+                        val pairSkew = skew[i - 1][j - 1] + kotlin.math.abs(local.timestampSec - row.createdAtUnix)
+                        if (pairCount > bestCount || (pairCount == bestCount && pairSkew < bestSkew)) {
+                            bestCount = pairCount
+                            bestSkew = pairSkew
+                        }
+                    }
+                    count[i][j] = bestCount
+                    skew[i][j] = bestSkew
+                }
+            }
+            var i = n
+            var j = m
+            while (i > 0 && j > 0) {
+                val local = sortedLocals[i - 1]
+                val row = sortedService[j - 1]
+                if (sameOccurrence(row, local)) {
+                    val pairCount = count[i - 1][j - 1] + 1
+                    val pairSkew = skew[i - 1][j - 1] + kotlin.math.abs(local.timestampSec - row.createdAtUnix)
+                    if (count[i][j] == pairCount && skew[i][j] == pairSkew) {
+                        unmatched.remove(row)
+                        i--
+                        j--
+                        continue
+                    }
+                }
+                if (count[i - 1][j] > count[i][j - 1] ||
+                    (count[i - 1][j] == count[i][j - 1] && skew[i - 1][j] <= skew[i][j - 1])
+                ) {
+                    i--
+                } else {
+                    j--
+                }
+            }
+        }
+        return unmatched
+    }
+
+    @Test fun filterDuplicatesMatchesReferenceAcrossTieBreakingAndOutOfOrderInputs() {
+        val baseTs = 1796040000L
+        // Two rows sharing createdAtUnix and message: stable tie-breaking must claim the first in input order.
+        val tieFirst = syntheticRow(seq = 10, ts = baseTs, fromId = friend, message = "same", tailOffset = 1L)
+        val tieSecond = syntheticRow(seq = 10, ts = baseTs, fromId = friend, message = "same", tailOffset = 2L)
+        val sentOne = listOf(LiveOccurrence("same", "same", friend, "Buddy Friend", baseTs, LiveTimeSource.SENT))
+        assertEquals(listOf(tieSecond), filterDuplicates(listOf(tieFirst, tieSecond), sentOne))
+        val receiptOne = listOf(LiveOccurrence("same", "same", friend, "Buddy Friend", baseTs + 3, LiveTimeSource.RECEIPT))
+        assertEquals(listOf(tieSecond), filterDuplicates(listOf(tieFirst, tieSecond), receiptOne))
+
+        // Mixed SENT, RECEIPT, LOCAL, duplicate bodies, out-of-order inputs, and afterKey exclusions.
+        val rows = listOf(
+            syntheticRow(seq = 5, ts = baseTs + 10, fromId = agent, message = "dup", tailOffset = 1L),
+            syntheticRow(seq = 1, ts = baseTs, fromId = friend, message = "dup", tailOffset = 1L),
+            syntheticRow(seq = 9, ts = baseTs + 10, fromId = agent, message = "dup", tailOffset = 2L),
+            syntheticRow(seq = 3, ts = baseTs + 5, fromId = friend, message = "dup", tailOffset = 1L),
+            syntheticRow(seq = 2, ts = baseTs + 5, fromId = friend, message = "dup", tailOffset = 2L),
+            syntheticRow(seq = 7, ts = baseTs + 30, fromId = agent, message = "echo", tailOffset = 1L),
+            syntheticRow(seq = 8, ts = baseTs + 40, fromId = agent, message = "echo", tailOffset = 1L),
+            syntheticRow(seq = 4, ts = baseTs + 15, fromId = friend, message = "unmatched", tailOffset = 1L),
+            syntheticRow(seq = 6, ts = baseTs + 20, fromId = agent, message = "echo", tailOffset = 1L),
+        )
+        val afterCutoff = rows.first { it.createdAtUnix == baseTs + 20 }.key
+        val live = listOf(
+            LiveOccurrence("dup", "dup", friend, "Buddy Friend", baseTs + 7, LiveTimeSource.RECEIPT),
+            LiveOccurrence("dup", "dup", agent, "Me", baseTs + 10, LiveTimeSource.SENT),
+            LiveOccurrence("dup", "dup", friend, "Buddy Friend", baseTs + 5, LiveTimeSource.SENT),
+            LiveOccurrence("echo", "echo", agent, "Me", baseTs + 29, LiveTimeSource.LOCAL, afterKey = afterCutoff),
+            LiveOccurrence("echo", "echo", agent, "Me", baseTs + 42, LiveTimeSource.LOCAL, afterKey = afterCutoff),
+            LiveOccurrence("dup", "dup", agent, "Me", baseTs + 12, LiveTimeSource.LOCAL),
+            LiveOccurrence("outside", "outside", friend, "Buddy Friend", baseTs + 10_000, LiveTimeSource.RECEIPT),
+        )
+        val expected = referenceFilterDuplicates(rows, live)
+        val actual = filterDuplicates(rows, live)
+        assertEquals(expected, actual)
+
+        // Early returns when all live items fall outside the timestamp window or have disjoint keys.
+        val outOfWindow = listOf(LiveOccurrence("dup", "dup", friend, "Buddy Friend", baseTs - 5000, LiveTimeSource.RECEIPT))
+        assertEquals(rows, filterDuplicates(rows, outOfWindow))
+        val disjointBody = listOf(LiveOccurrence("nope", "nope", friend, "Buddy Friend", baseTs + 5, LiveTimeSource.SENT))
+        assertEquals(rows, filterDuplicates(rows, disjointBody))
+    }
+
+    @Test fun mergeHistoryRowsHandlesSortedUnsortedAndDuplicateInputs() {
+        val r3 = syntheticRow(seq = 3, ts = 1796040003L, message = "third")
+        val r2 = syntheticRow(seq = 2, ts = 1796040002L, message = "second")
+        val r1 = syntheticRow(seq = 1, ts = 1796040001L, message = "first")
+        val r0 = syntheticRow(seq = 0, ts = 1796040000L, message = "zero")
+
+        // Sorted fast path.
+        assertEquals(listOf(r3, r2, r1, r0), mergeHistoryRows(listOf(r3, r1), listOf(r2, r0)))
+        // Unsorted loaded + unsorted fresh fallback.
+        assertEquals(listOf(r3, r2, r1, r0), mergeHistoryRows(listOf(r1, r3), listOf(r0, r2)))
+        // Duplicate msgId in loaded: last in loaded wins, matching LinkedHashMap semantics.
+        val r2LoadedFirst = r2.copy(message = "loaded-first")
+        val r2LoadedSecond = r2.copy(message = "loaded-second")
+        val r2Fresh = r2.copy(message = "fresh")
+        val mergedDupLoaded = mergeHistoryRows(listOf(r2LoadedFirst, r2LoadedSecond), listOf(r2Fresh, r1))
+        assertEquals(listOf(r2LoadedSecond, r1), mergedDupLoaded)
+        // Duplicate msgId in fresh: first in fresh wins.
+        val r1FreshFirst = r1.copy(message = "fresh-first")
+        val r1FreshSecond = r1.copy(message = "fresh-second")
+        val mergedDupFresh = mergeHistoryRows(listOf(r3), listOf(r1FreshFirst, r1FreshSecond))
+        assertEquals(listOf(r3, r1FreshFirst), mergedDupFresh)
+        // Empty cases.
+        assertTrue(mergeHistoryRows(emptyList(), emptyList()).isEmpty())
+        assertEquals(listOf(r3, r1), mergeHistoryRows(listOf(r1, r3), emptyList()))
+        assertEquals(listOf(r2, r0), mergeHistoryRows(emptyList(), listOf(r0, r2)))
+    }
+
+    @Test fun filterDuplicatesAndPagedMergeScaleSubQuadratically() {
+        val baseTs = 1796000000L
+        val totalRows = 50_000
+        val pageSize = 100
+        val pageCount = totalRows / pageSize // 500 pages
+
+        // Build 50,000 newest-first service rows with realistic repeated bodies.
+        val allRows = ArrayList<ServiceChatRow>(totalRows)
+        for (i in totalRows - 1 downTo 0) {
+            val sender = if (i % 2 == 0) friend else agent
+            val body = if (i % 10 == 0) "hello" else "message-${i % 250}"
+            allRows.add(syntheticRow(seq = i, ts = baseTs + i.toLong(), fromId = sender, message = body))
+        }
+
+        // 500 live occurrences across SENT, RECEIPT, and LOCAL sources.
+        val live = ArrayList<LiveOccurrence>(500)
+        for (k in 0 until 500) {
+            val row = allRows[k * 20]
+            val source = when (k % 3) {
+                0 -> LiveTimeSource.SENT
+                1 -> LiveTimeSource.RECEIPT
+                else -> LiveTimeSource.LOCAL
+            }
+            val liveTs = when (source) {
+                LiveTimeSource.SENT -> row.createdAtUnix
+                LiveTimeSource.RECEIPT -> row.createdAtUnix + 2
+                LiveTimeSource.LOCAL -> row.createdAtUnix + 1
+            }
+            live.add(LiveOccurrence(row.message, row.message, row.fromId, row.fromName, liveTs, source))
+        }
+
+        // 1. Before-and-after scaling check for filterDuplicates at 10,000 and 50,000 rows x 500 live occurrences.
+        val rows10k = allRows.subList(0, 10_000)
+        val markRef10k = TimeSource.Monotonic.markNow()
+        val refFiltered10k = referenceFilterDuplicates(rows10k, live)
+        val elapsedRef10k = markRef10k.elapsedNow()
+
+        val mark10k = TimeSource.Monotonic.markNow()
+        val filtered10k = filterDuplicates(rows10k, live)
+        val elapsed10k = mark10k.elapsedNow()
+        assertEquals(refFiltered10k, filtered10k)
+        assertEquals(rows10k.size - 500, filtered10k.size)
+
+        val mark50k = TimeSource.Monotonic.markNow()
+        val filtered50k = filterDuplicates(allRows, live)
+        val elapsed50k = mark50k.elapsedNow()
+        assertEquals(totalRows - 500, filtered50k.size)
+        assertTrue(elapsed10k < elapsedRef10k, "optimized 10k ($elapsed10k) should beat baseline ($elapsedRef10k)")
+        assertTrue(elapsed10k < 5.seconds, "10k filterDuplicates took $elapsed10k")
+        assertTrue(elapsed50k < 5.seconds, "50k filterDuplicates took $elapsed50k")
+
+        // 2. Scaling check for 500 paged applyPage calls (linear merge) and batched flush (1st page + 499 staged).
+        val unbatchedStore = ChatHistoryStore()
+        val markPaged = TimeSource.Monotonic.markNow()
+        for (p in 0 until pageCount) {
+            val page = allRows.subList(p * pageSize, (p + 1) * pageSize)
+            unbatchedStore.applyPage(friend, page, terminal = p == pageCount - 1, advertisedAtPassStart = allRows.first().key, nowMs = p.toLong())
+        }
+        val elapsedPaged = markPaged.elapsedNow()
+        assertEquals(totalRows, unbatchedStore.rowsFor(friend).size)
+        assertEquals(allRows.first().key, unbatchedStore.historyFor(friend)?.newest)
+        assertTrue(elapsedPaged < 15.seconds, "500 unbatched applyPage calls took $elapsedPaged")
+
+        val batchedStore = ChatHistoryStore()
+        val markBatched = TimeSource.Monotonic.markNow()
+        batchedStore.applyPage(friend, allRows.subList(0, pageSize), terminal = false, advertisedAtPassStart = allRows.first().key, nowMs = 1L)
+        val staged = ArrayList<ServiceChatRow>(totalRows - pageSize)
+        for (p in 1 until pageCount) {
+            staged.addAll(allRows.subList(p * pageSize, (p + 1) * pageSize))
+        }
+        batchedStore.applyPage(friend, staged, terminal = true, advertisedAtPassStart = allRows.first().key, nowMs = 2L)
+        val elapsedBatched = markBatched.elapsedNow()
+        assertEquals(totalRows, batchedStore.rowsFor(friend).size)
+        assertEquals(allRows.first().key, batchedStore.historyFor(friend)?.newest)
+        assertEquals(unbatchedStore.rowsFor(friend), batchedStore.rowsFor(friend))
+        assertTrue(elapsedBatched < elapsedPaged, "batched sync ($elapsedBatched) should beat per-page applyPage ($elapsedPaged)")
+        assertTrue(elapsedBatched < 5.seconds, "500 batched sync pages took $elapsedBatched")
+
+        println(
+            "ChatHistory scaling benchmark: baselineFilter(10k,500)=$elapsedRef10k, " +
+                "filterDuplicates(10k,500)=$elapsed10k, filterDuplicates(50k,500)=$elapsed50k, " +
+                "applyPage(500x100)=$elapsedPaged, batchedSync(1+499x100)=$elapsedBatched",
+        )
     }
 }

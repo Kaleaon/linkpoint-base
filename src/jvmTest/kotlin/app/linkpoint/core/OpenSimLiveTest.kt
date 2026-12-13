@@ -29,7 +29,7 @@ class OpenSimLiveTest {
         val url = System.getenv("OPENSIM_LOGIN_URL"); assumeTrue("OPENSIM_LOGIN_URL not set", !url.isNullOrBlank())
         val http = UrlConnectionHttp()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val result = LoginClient.login(http, LoginRequest(Grid("opensim-local", "Local OpenSim", url!!), System.getenv("OPENSIM_USER") ?: "Linky Tester", System.getenv("OPENSIM_PASSWORD") ?: "testpass1", deviceId = "live-test"))
+        val result = LoginClient.login(http, LoginRequest(Grid("opensim-local", "Local OpenSim", url!!), System.getenv("OPENSIM_USER") ?: "Linky Tester", System.getenv("OPENSIM_PASSWORD") ?: "testpass1", deviceId = "live-test", allowCleartextHttp = true))
         val s = ViewerSession(http, scope)
         s.connect(result)
         assertEquals(ConnectionState.CONNECTED, s.state.value)
@@ -53,7 +53,7 @@ class OpenSimLiveTest {
         val url = System.getenv("OPENSIM_LOGIN_URL"); assumeTrue("OPENSIM_LOGIN_URL not set", !url.isNullOrBlank())
         val http = UrlConnectionHttp()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val result = LoginClient.login(http, LoginRequest(Grid("opensim-local", "Local OpenSim", url!!), System.getenv("OPENSIM_USER") ?: "Linky Tester", System.getenv("OPENSIM_PASSWORD") ?: "testpass1", deviceId = "live-test"))
+        val result = LoginClient.login(http, LoginRequest(Grid("opensim-local", "Local OpenSim", url!!), System.getenv("OPENSIM_USER") ?: "Linky Tester", System.getenv("OPENSIM_PASSWORD") ?: "testpass1", deviceId = "live-test", allowCleartextHttp = true))
         val s = ViewerSession(http, scope)
         s.connect(result)
         val caps = eventually(what = "capabilities") { s.capabilities.value.takeIf { "GetTexture" in it } }
@@ -99,7 +99,7 @@ class OpenSimLiveTest {
         fun lim(n: String, d: Int) = System.getenv(n)?.toIntOrNull() ?: d
         val http = UrlConnectionHttp()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val result = LoginClient.login(http, LoginRequest(Grid("opensim-local", "Local OpenSim", url!!), System.getenv("OPENSIM_USER") ?: "Linky Tester", System.getenv("OPENSIM_PASSWORD") ?: "testpass1", deviceId = "live-test"))
+        val result = LoginClient.login(http, LoginRequest(Grid("opensim-local", "Local OpenSim", url!!), System.getenv("OPENSIM_USER") ?: "Linky Tester", System.getenv("OPENSIM_PASSWORD") ?: "testpass1", deviceId = "live-test", allowCleartextHttp = true))
         val s = ViewerSession(http, scope)
         s.connect(result)
         val caps = eventually(what = "capabilities") { s.capabilities.value.takeIf { "GetTexture" in it } }

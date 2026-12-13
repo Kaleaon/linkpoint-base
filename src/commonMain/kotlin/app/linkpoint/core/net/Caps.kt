@@ -34,11 +34,57 @@ object Caps {
     // never answers with the key, and the POST is skipped.
     val WANTED = listOf("EventQueueGet", "GetTexture", "ViewerAsset", "GetMesh", "GetMesh2", "FetchInventoryDescendents2", "InventoryAPIv3", "ExtEnvironment", "ParcelVoiceInfoRequest", "ProvisionVoiceAccountRequest", "VoiceSignalingRequest", "SpatialVoiceModerationRequest", "SimulatorFeatures", "ChatSessionRequest", "RenderMaterials", "ModifyMaterialParams", "UpdateAvatarAppearance", "UploadBakedTexture", "GroupMemberData", "GetDisplayNames", "ReadOfflineMsgs", "AcceptFriendship", "AcceptGroupInvite", "DeclineGroupInvite", "AgentProfile", "PersistentChatConversationsRequest", "PersistentChatHistoryRequest", "AvatarRenderInfo", "UpdateAgentLanguage")
 
-    suspend fun fetch(http: Http, seedUrl: String, names: List<String> = WANTED): Map<String, String> {
+    /** Result of a seed capability POST: string capability URLs plus any inline SimulatorFeatures map. */
+    data class SeedResult(
+        val caps: Map<String, String>,
+        val simulatorFeatures: Map<String, Any?>? = null,
+    )
+
+    suspend fun fetch(http: Http, seedUrl: String, names: List<String> = WANTED): Map<String, String> =
+        fetchWithFeatures(http, seedUrl, names).caps
+
+    suspend fun fetchWithFeatures(http: Http, seedUrl: String, names: List<String> = WANTED): SeedResult {
         val r = http.post(seedUrl, Llsd.toXml(names).encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
         if (!r.ok) throw HttpException("Seed capability answered HTTP ${r.status}", r.status)
-        val map = Llsd.parseXml(r.body).asLlsdMap() ?: return emptyMap()
-        return map.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        val map = Llsd.parseXml(r.body).asLlsdMap() ?: return SeedResult(emptyMap(), null)
+        val caps = map.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        val inlineFeatures = map["SimulatorFeatures"].asLlsdMap()
+        return SeedResult(caps, inlineFeatures)
+    }
+
+    /**
+     * Resolve the region's SimulatorFeatures map once from a [SeedResult]: returns
+     * the inline seed map if the simulator answered with one, otherwise issues a
+     * single GET to `caps["SimulatorFeatures"]`. Returns null when the capability
+     * is absent or the GET fails; propagates [kotlinx.coroutines.CancellationException].
+     */
+    suspend fun fetchSimulatorFeatures(http: Http, seedResult: SeedResult): Map<String, Any?>? {
+        seedResult.simulatorFeatures?.let { return it }
+        val url = seedResult.caps["SimulatorFeatures"] ?: return null
+        return fetchSimulatorFeatures(http, url)
+    }
+
+    /**
+     * GET a `SimulatorFeatures` capability URL and parse the returned LLSD feature map.
+     * Returns null on blank URL, HTTP error, parse failure, or non-cancellation exception;
+     * propagates [kotlinx.coroutines.CancellationException].
+     */
+    suspend fun fetchSimulatorFeatures(http: Http, featuresUrl: String): Map<String, Any?>? {
+        if (featuresUrl.isBlank()) return null
+        return try {
+            val r = http.get(featuresUrl, mapOf("Accept" to "application/llsd+xml"), 30_000)
+            if (!r.ok) return null
+            val root = try {
+                Llsd.parseXml(r.body).asLlsdMap()
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            root["SimulatorFeatures"].asLlsdMap() ?: root
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 }
 
