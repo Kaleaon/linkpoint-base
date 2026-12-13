@@ -4,12 +4,11 @@ import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.concurrent.SynchronizedMap
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 /**
  * Downloads mesh assets from the region's GetMesh2/GetMesh capability and decodes them. Results
@@ -21,8 +20,15 @@ class MeshFetcher(
     private val capability: () -> String?,
     private val enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
+    maxIoConcurrent: Int = maxConcurrent,
+    maxDecodeConcurrent: Int = maxConcurrent,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val gate = Semaphore(maxConcurrent)
+    private val pipeline = AssetFetchPipeline(
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
+    )
     private val cache = SynchronizedMap<Uuid, Deferred<Result<LlMesh.Decoded>>>()
 
     /** The decoded mesh if it has arrived, null while pending, failed or unavailable. */
@@ -38,14 +44,15 @@ class MeshFetcher(
         cache[id]?.let { return it }
         val cap = capability() ?: return null
         val job = scope.async {
-            gate.withPermit {
-                runCatching {
+            pipeline.execute(
+                download = {
                     val sep = if (cap.contains('?')) '&' else '?'
                     val r = http.get("$cap${sep}mesh_id=$id", mapOf("Accept" to "application/vnd.ll.mesh"), 60_000)
                     if (!r.ok) throw HttpException("Mesh $id: HTTP ${r.status}", r.status)
-                    LlMesh.decode(r.body)
-                }
-            }
+                    r.body
+                },
+                decode = { body -> LlMesh.decode(body) },
+            )
         }
         val prior = cache.putIfAbsent(id, job)
         if (prior != null) { job.cancel(); return prior }
@@ -72,8 +79,15 @@ class MaterialFetcher(
     private val capability: () -> String?,
     private val enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
+    maxIoConcurrent: Int = maxConcurrent,
+    maxDecodeConcurrent: Int = maxConcurrent,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val gate = Semaphore(maxConcurrent)
+    private val pipeline = AssetFetchPipeline(
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
+    )
     private val cache = SynchronizedMap<Uuid, Deferred<Result<GltfMaterial>>>()
 
     /** The parsed material if it has arrived, null while pending, failed or unavailable. */
@@ -89,14 +103,15 @@ class MaterialFetcher(
         cache[id]?.let { return it }
         val cap = capability() ?: return null
         val job = scope.async {
-            gate.withPermit {
-                runCatching {
+            pipeline.execute(
+                download = {
                     val sep = if (cap.contains('?')) '&' else '?'
                     val r = http.get("$cap${sep}material_id=$id", emptyMap(), 60_000)
                     if (!r.ok) throw HttpException("Material $id: HTTP ${r.status}", r.status)
-                    GltfMaterial.parseAsset(r.body)
-                }
-            }
+                    r.body
+                },
+                decode = { body -> GltfMaterial.parseAsset(body) },
+            )
         }
         val prior = cache.putIfAbsent(id, job)
         if (prior != null) { job.cancel(); return prior }
@@ -121,8 +136,15 @@ class SculptFetcher(
     private val capability: () -> String?,
     private val enabled: () -> Boolean = { true },
     private val maxDimension: Int = 64,
+    maxIoConcurrent: Int = 4,
+    maxDecodeConcurrent: Int = 2,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val gate = Semaphore(2)
+    private val pipeline = AssetFetchPipeline(
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
+    )
     private val cache = SynchronizedMap<Uuid, Deferred<Result<app.linkpoint.core.image.J2kImage>>>()
 
     fun peek(id: Uuid): app.linkpoint.core.image.J2kImage? {
@@ -139,18 +161,21 @@ class SculptFetcher(
         if (!enabled()) return false
         if (cache.containsKey(id)) return true
         val cap = capability() ?: return false
-        val job = scope.async(kotlinx.coroutines.Dispatchers.Default) {
-            gate.withPermit {
-                runCatching {
+        val job = scope.async {
+            pipeline.execute(
+                download = {
                     val sep = if (cap.contains('?')) '&' else '?'
                     val r = http.get("$cap${sep}texture_id=$id", mapOf("Accept" to "image/x-j2c"), 60_000)
                     if (!r.ok) throw HttpException("Sculpt map $id: HTTP ${r.status}", r.status)
+                    r.body
+                },
+                decode = { body ->
                     var d = 0
-                    var m = app.linkpoint.core.image.J2kHeader.size(r.body)?.let { maxOf(it.first, it.second) } ?: 0
+                    var m = app.linkpoint.core.image.J2kHeader.size(body)?.let { maxOf(it.first, it.second) } ?: 0
                     while (m > maxDimension) { m = (m + 1) / 2; d++ }
-                    app.linkpoint.core.image.J2kDecoder.decode(r.body, d)
-                }
-            }
+                    app.linkpoint.core.image.J2kDecoder.decode(body, d)
+                },
+            )
         }
         val prior = cache.putIfAbsent(id, job)
         if (prior != null) job.cancel()

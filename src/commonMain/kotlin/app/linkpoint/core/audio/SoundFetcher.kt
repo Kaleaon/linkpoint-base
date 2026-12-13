@@ -10,7 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.datetime.Clock
+import kotlin.time.Clock
 
 /** A downloaded sound: the Ogg Vorbis file itself (for the platform's decoder) and what we learned from its headers. */
 class Sound(val id: Uuid, val bytes: ByteArray, val info: OggInfo)
