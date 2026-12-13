@@ -138,6 +138,7 @@ class HttpContractTest {
         var lastContentType: String? = null
         var lastHeaders: Map<String, String>? = null
         var lastTimeoutMs: Int? = null
+        var lastMaxResponseBytes: Int? = null
 
         override suspend fun execute(
             method: String,
@@ -146,6 +147,7 @@ class HttpContractTest {
             contentType: String?,
             headers: Map<String, String>,
             timeoutMs: Int,
+            maxResponseBytes: Int,
         ): HttpResponse {
             executeCount++
             lastMethod = method
@@ -154,6 +156,7 @@ class HttpContractTest {
             lastContentType = contentType
             lastHeaders = headers
             lastTimeoutMs = timeoutMs
+            lastMaxResponseBytes = maxResponseBytes
             return reply
         }
     }
@@ -170,6 +173,7 @@ class HttpContractTest {
         assertNull(http.lastContentType)
         assertEquals(getHeaders, http.lastHeaders)
         assertEquals(45_000, http.lastTimeoutMs)
+        assertEquals(Http.DEFAULT_MAX_RESPONSE_BYTES, http.lastMaxResponseBytes)
 
         val payload = "<llsd/>".encodeToByteArray()
         val postHeaders = mapOf("X-Test" to "1")
@@ -181,6 +185,17 @@ class HttpContractTest {
         assertEquals("application/llsd+xml", http.lastContentType)
         assertEquals(postHeaders, http.lastHeaders)
         assertEquals(100_000, http.lastTimeoutMs)
+        assertEquals(Http.DEFAULT_MAX_RESPONSE_BYTES, http.lastMaxResponseBytes)
+
+        http.get("https://grid.example/small", getHeaders, timeoutMs = 5_000, maxResponseBytes = 512)
+        assertEquals(3, http.executeCount)
+        assertEquals("GET", http.lastMethod)
+        assertEquals(512, http.lastMaxResponseBytes)
+
+        http.post("http://grid.example/small", payload, "application/llsd+xml", postHeaders, timeoutMs = 5_000, maxResponseBytes = 1024)
+        assertEquals(4, http.executeCount)
+        assertEquals("POST", http.lastMethod)
+        assertEquals(1024, http.lastMaxResponseBytes)
     }
 
     @Test
@@ -188,9 +203,11 @@ class HttpContractTest {
         val http = RecordingBaseHttp()
         http.request("get", "https://grid.example/a")
         assertEquals("GET", http.lastMethod)
+        assertEquals(Http.DEFAULT_MAX_RESPONSE_BYTES, http.lastMaxResponseBytes)
 
-        http.request("put", "http://grid.example/b", "data".encodeToByteArray(), "text/plain")
+        http.request("put", "http://grid.example/b", "data".encodeToByteArray(), "text/plain", maxResponseBytes = 2048)
         assertEquals("PUT", http.lastMethod)
+        assertEquals(2048, http.lastMaxResponseBytes)
 
         http.request("PaTcH", "HTTPS://grid.example/c")
         assertEquals("PATCH", http.lastMethod)
@@ -217,5 +234,70 @@ class HttpContractTest {
             assertEquals("Only http(s) URLs are supported", reqErr.message)
         }
         assertEquals(0, http.executeCount)
+    }
+
+    @Test
+    fun baseHttpRejectsNonPositiveMaxResponseBytesBeforeExecute() = runBlocking {
+        val http = RecordingBaseHttp()
+        for (bad in listOf(0, -1, Int.MIN_VALUE)) {
+            val getErr = assertFailsWith<IllegalArgumentException> {
+                http.get("https://grid.example/a", maxResponseBytes = bad)
+            }
+            assertEquals("maxResponseBytes must be positive, was $bad", getErr.message)
+
+            val postErr = assertFailsWith<IllegalArgumentException> {
+                http.post("https://grid.example/b", ByteArray(0), "text/plain", maxResponseBytes = bad)
+            }
+            assertEquals("maxResponseBytes must be positive, was $bad", postErr.message)
+
+            val reqErr = assertFailsWith<IllegalArgumentException> {
+                http.request("GET", "https://grid.example/c", maxResponseBytes = bad)
+            }
+            assertEquals("maxResponseBytes must be positive, was $bad", reqErr.message)
+        }
+        assertEquals(0, http.executeCount)
+    }
+
+    @Test
+    fun defaultMaxResponseBytesIsSixteenMiB() {
+        assertEquals(16 * 1024 * 1024, Http.DEFAULT_MAX_RESPONSE_BYTES)
+    }
+
+    @Test
+    fun explicitMaxResponseBytesForwardsToOverloadsAndLegacyFakesKeepWorking() = runBlocking {
+        // Legacy fake (RecordingHttp) only overrides the original 3-arg get / 5-arg post
+        // signatures; calling the maxResponseBytes overloads must still work via default delegation.
+        val legacy = RecordingHttp(HttpResponse(200, "ok".encodeToByteArray()))
+        assertEquals("ok", legacy.get("https://grid.example/a", maxResponseBytes = 1024).text)
+        assertEquals("ok", legacy.post("https://grid.example/b", ByteArray(0), "text/plain", maxResponseBytes = 2048).text)
+        assertEquals("ok", legacy.request("GET", "https://grid.example/c", maxResponseBytes = 4096).text)
+
+        // Cap-aware implementation receives the explicit maxResponseBytes value.
+        var seenCap: Int? = null
+        val capAware = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                get(url, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int): HttpResponse {
+                seenCap = maxResponseBytes
+                return HttpResponse(200, ByteArray(0))
+            }
+
+            override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                post(url, body, contentType, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+            override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int): HttpResponse {
+                seenCap = maxResponseBytes
+                return HttpResponse(200, ByteArray(0))
+            }
+        }
+        capAware.get("https://grid.example/default")
+        assertEquals(Http.DEFAULT_MAX_RESPONSE_BYTES, seenCap)
+        capAware.get("https://grid.example/small", maxResponseBytes = 512)
+        assertEquals(512, seenCap)
+        capAware.post("https://grid.example/post", ByteArray(0), "text/plain", maxResponseBytes = 1024)
+        assertEquals(1024, seenCap)
+        capAware.request("POST", "https://grid.example/req", ByteArray(0), "text/plain", maxResponseBytes = 2048)
+        assertEquals(2048, seenCap)
     }
 }

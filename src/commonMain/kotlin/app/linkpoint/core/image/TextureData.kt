@@ -4,13 +4,13 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.concurrent.SynchronizedMap
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
+import app.linkpoint.core.scene.AssetFetchPipeline
 import kotlin.math.max
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 /** A texture ready for the GPU: RGBA8 mip levels, level 0 first, each level's first row being the *bottom* of the image (v = 0). */
 class TextureData(val width: Int, val height: Int, val hasAlpha: Boolean, val levels: List<ByteArray>) {
@@ -75,8 +75,15 @@ class TextureFetcher(
     private val enabled: () -> Boolean = { true },
     private val maxDimension: Int = 512,
     maxConcurrent: Int = 2,
+    maxIoConcurrent: Int = maxOf(maxConcurrent, 6),
+    maxDecodeConcurrent: Int = maxConcurrent,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val gate = Semaphore(maxConcurrent)
+    private val pipeline = AssetFetchPipeline(
+        maxIoConcurrent = maxIoConcurrent,
+        maxDecodeConcurrent = maxDecodeConcurrent,
+        decodeDispatcher = decodeDispatcher,
+    )
     private val cache = SynchronizedMap<Uuid, Deferred<Result<TextureData>>>()
 
     fun peek(id: Uuid): TextureData? {
@@ -106,16 +113,19 @@ class TextureFetcher(
         if (!enabled()) return false
         if (cache.containsKey(id)) return true
         val cap = capability() ?: return false
-        val job = scope.async(Dispatchers.Default) {
-            gate.withPermit {
-                runCatching {
+        val job = scope.async {
+            pipeline.execute(
+                download = {
                     val sep = if (cap.contains('?')) '&' else '?'
                     val r = http.get("$cap${sep}texture_id=$id", mapOf("Accept" to "image/x-j2c"), 60_000)
                     if (!r.ok) throw HttpException("Texture $id: HTTP ${r.status}", r.status)
-                    val first = J2kDecoder.decode(r.body, discardLevels = discardFor(r.body))
+                    r.body
+                },
+                decode = { body ->
+                    val first = J2kDecoder.decode(body, discardLevels = discardFor(body))
                     TextureOps.fromImage(first)
-                }
-            }
+                },
+            )
         }
         val prior = cache.putIfAbsent(id, job)
         if (prior != null) job.cancel()

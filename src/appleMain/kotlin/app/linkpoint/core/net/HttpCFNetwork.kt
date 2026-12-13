@@ -107,7 +107,7 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
 class CFNetworkHttp : BaseHttp() {
     override suspend fun execute(
         method: String, url: String, body: ByteArray?, contentType: String?,
-        headers: Map<String, String>, timeoutMs: Int,
+        headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
         // Every CF object created here is +1 (Create/Copy rule); all of
         // them are released in the finally, in reverse creation order.
@@ -158,7 +158,7 @@ class CFNetworkHttp : BaseHttp() {
                     throw streamError(strm, "Could not open the connection")
                 }
                 val chunks = mutableListOf<ByteArray>()
-                var total = 0
+                var total = 0L
                 val buffer = ByteArray(READ_CHUNK)
                 var failure: HttpException? = null
                 readLoop@ while (true) {
@@ -167,9 +167,17 @@ class CFNetworkHttp : BaseHttp() {
                     }
                     when {
                         read > 0 -> {
-                            val chunk = buffer.copyOf(read.toInt())
-                            chunks.add(chunk)
-                            total += chunk.size
+                            val count = read.toInt()
+                            total += count.toLong()
+                            if (total > maxResponseBytes.toLong()) {
+                                val status = responseStatus(strm).takeIf { it > 0 }
+                                failure = HttpException(
+                                    "HTTP response exceeded limit of $maxResponseBytes bytes",
+                                    status,
+                                )
+                                break@readLoop
+                            }
+                            chunks.add(buffer.copyOf(count))
                         }
                         read == 0L -> break@readLoop
                         else -> {
@@ -180,7 +188,7 @@ class CFNetworkHttp : BaseHttp() {
                 }
                 if (failure != null) throw failure
                 val status = responseStatus(strm)
-                val responseBody = ByteArray(total)
+                val responseBody = ByteArray(total.toInt())
                 var offset = 0
                 for (chunk in chunks) {
                     chunk.copyInto(responseBody, offset)

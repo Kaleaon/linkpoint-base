@@ -116,13 +116,14 @@ class CurlHttp : BaseHttp() {
      * for PATCH/PUT-with-body and bodyless DELETE/COPY (U-22).
      */
     override suspend fun execute(
-        method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+        method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>,
+        timeoutMs: Int, maxResponseBytes: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
         CurlRuntime.ensureStarted()
         val handle = curl_easy_init()
             ?: throw HttpException("libcurl could not create a request handle")
         var headerList: CPointer<curl_slist>? = null
-        val collector = ResponseCollector()
+        val collector = ResponseCollector(maxResponseBytes)
         val collectorRef = StableRef.create(collector)
         try {
             curl_easy_setopt(handle, CURLOPT_URL, url)
@@ -168,16 +169,22 @@ class CurlHttp : BaseHttp() {
             } else {
                 curl_easy_perform(handle)
             }
+            val status = memScoped {
+                val responseCode = alloc<LongVar>()
+                curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, responseCode.ptr)
+                responseCode.value.toInt()
+            }
+            if (collector.exceededLimit) {
+                throw HttpException(
+                    "HTTP response exceeded limit of $maxResponseBytes bytes",
+                    status.takeIf { it > 0 },
+                )
+            }
             if (code != CURLE_OK) {
                 val reason = curl_easy_strerror(code)?.toKString() ?: "unknown error"
                 throw HttpException("libcurl request failed: $reason (code $code)")
             }
-            val status = memScoped {
-                val responseCode = alloc<LongVar>()
-                curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, responseCode.ptr)
-                responseCode.value
-            }
-            HttpResponse(status.toInt(), collector.toByteArray())
+            HttpResponse(status, collector.toByteArray())
         } finally {
             headerList?.let { curl_slist_free_all(it) }
             curl_easy_cleanup(handle)
@@ -199,26 +206,48 @@ private object CurlRuntime {
     fun ensureStarted() = Unit
 }
 
-/** Growable byte sink for the transfer callbacks. */
-private class ResponseCollector {
-    private var buffer = ByteArray(16 * 1024)
+/** Growable byte sink for the transfer callbacks, bounded to [maxResponseBytes]. */
+private class ResponseCollector(private val maxResponseBytes: Int) {
+    private var buffer = ByteArray(minOf(16 * 1024, maxResponseBytes))
 
     var size: Int = 0
         private set
 
-    fun append(bytes: ByteArray) {
-        if (size + bytes.size > buffer.size) {
-            var capacity = buffer.size * 2
-            while (capacity < size + bytes.size) capacity *= 2
-            buffer = buffer.copyOf(capacity)
+    var exceededLimit: Boolean = false
+        private set
+
+    fun canAccept(length: ULong): Boolean {
+        val remaining = (maxResponseBytes - size).toULong()
+        if (length > remaining) {
+            exceededLimit = true
+            return false
+        }
+        return true
+    }
+
+    fun append(bytes: ByteArray): Boolean {
+        val needed = size.toLong() + bytes.size.toLong()
+        if (needed > maxResponseBytes.toLong()) {
+            exceededLimit = true
+            return false
+        }
+        val neededInt = needed.toInt()
+        if (neededInt > buffer.size) {
+            var capacity = buffer.size.toLong().coerceAtLeast(1L)
+            while (capacity < needed) {
+                capacity = minOf(capacity * 2L, maxResponseBytes.toLong())
+            }
+            buffer = buffer.copyOf(capacity.toInt())
         }
         bytes.copyInto(buffer, size)
-        size += bytes.size
+        size = neededInt
+        return true
     }
 
     /** A new response in a redirect chain starts a fresh body. */
     fun reset() {
         size = 0
+        exceededLimit = false
     }
 
     fun toByteArray(): ByteArray = buffer.copyOf(size)
@@ -232,11 +261,17 @@ private class ResponseCollector {
 private val writeCallback = staticCFunction<CPointer<ByteVar>?, ULong, ULong, COpaquePointer?, ULong> {
         buffer, size, nmemb, userdata ->
     try {
-        val total = (size * nmemb).toInt()
-        if (buffer != null && total > 0) {
-            userdata!!.asStableRef<ResponseCollector>().get().append(buffer.readBytes(total))
+        val total = size * nmemb
+        if (buffer != null && total > 0uL) {
+            val collector = userdata!!.asStableRef<ResponseCollector>().get()
+            if (!collector.canAccept(total)) {
+                return@staticCFunction 0uL
+            }
+            if (!collector.append(buffer.readBytes(total.toInt()))) {
+                return@staticCFunction 0uL
+            }
         }
-        total.toULong()
+        total
     } catch (t: Throwable) {
         0uL
     }

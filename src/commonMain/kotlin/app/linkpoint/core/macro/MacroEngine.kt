@@ -1,6 +1,7 @@
 package app.linkpoint.core.macro
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.io.KeyValueSettingsParser
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import kotlinx.coroutines.delay
@@ -60,17 +61,11 @@ data class MacroSettings(
             var acceptLsl = false
             var lslPrefix = DEFAULT.lslCommandPrefix
             var maxSteps = DEFAULT.maxStepsPerRun
-            for (rawLine in text.lines()) {
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith("#")) continue
-                val eq = line.indexOf('=')
-                if (eq < 0) continue
-                val key = line.substring(0, eq).trim()
-                val value = line.substring(eq + 1).trim()
+            KeyValueSettingsParser.forEachEntry(text) { key, value ->
                 when (key) {
                     "automation_script" -> if (value.isNotEmpty()) script = value
                     "command_prefix" -> if (value.isNotEmpty()) prefix = value
-                    "accept_lsl_commands" -> acceptLsl = value.lowercase() == "true" || value == "1"
+                    "accept_lsl_commands" -> acceptLsl = KeyValueSettingsParser.parseBooleanOrNull(value) == true
                     "lsl_command_prefix" -> if (value.isNotEmpty()) lslPrefix = value
                     "max_steps_per_run" -> value.toIntOrNull()?.let { maxSteps = it.coerceIn(1, 100_000) }
                 }
