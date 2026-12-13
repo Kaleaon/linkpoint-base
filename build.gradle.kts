@@ -66,7 +66,9 @@ kotlin {
         }
         it.binaries.sharedLib {
             baseName = "linkpointbase"
-            if (libcurlLibDir != null) {
+        }
+        if (libcurlLibDir != null) {
+            it.binaries.all {
                 linkerOpts("-L$libcurlLibDir")
             }
         }
