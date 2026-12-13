@@ -97,22 +97,33 @@ class VoiceController(
     // ------------------------------------------------------------------
 
     /**
-     * Fetch SimulatorFeatures from the region's seed capability and
-     * apply the gate. Called on every region entry; entering a region
-     * first leaves the previous region's session and resets the gate to
-     * Unknown until the new region answers.
+     * Apply the region's SimulatorFeatures voice gate. Called on every
+     * region entry; entering a region first leaves the previous region's
+     * session and resets the gate to Unknown until the new region answers.
+     *
+     * When [featuresKnown] is true, [prefetchedFeatures] is used directly
+     * (including null when the region omitted SimulatorFeatures or the
+     * shared fetch failed) without issuing an extra seed POST. Direct
+     * callers passing only [seedUrl] retain the legacy seed fetch.
      */
-    suspend fun onRegionEntered(seedUrl: String) {
+    suspend fun onRegionEntered(
+        seedUrl: String,
+        prefetchedFeatures: Map<String, Any?>? = null,
+        featuresKnown: Boolean = prefetchedFeatures != null,
+    ) {
         leave()
         _availability.value = VoiceAvailability.Unknown
         _parcelVoice.value = null
-        if (seedUrl.isBlank()) return
-        val features = try {
-            signaling.simulatorFeatures(seedUrl)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            null
+        val features = when {
+            featuresKnown -> prefetchedFeatures
+            seedUrl.isBlank() -> return
+            else -> try {
+                signaling.simulatorFeatures(seedUrl)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         }
         if (features != null) {
             _availability.value = VoiceAvailability.fromFeatures(features)

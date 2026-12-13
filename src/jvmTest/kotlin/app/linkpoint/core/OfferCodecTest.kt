@@ -10,6 +10,7 @@ import app.linkpoint.core.im.parseGroupInviteBucket
 import app.linkpoint.core.im.parseTaskOfferBucket
 import app.linkpoint.core.im.toRawBytes
 import app.linkpoint.core.im.uuidFromBytes
+import app.linkpoint.core.im.validateLoadUrl
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.net.Incoming
@@ -71,7 +72,44 @@ class OfferCodecTest {
 
     @Test fun gotoUrlBucketDropsTheTrailingNul() {
         assertEquals("https://example.com/x", parseGotoUrlBucket("https://example.com/x\u0000".encodeToByteArray()))
+        assertEquals("https://example.com/x", parseGotoUrlBucket("https://example.com/x".encodeToByteArray()))
         assertNull(parseGotoUrlBucket(ByteArray(0)))
+        assertNull(parseGotoUrlBucket(byteArrayOf(0)))
+        assertNull(parseGotoUrlBucket("https://example.com/\u0000evil\u0000".encodeToByteArray()))
+        assertNull(parseGotoUrlBucket("https://example.com\u0000\u0000".encodeToByteArray()))
+        assertNull(parseGotoUrlBucket("file:///tmp/inert\u0000".encodeToByteArray()))
+        assertNull(parseGotoUrlBucket("unsafe-scheme://inert\u0000".encodeToByteArray()))
+    }
+
+    @Test fun validateLoadUrlAllowsHttpAndHttpsOnly() {
+        assertEquals("http://example.com", validateLoadUrl("http://example.com"))
+        assertEquals("https://example.com/path?q=1#frag", validateLoadUrl("https://example.com/path?q=1#frag"))
+        assertEquals("HTTPS://example.com/upper", validateLoadUrl("HTTPS://example.com/upper"))
+        assertEquals("HTTP://example.com:8080/a", validateLoadUrl("  HTTP://example.com:8080/a  "))
+        assertEquals("http://127.0.0.1:8080/local", validateLoadUrl("http://127.0.0.1:8080/local"))
+
+        // Non-http(s) schemes and schemeless inputs are rejected.
+        assertNull(validateLoadUrl("file:///tmp/inert-loadurl-marker"))
+        assertNull(validateLoadUrl("javascript:alert(1)"))
+        assertNull(validateLoadUrl("unsafe-scheme://inert-im28-marker"))
+        assertNull(validateLoadUrl("ftp://example.com/file"))
+        assertNull(validateLoadUrl("example.com/no-scheme"))
+        assertNull(validateLoadUrl("http:example.com"))
+        assertNull(validateLoadUrl(""))
+        assertNull(validateLoadUrl("   "))
+
+        // Embedded credentials, missing/invalid hosts, and control characters are rejected.
+        assertNull(validateLoadUrl("https://user:pass@example.com"))
+        assertNull(validateLoadUrl("https://user@example.com"))
+        assertNull(validateLoadUrl("https://@example.com"))
+        assertNull(validateLoadUrl("https://"))
+        assertNull(validateLoadUrl("https:///path"))
+        assertNull(validateLoadUrl("https://example.com:notaport/"))
+        assertNull(validateLoadUrl("https://example.com/a\nb"))
+        assertNull(validateLoadUrl("https://example.com/a\rb"))
+        assertNull(validateLoadUrl("https://example.com\n"))
+        assertNull(validateLoadUrl("https://example.com\u0000"))
+        assertNull(validateLoadUrl("https://example.com/\u007F"))
     }
 
     @Test fun uuidRawBytesRoundTrip() {

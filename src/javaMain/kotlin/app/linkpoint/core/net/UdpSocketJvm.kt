@@ -23,15 +23,21 @@ import java.net.SocketTimeoutException
 internal class JvmUdpSocket : UdpSocket {
 
     private val socket = DatagramSocket().apply { soTimeout = 500 }
+    private val receivePacket = DatagramPacket(ByteArray(0), 0)
+    @Volatile private var connectedAddress: InetAddress? = null
+    @Volatile private var connectedHost: String = ""
 
     override val localPort: Int get() = socket.localPort
 
-    override val remoteHost: String get() = socket.inetAddress?.hostAddress ?: ""
+    override val remoteHost: String get() = connectedHost
 
     override val remotePort: Int get() = socket.port
 
     override fun connect(host: String, port: Int) {
-        socket.connect(InetAddress.getByName(host), port)
+        val addr = InetAddress.getByName(host)
+        socket.connect(addr, port)
+        connectedAddress = addr
+        connectedHost = addr.hostAddress ?: ""
     }
 
     override fun send(bytes: ByteArray): Boolean {
@@ -45,10 +51,12 @@ internal class JvmUdpSocket : UdpSocket {
     }
 
     override fun receive(buffer: ByteArray): ReceivedDatagram? {
-        val packet = DatagramPacket(buffer, buffer.size)
+        receivePacket.setData(buffer, 0, buffer.size)
         return try {
-            socket.receive(packet)
-            ReceivedDatagram(packet.length, packet.address.hostAddress, packet.port)
+            socket.receive(receivePacket)
+            val addr = receivePacket.address
+            val senderHost = if (addr == connectedAddress) connectedHost else (addr?.hostAddress ?: "")
+            ReceivedDatagram(receivePacket.length, senderHost, receivePacket.port)
         } catch (_: SocketTimeoutException) {
             null
         } catch (_: IOException) {

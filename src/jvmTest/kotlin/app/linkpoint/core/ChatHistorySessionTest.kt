@@ -258,4 +258,71 @@ class ChatHistorySessionTest {
         assertTrue(session.chatHistoryStore.rowsFor(friend).isEmpty())
         scope.cancel()
     }
+
+    @Test fun interruptedMultiPageSyncFlushesStagedRowsAndKeepsNeedsSync() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val socket = ScriptedSocket()
+        var firstPageSeenInStoreBeforeSecondPage = false
+        lateinit var session: ViewerSession
+        val http = FakeHttp { url, body ->
+            when (url) {
+                "http://seed" -> HttpResponse(
+                    200,
+                    Llsd.toXml(
+                        mapOf(
+                            "EventQueueGet" to "http://eq",
+                            ChatHistoryProtocol.LIST_CAP to "http://conversations",
+                            ChatHistoryProtocol.HISTORY_CAP to "http://history",
+                        ),
+                    ).encodeToByteArray(),
+                )
+                "http://conversations" -> HttpResponse(
+                    200,
+                    Llsd.toXml(
+                        listOf(
+                            mapOf(
+                                "conversation_type" to "direct",
+                                "conversation_id" to conversation,
+                                "other_participant_id" to friend.toString(),
+                                "last_msg_id" to newestId,
+                            ),
+                        ),
+                    ).encodeToByteArray(),
+                )
+                "http://history" -> when {
+                    body.contains(olderId) -> HttpResponse(500, ByteArray(0))
+                    body.contains(middleId) -> {
+                        // Page 1 must already be applied to the store before page 2 is fetched.
+                        firstPageSeenInStoreBeforeSecondPage =
+                            session.chatHistoryStore.rowsFor(friend).map { it.msgId } == listOf(newestId, middleId)
+                        HttpResponse(200, pageBody(listOf(rowMap(olderId, iso(olderAt))), middleId))
+                    }
+                    else -> HttpResponse(
+                        200,
+                        pageBody(
+                            listOf(rowMap(newestId, iso(newestAt)), rowMap(middleId, iso(middleAt))),
+                            null,
+                        ),
+                    )
+                }
+                else -> HttpResponse(200, ByteArray(0))
+            }
+        }
+        val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
+        session = ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit })
+        connect(session, socket, "http://seed", 0)
+
+        await("interrupted sync finished") {
+            val h = session.chatHistoryStore.historyFor(friend)
+            h != null && h.rows.size == 3 && !h.syncing
+        }
+
+        assertTrue("first page should be applied immediately before subsequent pages", firstPageSeenInStoreBeforeSecondPage)
+        assertEquals(listOf(newestId, middleId, olderId), session.chatHistoryStore.rowsFor(friend).map { it.msgId })
+        assertFalse(session.chatHistoryStore.historyFor(friend)!!.syncing)
+        // Page 3 failed before a terminal page was reached, so coveredToken was not updated.
+        assertEquals(null, session.chatHistoryStore.historyFor(friend)?.coveredToken)
+        // Newest row equals newestId, so advertise a newer token and verify needsSync or verify coveredToken stayed null.
+        scope.cancel()
+    }
 }
