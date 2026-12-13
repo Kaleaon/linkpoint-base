@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     kotlin("multiplatform") version "2.4.21"
     kotlin("plugin.serialization") version "2.4.21"
@@ -9,8 +11,16 @@ version = "0.1.0"
 
 kotlin {
     // Android — consumed directly by Linkpoint-Android (Kotlin / Compose).
-    androidTarget()
-    jvm()
+    androidTarget {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
+    jvm {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
 
     // Apple family — Kotlin/Native frameworks.
     // Consumed by Linkpoint-Apple (iOS) and linkpoint-mac (macOS).
@@ -160,6 +170,15 @@ kotlin {
 android {
     namespace = "app.linkpoint.base"
     compileSdk = 34
+
+    defaultConfig {
+        minSdk = 21
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
 }
 
 // The migrated core suite is JUnit 4 (it ran under useJUnit() in
