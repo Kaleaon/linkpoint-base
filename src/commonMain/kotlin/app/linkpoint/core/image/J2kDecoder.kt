@@ -170,6 +170,7 @@ private class Codestream(private val data: ByteArray) {
     private val tiles = HashMap<Int, Tile>()
     private var numXTiles = 0
     private var numYTiles = 0
+    private val blockDecoder = BlockDecoder()
 
     private fun u8(p: Int) = data[p].toInt() and 0xFF
     private fun u16(p: Int) = (u8(p) shl 8) or u8(p + 1)
@@ -595,12 +596,16 @@ private class Codestream(private val data: ByteArray) {
 
     // ---- block decoding and inverse transforms -------------------------------------------------------
 
-    private fun decodeBlock(cb: CodeBlock, band: Band, cod: Cod, body: ByteArray, precision: Int, out: FloatArray, outStride: Int, ox: Int, oy: Int, scatter: (Int, Int, Int) -> Int) {
+    private fun decodeBlock(
+        cb: CodeBlock, band: Band, cod: Cod, body: ByteArray, precision: Int,
+        out: FloatArray, outStride: Int, isLL: Boolean, xo: Int, yo: Int, interleaveX0: Int, interleaveY0: Int,
+    ) {
         if (cb.segments.isEmpty()) return
         val bw = cb.x1 - cb.x0; val bh = cb.y1 - cb.y0
-        val dec = BlockDecoder(bw, bh, band.orient, cod.vsc, cod.reset, cod.segSym)
+        val dec = blockDecoder
+        dec.reset(bw, bh, band.orient, cod.vsc, cod.reset, cod.segSym)
         val zbp = cb.zeroBitPlanes
-        if (zbp > 0) dec.bitsDecoded.fill(min(zbp, 127).toByte())
+        if (zbp > 0) dec.bitsDecoded.fill(min(zbp, 127).toByte(), 0, bw * bh)
         var passIndex = 0 // 0 is the first (cleanup) pass
         for (seg in cb.segments) {
             if (seg.passes == 0) continue
@@ -619,16 +624,25 @@ private class Codestream(private val data: ByteArray) {
         val mb = band.numbps
         val reversible = cod.reversible
         val delta = if (reversible) 1.0 else 2.0.pow(precision + (when (band.orient) { 0 -> 0; 3 -> 2; else -> 1 }) - band.epsilon) * (1.0 + band.mu / 2048.0)
-        for (y in 0 until bh) for (x in 0 until bw) {
-            val m = dec.mag[y * bw + x]
-            if (m == 0) continue
-            val nb = dec.bitsDecoded[y * bw + x].toInt()
-            val corr = if (reversible && nb >= mb) 0.0 else 0.5
-            var v = (m + corr) * delta
-            if (nb < mb) v *= (1 shl (mb - nb)).toDouble()
-            if (dec.isNegative(x, y)) v = -v
-            val dst = scatter(cb.x0 - band.x0 + x, cb.y0 - band.y0 + y, 0)
-            out[dst] = v.toFloat()
+        val baseX = if (isLL) cb.x0 - band.x0 else 2 * cb.x0 + xo - interleaveX0
+        val xStep = if (isLL) 1 else 2
+        val baseY = if (isLL) cb.y0 - band.y0 else 2 * cb.y0 + yo - interleaveY0
+        val yStep = if (isLL) 1 else 2
+        val mag = dec.mag
+        val bitsDecoded = dec.bitsDecoded
+        for (y in 0 until bh) {
+            val rowOff = y * bw
+            val rowBase = (baseY + y * yStep) * outStride + baseX
+            for (x in 0 until bw) {
+                val m = mag[rowOff + x]
+                if (m == 0) continue
+                val nb = bitsDecoded[rowOff + x].toInt()
+                val corr = if (reversible && nb >= mb) 0.0 else 0.5
+                var v = (m + corr) * delta
+                if (nb < mb) v *= (1 shl (mb - nb)).toDouble()
+                if (dec.isNegative(x, y)) v = -v
+                out[rowBase + x * xStep] = v.toFloat()
+            }
         }
     }
 
@@ -695,18 +709,12 @@ private class Codestream(private val data: ByteArray) {
     }
 
     private fun decodeBand(tc: TileComponent, band: Band, res: Resolution, body: ByteArray, precision: Int, out: FloatArray, stride: Int, xo: Int, yo: Int, interleaveX0: Int = 0, interleaveY0: Int = 0) {
+        val isLL = res.level == 0
         for (pb in band.precincts) {
             if (pb == null) continue
             for (cb in pb.blocks) {
                 if (!cb.included) continue
-                decodeBlock(cb, band, tc.cod, body, precision, out, stride, 0, 0) { bx, by, _ ->
-                    if (res.level == 0) by * stride + bx
-                    else {
-                        // Position inside the resolution: subband sample (u, v) lands at 2u + xo, 2v + yo in global coordinates.
-                        val gx = 2 * (band.x0 + bx) + xo; val gy = 2 * (band.y0 + by) + yo
-                        (gy - interleaveY0) * stride + (gx - interleaveX0)
-                    }
-                }
+                decodeBlock(cb, band, tc.cod, body, precision, out, stride, isLL, xo, yo, interleaveX0, interleaveY0)
             }
         }
     }

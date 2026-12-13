@@ -106,21 +106,33 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
  */
 class CFNetworkHttp : Http {
     override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "GET", null, null, headers)
+        exchange(url, "GET", null, null, headers, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
+        exchange(url, "GET", null, null, headers, maxResponseBytes)
 
     override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "POST", body, contentType, headers)
+        exchange(url, "POST", body, contentType, headers, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
+        exchange(url, "POST", body, contentType, headers, maxResponseBytes)
 
     override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers)
+        exchange(url, method.uppercase(), body, contentType, headers, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
+        exchange(url, method.uppercase(), body, contentType, headers, maxResponseBytes)
 
     private suspend fun exchange(
         url: String, method: String, body: ByteArray?, contentType: String?,
-        headers: Map<String, String>,
+        headers: Map<String, String>, maxResponseBytes: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
         val lower = url.lowercase()
         require(lower.startsWith("http://") || lower.startsWith("https://")) {
             "Only http(s) URLs are supported"
+        }
+        require(maxResponseBytes > 0) {
+            "maxResponseBytes must be positive, was $maxResponseBytes"
         }
         // Every CF object created here is +1 (Create/Copy rule); all of
         // them are released in the finally, in reverse creation order.
@@ -171,7 +183,7 @@ class CFNetworkHttp : Http {
                     throw streamError(strm, "Could not open the connection")
                 }
                 val chunks = mutableListOf<ByteArray>()
-                var total = 0
+                var total = 0L
                 val buffer = ByteArray(READ_CHUNK)
                 var failure: HttpException? = null
                 readLoop@ while (true) {
@@ -180,9 +192,17 @@ class CFNetworkHttp : Http {
                     }
                     when {
                         read > 0 -> {
-                            val chunk = buffer.copyOf(read.toInt())
-                            chunks.add(chunk)
-                            total += chunk.size
+                            val count = read.toInt()
+                            total += count.toLong()
+                            if (total > maxResponseBytes.toLong()) {
+                                val status = responseStatus(strm).takeIf { it > 0 }
+                                failure = HttpException(
+                                    "HTTP response exceeded limit of $maxResponseBytes bytes",
+                                    status,
+                                )
+                                break@readLoop
+                            }
+                            chunks.add(buffer.copyOf(count))
                         }
                         read == 0L -> break@readLoop
                         else -> {
@@ -193,7 +213,7 @@ class CFNetworkHttp : Http {
                 }
                 if (failure != null) throw failure
                 val status = responseStatus(strm)
-                val responseBody = ByteArray(total)
+                val responseBody = ByteArray(total.toInt())
                 var offset = 0
                 for (chunk in chunks) {
                     chunk.copyInto(responseBody, offset)

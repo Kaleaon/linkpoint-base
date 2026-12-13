@@ -1300,19 +1300,17 @@ class GameControlEngine(
  * voice gate.
  */
 object GameControlGate {
+    /** Evaluate the GameControlEnabled gate against an already-fetched SimulatorFeatures map. */
+    fun isEnabled(features: Map<String, Any?>?): Boolean =
+        features?.get("GameControlEnabled") as? Boolean == true
+
     suspend fun fetch(http: Http, seedUrl: String): Boolean {
         return try {
             val url = Caps.fetch(http, seedUrl, listOf("SimulatorFeatures"))["SimulatorFeatures"] ?: return false
-            val r = http.get(url, mapOf("Accept" to "application/llsd+xml"), 30_000)
-            if (!r.ok) return false
-            val root = try {
-                Llsd.parseXml(r.body).asLlsdMap()
-            } catch (e: Exception) {
-                null
-            } ?: return false
-            val features = root["SimulatorFeatures"].asLlsdMap() ?: root
-            features["GameControlEnabled"] as? Boolean == true
-        } catch (e: Exception) {
+            isEnabled(Caps.fetchSimulatorFeatures(http, url))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
             false
         }
     }

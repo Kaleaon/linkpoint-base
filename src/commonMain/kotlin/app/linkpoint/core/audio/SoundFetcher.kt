@@ -94,7 +94,12 @@ class SoundFetcher(
             val result = gate.withPermit {
                 runCatching {
                     val sep = if (cap.contains('?')) '&' else '?'
-                    val r = http.get("$cap${sep}sound_id=$soundId", mapOf("Accept" to "application/ogg"), 30_000)
+                    val r = http.get(
+                        "$cap${sep}sound_id=$soundId",
+                        mapOf("Accept" to "application/ogg"),
+                        30_000,
+                        maxResponseBytes = maxBytesPerSound,
+                    )
                     if (!r.ok) throw HttpException("Sound $soundId: HTTP ${r.status}", r.status)
                     if (r.body.size > maxBytesPerSound) throw HttpException("Sound $soundId is ${r.body.size} bytes, more than the $maxBytesPerSound limit")
                     Sound(soundId, r.body, OggInfo.parse(r.body))

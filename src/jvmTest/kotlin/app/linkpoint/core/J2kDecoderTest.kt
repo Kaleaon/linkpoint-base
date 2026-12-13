@@ -90,4 +90,20 @@ class J2kDecoderTest {
             try { J2kDecoder.decode(bad) } catch (_: J2kException) { }
         }
     }
+
+    @Test fun varyingCodeBlockSizesBackToBackMatchReferences() {
+        val fixtures = listOf("cblk64x16", "cblk16", "rev5", "cblk64x16", "cblk16", "tiles")
+        val decoded = fixtures.map { name ->
+            val ref = readPnm(reference(name) ?: error("no reference for $name"))
+            val img = J2kDecoder.decode(File(dir, "$name.j2k").readBytes())
+            assertEquals("$name width", ref.w, img.width)
+            assertEquals("$name height", ref.h, img.height)
+            assertEquals("$name components", ref.c, img.components)
+            assertArrayEquals("$name pixel data", ref.d, img.data)
+            name to img.data
+        }
+        // Repeated decodes of the same fixture interleaved with different code-block sizes must be bit-identical.
+        assertArrayEquals(decoded[0].second, decoded[3].second)
+        assertArrayEquals(decoded[1].second, decoded[4].second)
+    }
 }

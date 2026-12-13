@@ -31,7 +31,11 @@ package app.linkpoint.core.net
  * - The client is stateless across calls: no cookies, no auth
  *   persistence, no connection-reuse contract.
  * - [HttpResponse.body] is the complete body as bytes; there is no
- *   streaming surface — per-fetcher size caps are the CALLER's job.
+ *   streaming surface. Every platform actual enforces a per-request
+ *   `maxResponseBytes` cap (defaulting to [Http.DEFAULT_MAX_RESPONSE_BYTES])
+ *   during chunked reads for both success and error bodies, aborting with
+ *   [HttpException] before buffering past the limit and rejecting non-positive
+ *   limits with [IllegalArgumentException].
  */
 
 class HttpResponse(val status: Int, val body: ByteArray) {
@@ -49,8 +53,43 @@ class HttpResponse(val status: Int, val body: ByteArray) {
 
 /** Minimal HTTP surface the viewer needs; a fake is used in tests. */
 interface Http {
+    companion object {
+        /** Safe default response body size limit (16 MiB) enforced by all platform actuals. */
+        const val DEFAULT_MAX_RESPONSE_BYTES: Int = 16 * 1024 * 1024
+    }
+
     suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000): HttpResponse
+
+    /**
+     * Same as [get], with an explicit response body cap of [maxResponseBytes] bytes.
+     *
+     * The default implementation delegates to [get] so pre-existing test fakes and
+     * custom [Http] implementations remain source-compatible; every platform actual
+     * overrides this to enforce [maxResponseBytes] during chunked reads.
+     */
+    suspend fun get(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 30_000,
+        maxResponseBytes: Int,
+    ): HttpResponse = get(url, headers, timeoutMs)
+
     suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000): HttpResponse
+
+    /**
+     * Same as [post], with an explicit response body cap of [maxResponseBytes] bytes.
+     *
+     * The default implementation delegates to [post] for source compatibility with
+     * pre-existing fakes and custom implementations.
+     */
+    suspend fun post(
+        url: String,
+        body: ByteArray,
+        contentType: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 30_000,
+        maxResponseBytes: Int,
+    ): HttpResponse = post(url, body, contentType, headers, timeoutMs)
 
     /**
      * One request with an explicit HTTP verb (U-22: the AIS3
@@ -75,6 +114,19 @@ interface Http {
         "GET" -> get(url, headers, timeoutMs)
         "POST" -> post(url, body ?: ByteArray(0), contentType ?: "application/octet-stream", headers, timeoutMs)
         else -> throw UnsupportedOperationException("HTTP verb $method is not supported by this Http implementation")
+    }
+
+    /**
+     * Same as [request], with an explicit response body cap of [maxResponseBytes] bytes.
+     */
+    suspend fun request(
+        method: String, url: String, body: ByteArray? = null, contentType: String? = null,
+        headers: Map<String, String> = emptyMap(), timeoutMs: Int = 30_000,
+        maxResponseBytes: Int,
+    ): HttpResponse = when (method.uppercase()) {
+        "GET" -> get(url, headers, timeoutMs, maxResponseBytes)
+        "POST" -> post(url, body ?: ByteArray(0), contentType ?: "application/octet-stream", headers, timeoutMs, maxResponseBytes)
+        else -> request(method, url, body, contentType, headers, timeoutMs)
     }
 }
 
