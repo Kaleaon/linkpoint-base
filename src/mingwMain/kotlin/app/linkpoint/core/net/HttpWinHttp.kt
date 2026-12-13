@@ -128,10 +128,7 @@ class WinHttpClient : Http {
         url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>,
         timeoutMs: Int, maxResponseBytes: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
-        val lower = url.lowercase()
-        require(lower.startsWith("http://") || lower.startsWith("https://")) {
-            "Only http(s) URLs are supported"
-        }
+        HttpValidation.validateRequest(url, method, headers, contentType)
         require(maxResponseBytes > 0) {
             "maxResponseBytes must be positive, was $maxResponseBytes"
         }
