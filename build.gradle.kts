@@ -147,12 +147,12 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
         }
         jvmTest.dependencies {
             // The migrated core test suite is JUnit 4, as it was in
             // Linkpoint-Android's core module.
             implementation("junit:junit:4.13.2")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
         }
     }
 }
@@ -160,6 +160,43 @@ kotlin {
 android {
     namespace = "app.linkpoint.base"
     compileSdk = 34
+}
+
+val verifyCommonTestImports by tasks.registering {
+    group = "verification"
+    description = "Fails if any file in src/commonTest imports org.junit.* or java.*."
+    val commonTestDir = layout.projectDirectory.dir("src/commonTest")
+    inputs.dir(commonTestDir)
+    doLast {
+        val forbiddenImport = Regex("""^\s*import\s+(org\.junit|java)\.""")
+        val violations = mutableListOf<String>()
+        commonTestDir.asFileTree.matching { include("**/*.kt") }.files.sorted().forEach { file ->
+            file.readLines().forEachIndexed { index, line ->
+                if (forbiddenImport.containsMatchIn(line)) {
+                    val relPath = file.relativeTo(project.projectDir).path
+                    violations += "$relPath:${index + 1}: ${line.trim()}"
+                }
+            }
+        }
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "Forbidden JVM-only imports found in src/commonTest (use kotlin.test.* instead):\n" +
+                    violations.joinToString("\n"),
+            )
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(verifyCommonTestImports)
+}
+
+tasks.matching {
+    it.name.startsWith("compileTestKotlin") ||
+        it.name == "compileDebugUnitTestKotlinAndroid" ||
+        it.name == "compileReleaseUnitTestKotlinAndroid"
+}.configureEach {
+    dependsOn(verifyCommonTestImports)
 }
 
 // The migrated core suite is JUnit 4 (it ran under useJUnit() in
