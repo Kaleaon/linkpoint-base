@@ -2,12 +2,9 @@
 
 package app.linkpoint.core.net
 
-import kotlinx.cinterop.ByteVar
-import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
-import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
@@ -23,6 +20,8 @@ import platform.CFNetwork.CFReadStreamCreateForHTTPRequest
 import platform.CFNetwork.kCFStreamPropertyHTTPResponseHeader
 import platform.CFNetwork.kCFStreamPropertyHTTPShouldAutoredirect
 import platform.CoreFoundation.CFDataCreate
+import platform.CoreFoundation.CFDataRef
+import platform.CoreFoundation.CFErrorCopyDescription
 import platform.CoreFoundation.CFReadStreamClose
 import platform.CoreFoundation.CFReadStreamCopyError
 import platform.CoreFoundation.CFReadStreamCopyProperty
@@ -30,8 +29,6 @@ import platform.CoreFoundation.CFReadStreamOpen
 import platform.CoreFoundation.CFReadStreamRead
 import platform.CoreFoundation.CFReadStreamRef
 import platform.CoreFoundation.CFReadStreamSetProperty
-import platform.CoreFoundation.CFDataRef
-import platform.CoreFoundation.CFErrorCopyDescription
 import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFStringCreateWithCString
 import platform.CoreFoundation.CFStringGetCStringPtr
@@ -105,113 +102,138 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
  * simulator session.
  */
 class CFNetworkHttp : Http {
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "GET", null, null, headers)
+    override suspend fun get(
+        url: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ) = exchange(url, "GET", null, null, headers)
 
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "POST", body, contentType, headers)
+    override suspend fun post(
+        url: String,
+        body: ByteArray,
+        contentType: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ) = exchange(url, "POST", body, contentType, headers)
 
-    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers)
+    override suspend fun request(
+        method: String,
+        url: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ) = exchange(url, method.uppercase(), body, contentType, headers)
 
     private suspend fun exchange(
-        url: String, method: String, body: ByteArray?, contentType: String?,
+        url: String,
+        method: String,
+        body: ByteArray?,
+        contentType: String?,
         headers: Map<String, String>,
-    ): HttpResponse = withContext(Dispatchers.IO) {
-        val lower = url.lowercase()
-        require(lower.startsWith("http://") || lower.startsWith("https://")) {
-            "Only http(s) URLs are supported"
-        }
-        // Every CF object created here is +1 (Create/Copy rule); all of
-        // them are released in the finally, in reverse creation order.
-        var cfUrl: CFURLRef? = null
-        var request: CFHTTPMessageRef? = null
-        var stream: CFReadStreamRef? = null
-        try {
-            cfUrl = cfString(url)?.let { cfUrlString ->
-                try {
-                    CFURLCreateWithString(kCFAllocatorDefault, cfUrlString, null)
-                } finally {
-                    CFRelease(cfUrlString)
-                }
-            } ?: throw HttpException("Malformed URL: $url")
-
-            val cfMethod = cfString(method) ?: throw HttpException("Unsupported method: $method")
-            request = try {
-                CFHTTPMessageCreateRequest(kCFAllocatorDefault, cfMethod, cfUrl, null)
-                    ?: throw HttpException("Could not create the request")
-            } finally {
-                CFRelease(cfMethod)
+    ): HttpResponse =
+        withContext(Dispatchers.IO) {
+            val lower = url.lowercase()
+            require(lower.startsWith("http://") || lower.startsWith("https://")) {
+                "Only http(s) URLs are supported"
             }
-            val req: CFHTTPMessageRef = request
-
-            for ((name, value) in headers) {
-                setHeader(req, name, value)
-            }
-            if (body != null) {
-                setHeader(req, "Content-Type", contentType ?: "application/octet-stream")
-                val cfData: CFDataRef = body.usePinned { pinned ->
-                    CFDataCreate(kCFAllocatorDefault, pinned.addressOf(0).reinterpret(), body.size.convert())
-                        ?: throw HttpException("Could not create the request body")
-                }
-                try {
-                    CFHTTPMessageSetBody(req, cfData)
-                } finally {
-                    CFRelease(cfData)
-                }
-            }
-
-            stream =
-                CFReadStreamCreateForHTTPRequest(kCFAllocatorDefault, req)
-                    ?: throw HttpException("Could not create the connection")
-            val strm: CFReadStreamRef = stream
+            // Every CF object created here is +1 (Create/Copy rule); all of
+            // them are released in the finally, in reverse creation order.
+            var cfUrl: CFURLRef? = null
+            var request: CFHTTPMessageRef? = null
+            var stream: CFReadStreamRef? = null
             try {
-                CFReadStreamSetProperty(strm, kCFStreamPropertyHTTPShouldAutoredirect, kCFBooleanTrue)
-                if (!CFReadStreamOpen(strm)) {
-                    throw streamError(strm, "Could not open the connection")
-                }
-                val chunks = mutableListOf<ByteArray>()
-                var total = 0
-                val buffer = ByteArray(READ_CHUNK)
-                var failure: HttpException? = null
-                readLoop@ while (true) {
-                    val read = buffer.usePinned { pinned ->
-                        CFReadStreamRead(strm, pinned.addressOf(0).reinterpret(), READ_CHUNK.convert())
+                cfUrl = cfString(url)?.let { cfUrlString ->
+                    try {
+                        CFURLCreateWithString(kCFAllocatorDefault, cfUrlString, null)
+                    } finally {
+                        CFRelease(cfUrlString)
                     }
-                    when {
-                        read > 0 -> {
-                            val chunk = buffer.copyOf(read.toInt())
-                            chunks.add(chunk)
-                            total += chunk.size
+                } ?: throw HttpException("Malformed URL: $url")
+
+                val cfMethod = cfString(method) ?: throw HttpException("Unsupported method: $method")
+                request =
+                    try {
+                        CFHTTPMessageCreateRequest(kCFAllocatorDefault, cfMethod, cfUrl, null)
+                            ?: throw HttpException("Could not create the request")
+                    } finally {
+                        CFRelease(cfMethod)
+                    }
+                val req: CFHTTPMessageRef = request
+
+                for ((name, value) in headers) {
+                    setHeader(req, name, value)
+                }
+                if (body != null) {
+                    setHeader(req, "Content-Type", contentType ?: "application/octet-stream")
+                    val cfData: CFDataRef =
+                        body.usePinned { pinned ->
+                            CFDataCreate(kCFAllocatorDefault, pinned.addressOf(0).reinterpret(), body.size.convert())
+                                ?: throw HttpException("Could not create the request body")
                         }
-                        read == 0L -> break@readLoop
-                        else -> {
-                            failure = streamError(strm, "The connection failed while reading")
-                            break@readLoop
-                        }
+                    try {
+                        CFHTTPMessageSetBody(req, cfData)
+                    } finally {
+                        CFRelease(cfData)
                     }
                 }
-                if (failure != null) throw failure
-                val status = responseStatus(strm)
-                val responseBody = ByteArray(total)
-                var offset = 0
-                for (chunk in chunks) {
-                    chunk.copyInto(responseBody, offset)
-                    offset += chunk.size
+
+                stream =
+                    CFReadStreamCreateForHTTPRequest(kCFAllocatorDefault, req)
+                        ?: throw HttpException("Could not create the connection")
+                val strm: CFReadStreamRef = stream
+                try {
+                    CFReadStreamSetProperty(strm, kCFStreamPropertyHTTPShouldAutoredirect, kCFBooleanTrue)
+                    if (!CFReadStreamOpen(strm)) {
+                        throw streamError(strm, "Could not open the connection")
+                    }
+                    val chunks = mutableListOf<ByteArray>()
+                    var total = 0
+                    val buffer = ByteArray(READ_CHUNK)
+                    var failure: HttpException? = null
+                    readLoop@ while (true) {
+                        val read =
+                            buffer.usePinned { pinned ->
+                                CFReadStreamRead(strm, pinned.addressOf(0).reinterpret(), READ_CHUNK.convert())
+                            }
+                        when {
+                            read > 0 -> {
+                                val chunk = buffer.copyOf(read.toInt())
+                                chunks.add(chunk)
+                                total += chunk.size
+                            }
+                            read == 0L -> break@readLoop
+                            else -> {
+                                failure = streamError(strm, "The connection failed while reading")
+                                break@readLoop
+                            }
+                        }
+                    }
+                    if (failure != null) throw failure
+                    val status = responseStatus(strm)
+                    val responseBody = ByteArray(total)
+                    var offset = 0
+                    for (chunk in chunks) {
+                        chunk.copyInto(responseBody, offset)
+                        offset += chunk.size
+                    }
+                    HttpResponse(status, responseBody)
+                } finally {
+                    CFReadStreamClose(strm)
                 }
-                HttpResponse(status, responseBody)
             } finally {
-                CFReadStreamClose(strm)
+                stream?.let { CFRelease(it) }
+                request?.let { CFRelease(it) }
+                cfUrl?.let { CFRelease(it) }
             }
-        } finally {
-            stream?.let { CFRelease(it) }
-            request?.let { CFRelease(it) }
-            cfUrl?.let { CFRelease(it) }
         }
-    }
 
     /** Sets (replacing) one header field on the request message. */
-    private fun setHeader(request: CFHTTPMessageRef, name: String, value: String) {
+    private fun setHeader(
+        request: CFHTTPMessageRef,
+        name: String,
+        value: String,
+    ) {
         val cfName = cfString(name) ?: return
         try {
             val cfValue = cfString(value) ?: return
@@ -227,8 +249,9 @@ class CFNetworkHttp : Http {
 
     /** The response status code, or 0 if no response header arrived. */
     private fun responseStatus(stream: CFReadStreamRef): Int {
-        val header = CFReadStreamCopyProperty(stream, kCFStreamPropertyHTTPResponseHeader)
-            ?: return 0
+        val header =
+            CFReadStreamCopyProperty(stream, kCFStreamPropertyHTTPResponseHeader)
+                ?: return 0
         return try {
             CFHTTPMessageGetResponseStatusCode(header as CFHTTPMessageRef).toInt()
         } finally {
@@ -237,17 +260,21 @@ class CFNetworkHttp : Http {
     }
 
     /** An [HttpException] carrying the stream's CFError description when there is one. */
-    private fun streamError(stream: CFReadStreamRef, fallback: String): HttpException {
+    private fun streamError(
+        stream: CFReadStreamRef,
+        fallback: String,
+    ): HttpException {
         val error = CFReadStreamCopyError(stream) ?: return HttpException(fallback)
         return try {
             val description = CFErrorCopyDescription(error)
-            val message = description?.let { cf ->
-                try {
-                    CFStringGetCStringPtr(cf, kCFStringEncodingUTF8)?.toKString()
-                } finally {
-                    CFRelease(cf)
+            val message =
+                description?.let { cf ->
+                    try {
+                        CFStringGetCStringPtr(cf, kCFStringEncodingUTF8)?.toKString()
+                    } finally {
+                        CFRelease(cf)
+                    }
                 }
-            }
             HttpException(message?.takeIf { it.isNotBlank() } ?: fallback)
         } finally {
             CFRelease(error)
@@ -264,4 +291,3 @@ class CFNetworkHttp : Http {
 
 /** The appleMain actual: the system CFNetwork stack via [CFNetworkHttp]. */
 actual fun createHttp(): Http = CFNetworkHttp()
-

@@ -2536,7 +2536,7 @@ order.*
   `ModifyMaterialParams`; `ViewerSession.kt` gained
   `materialFetcher`, `materialWriter`, `materialUpdatesPending`/
   `materialFlushNeeded` StateFlows, `unknownStreamingMethodsSeen`,
-  `onGenericStreaming` (0x4175 → `scene.applyOverride`), 
+  `onGenericStreaming` (0x4175 → `scene.applyOverride`),
   `resolveFaceMaterial`/`requestFaceMaterial`/
   `queueFaceMaterialModify`/`queueFaceMaterialClear`/
   `queueFaceMaterialApply`/`flushMaterialUpdates`, per-login

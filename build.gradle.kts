@@ -2,6 +2,8 @@ plugins {
     kotlin("multiplatform") version "2.4.21"
     kotlin("plugin.serialization") version "2.4.21"
     id("com.android.library") version "8.5.2"
+    id("com.diffplug.spotless") version "7.2.1"
+    id("io.gitlab.arturbosch.detekt") version "1.23.8"
 }
 
 group = "app.linkpoint"
@@ -167,4 +169,39 @@ android {
 tasks.named<Test>("jvmTest") {
     useJUnit()
     maxHeapSize = "4g"
+}
+
+spotless {
+    ratchetFrom("ecf69357d190d94d24cbc16c231bab4e18df9759")
+    kotlin {
+        target("src/**/*.kt")
+        ktlint("1.5.0")
+    }
+    kotlinGradle {
+        target("*.gradle.kts")
+        ktlint("1.5.0")
+    }
+}
+
+detekt {
+    buildUponDefaultConfig = true
+    allRules = false
+    config.setFrom(files("config/detekt/detekt.yml"))
+    baseline = file("config/detekt/baseline.xml")
+    ignoreFailures = false
+    source.setFrom(
+        files(
+            "src/androidMain/kotlin",
+            "src/appleMain/kotlin",
+            "src/commonMain/kotlin",
+            "src/commonTest/kotlin",
+            "src/javaMain/kotlin",
+            "src/jvmMain/kotlin",
+            "src/jvmTest/kotlin",
+            "src/linuxMain/kotlin",
+            "src/mingwMain/kotlin",
+            "src/nativeMain/kotlin",
+            "src/posixMain/kotlin",
+        ),
+    )
 }
