@@ -534,9 +534,11 @@ actuals, per target, all behind the one `expect fun createHttp()`:
 - **Step 6 — Linux libcurl** (`src/linuxMain/kotlin/app/linkpoint/core/net/HttpCurl.kt`
   + `src/linuxMain/nativeInterop/cinterop/libcurl.def`):
   `CurlHttp` over cinterop bindings to the system libcurl
-  (`curl/curl.h`, `linkerOpts = -lcurl`; the `.def` sits in the
-  conventional auto-discovered cinterop dir, so no
-  `build.gradle.kts` change). Fresh easy handle per call
+  (`curl/curl.h`, `linkerOpts = -lcurl`; registered in
+  `build.gradle.kts` on `linuxX64()` and `linuxArm64()` under
+  `compilations.getByName("main") { cinterops { val libcurl by creating { defFile(...) } } }`
+  and exposed to `linuxMain` via `kotlin.mpp.enableCInteropCommonization=true`
+  in `gradle.properties`). Fresh easy handle per call
   (stateless, no cookies); `CURLOPT_TIMEOUT_MS` +
   `CURLOPT_CONNECTTIMEOUT_MS` = `timeoutMs` per request;
   `CURLOPT_FOLLOWLOCATION` + `CURLOPT_MAXREDIRS` 20 (the
