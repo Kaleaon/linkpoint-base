@@ -8,8 +8,6 @@ import platform.posix.AF_INET
 import platform.posix.AF_INET6
 import platform.posix.AF_UNSPEC
 import platform.posix.INADDR_ANY
-import platform.posix.INET6_ADDRSTRLEN
-import platform.posix.INET_ADDRSTRLEN
 import platform.posix.IPPROTO_UDP
 import platform.posix.SOCK_DGRAM
 import platform.posix.SOL_SOCKET
@@ -24,7 +22,6 @@ import platform.posix.getsockname
 import platform.posix.recvfrom
 import platform.posix.send
 import platform.posix.setsockopt
-import platform.posix.sockaddr
 import platform.posix.sockaddr_in
 import platform.posix.sockaddr_in6
 import platform.posix.sockaddr_storage

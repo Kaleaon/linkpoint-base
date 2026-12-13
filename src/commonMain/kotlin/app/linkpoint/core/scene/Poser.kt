@@ -2,7 +2,6 @@ package app.linkpoint.core.scene
 
 import app.linkpoint.base.Uuid
 import kotlin.math.exp
-import kotlin.math.sqrt
 
 /**
  * Photo-studio poser (Firestorm's Poser), §14 U-53 — the core side.

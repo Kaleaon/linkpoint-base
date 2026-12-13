@@ -18,7 +18,6 @@ import platform.posix.init_sockets
 import platform.posix.recvfrom
 import platform.posix.send
 import platform.posix.setsockopt
-import platform.posix.sockaddr
 import platform.posix.sockaddr_in
 import platform.posix.sockaddr_storage
 import platform.posix.socket

@@ -5,7 +5,6 @@ import app.linkpoint.core.llsd.LlsdBinary
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -14,7 +13,6 @@ import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlin.math.abs
 
 /** Alpha modes of the glTF 2.0 material spec (the viewer's AlphaMode enum, `LLMaterialTable`). */
 enum class AlphaMode { OPAQUE, MASK, BLEND }
