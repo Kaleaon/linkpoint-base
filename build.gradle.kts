@@ -35,11 +35,12 @@ kotlin {
     // Consumed by linkpoint-pc (Windows) and linkpoint-linux.
     mingwX64()
     listOf(linuxX64(), linuxArm64()).forEach {
-        val multiarchInclude = when (it.name) {
-            "linuxX64" -> "/usr/include/x86_64-linux-gnu"
-            "linuxArm64" -> "/usr/include/aarch64-linux-gnu"
-            else -> null
-        }
+        val multiarchInclude =
+            when (it.name) {
+                "linuxX64" -> "/usr/include/x86_64-linux-gnu"
+                "linuxArm64" -> "/usr/include/aarch64-linux-gnu"
+                else -> null
+            }
         it.compilations.getByName("main") {
             cinterops {
                 val libcurl by creating {
@@ -231,13 +232,14 @@ tasks.named("check") {
     dependsOn(verifyCommonTestImports)
 }
 
-tasks.matching {
-    it.name.startsWith("compileTestKotlin") ||
-        it.name == "compileDebugUnitTestKotlinAndroid" ||
-        it.name == "compileReleaseUnitTestKotlinAndroid"
-}.configureEach {
-    dependsOn(verifyCommonTestImports)
-}
+tasks
+    .matching {
+        it.name.startsWith("compileTestKotlin") ||
+            it.name == "compileDebugUnitTestKotlinAndroid" ||
+            it.name == "compileReleaseUnitTestKotlinAndroid"
+    }.configureEach {
+        dependsOn(verifyCommonTestImports)
+    }
 
 // The migrated core suite is JUnit 4 (it ran under useJUnit() in
 // Linkpoint-Android's core module).
