@@ -1,61 +1,43 @@
 package app.linkpoint.core.scene
 
-import app.linkpoint.core.net.Http
-import app.linkpoint.core.net.HttpException
 import app.linkpoint.base.Uuid
-import app.linkpoint.core.concurrent.SynchronizedMap
-import kotlinx.coroutines.CompletableDeferred
+import app.linkpoint.core.net.CapabilityAssetCache
+import app.linkpoint.core.net.Http
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.Dispatchers
 
 /**
  * Downloads mesh assets from the region's GetMesh2/GetMesh capability and decodes them. Results
  * (including failures) are remembered so an object is requested once.
  */
 class MeshFetcher(
-    private val http: Http,
-    private val scope: CoroutineScope,
-    private val capability: () -> String?,
-    private val enabled: () -> Boolean = { true },
+    http: Http,
+    scope: CoroutineScope,
+    capability: () -> String?,
+    enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
 ) {
-    private val gate = Semaphore(maxConcurrent)
-    private val cache = SynchronizedMap<Uuid, Deferred<Result<LlMesh.Decoded>>>()
+    private val cache = CapabilityAssetCache(
+        http = http,
+        scope = scope,
+        capability = capability,
+        enabled = enabled,
+        maxConcurrent = maxConcurrent,
+        queryParam = "mesh_id",
+        headers = mapOf("Accept" to "application/vnd.ll.mesh"),
+        timeoutMs = 60_000,
+        errorLabel = "Mesh",
+        decode = { _, body -> LlMesh.decode(body) },
+    )
 
     /** The decoded mesh if it has arrived, null while pending, failed or unavailable. */
-    fun peek(id: Uuid): LlMesh.Decoded? {
-        val d = cache[id] ?: return null
-        if (!d.isCompleted) return null
-        return d.getCompleted().getOrNull()
-    }
+    fun peek(id: Uuid): LlMesh.Decoded? = cache.peek(id)
 
     /** Start (or join) the download. Call every frame for visible meshes; it is cheap once started. Null while disabled (D60.4) or while no capability is known yet. */
-    fun request(id: Uuid): Deferred<Result<LlMesh.Decoded>>? {
-        if (!enabled()) return null
-        cache[id]?.let { return it }
-        val cap = capability() ?: return null
-        val job = scope.async {
-            gate.withPermit {
-                runCatching {
-                    val sep = if (cap.contains('?')) '&' else '?'
-                    val r = http.get("$cap${sep}mesh_id=$id", mapOf("Accept" to "application/vnd.ll.mesh"), 60_000)
-                    if (!r.ok) throw HttpException("Mesh $id: HTTP ${r.status}", r.status)
-                    LlMesh.decode(r.body)
-                }
-            }
-        }
-        val prior = cache.putIfAbsent(id, job)
-        if (prior != null) { job.cancel(); return prior }
-        return job
-    }
+    fun request(id: Uuid): Deferred<Result<LlMesh.Decoded>>? = cache.request(id)
 
-    fun failure(id: Uuid): Throwable? {
-        val d = cache[id] ?: return null
-        return if (d.isCompleted) d.getCompleted().exceptionOrNull() else null
-    }
+    fun failure(id: Uuid): Throwable? = cache.failure(id)
 
     fun clear() { cache.clear() }
 }
@@ -67,46 +49,32 @@ class MeshFetcher(
  * failures) are remembered so a material is requested once.
  */
 class MaterialFetcher(
-    private val http: Http,
-    private val scope: CoroutineScope,
-    private val capability: () -> String?,
-    private val enabled: () -> Boolean = { true },
+    http: Http,
+    scope: CoroutineScope,
+    capability: () -> String?,
+    enabled: () -> Boolean = { true },
     maxConcurrent: Int = 4,
 ) {
-    private val gate = Semaphore(maxConcurrent)
-    private val cache = SynchronizedMap<Uuid, Deferred<Result<GltfMaterial>>>()
+    private val cache = CapabilityAssetCache(
+        http = http,
+        scope = scope,
+        capability = capability,
+        enabled = enabled,
+        maxConcurrent = maxConcurrent,
+        queryParam = "material_id",
+        headers = emptyMap(),
+        timeoutMs = 60_000,
+        errorLabel = "Material",
+        decode = { _, body -> GltfMaterial.parseAsset(body) },
+    )
 
     /** The parsed material if it has arrived, null while pending, failed or unavailable. */
-    fun peek(id: Uuid): GltfMaterial? {
-        val d = cache[id] ?: return null
-        if (!d.isCompleted) return null
-        return d.getCompleted().getOrNull()
-    }
+    fun peek(id: Uuid): GltfMaterial? = cache.peek(id)
 
     /** Start (or join) the download. Call every frame for visible materials; it is cheap once started. Null while disabled (D60.4) or while no capability is known yet. */
-    fun request(id: Uuid): Deferred<Result<GltfMaterial>>? {
-        if (!enabled()) return null
-        cache[id]?.let { return it }
-        val cap = capability() ?: return null
-        val job = scope.async {
-            gate.withPermit {
-                runCatching {
-                    val sep = if (cap.contains('?')) '&' else '?'
-                    val r = http.get("$cap${sep}material_id=$id", emptyMap(), 60_000)
-                    if (!r.ok) throw HttpException("Material $id: HTTP ${r.status}", r.status)
-                    GltfMaterial.parseAsset(r.body)
-                }
-            }
-        }
-        val prior = cache.putIfAbsent(id, job)
-        if (prior != null) { job.cancel(); return prior }
-        return job
-    }
+    fun request(id: Uuid): Deferred<Result<GltfMaterial>>? = cache.request(id)
 
-    fun failure(id: Uuid): Throwable? {
-        val d = cache[id] ?: return null
-        return if (d.isCompleted) d.getCompleted().exceptionOrNull() else null
-    }
+    fun failure(id: Uuid): Throwable? = cache.failure(id)
 
     fun clear() { cache.clear() }
 }
@@ -116,46 +84,36 @@ class MaterialFetcher(
  * needs. The decoded image is kept so the same map can be turned into geometry for any sculpt type.
  */
 class SculptFetcher(
-    private val http: Http,
-    private val scope: CoroutineScope,
-    private val capability: () -> String?,
-    private val enabled: () -> Boolean = { true },
+    http: Http,
+    scope: CoroutineScope,
+    capability: () -> String?,
+    enabled: () -> Boolean = { true },
     private val maxDimension: Int = 64,
 ) {
-    private val gate = Semaphore(2)
-    private val cache = SynchronizedMap<Uuid, Deferred<Result<app.linkpoint.core.image.J2kImage>>>()
+    private val cache = CapabilityAssetCache(
+        http = http,
+        scope = scope,
+        capability = capability,
+        enabled = enabled,
+        maxConcurrent = 2,
+        coroutineContext = Dispatchers.Default,
+        queryParam = "texture_id",
+        headers = mapOf("Accept" to "image/x-j2c"),
+        timeoutMs = 60_000,
+        errorLabel = "Sculpt map",
+        decode = { _, body ->
+            var d = 0
+            var m = app.linkpoint.core.image.J2kHeader.size(body)?.let { maxOf(it.first, it.second) } ?: 0
+            while (m > maxDimension) { m = (m + 1) / 2; d++ }
+            app.linkpoint.core.image.J2kDecoder.decode(body, d)
+        },
+    )
 
-    fun peek(id: Uuid): app.linkpoint.core.image.J2kImage? {
-        val d = cache[id] ?: return null
-        return if (d.isCompleted) d.getCompleted().getOrNull() else null
-    }
+    fun peek(id: Uuid): app.linkpoint.core.image.J2kImage? = cache.peek(id)
 
-    fun failure(id: Uuid): Throwable? {
-        val d = cache[id] ?: return null
-        return if (d.isCompleted) d.getCompleted().exceptionOrNull() else null
-    }
+    fun failure(id: Uuid): Throwable? = cache.failure(id)
 
-    fun request(id: Uuid): Boolean {
-        if (!enabled()) return false
-        if (cache.containsKey(id)) return true
-        val cap = capability() ?: return false
-        val job = scope.async(kotlinx.coroutines.Dispatchers.Default) {
-            gate.withPermit {
-                runCatching {
-                    val sep = if (cap.contains('?')) '&' else '?'
-                    val r = http.get("$cap${sep}texture_id=$id", mapOf("Accept" to "image/x-j2c"), 60_000)
-                    if (!r.ok) throw HttpException("Sculpt map $id: HTTP ${r.status}", r.status)
-                    var d = 0
-                    var m = app.linkpoint.core.image.J2kHeader.size(r.body)?.let { maxOf(it.first, it.second) } ?: 0
-                    while (m > maxDimension) { m = (m + 1) / 2; d++ }
-                    app.linkpoint.core.image.J2kDecoder.decode(r.body, d)
-                }
-            }
-        }
-        val prior = cache.putIfAbsent(id, job)
-        if (prior != null) job.cancel()
-        return true
-    }
+    fun request(id: Uuid): Boolean = cache.request(id) != null
 
     fun clear() { cache.clear() }
 }
