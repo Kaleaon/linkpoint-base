@@ -26,7 +26,7 @@ object LlsdBinary {
         }
         require(pos < data.size) { "Empty LLSD" }
         // Notation maps open with { followed by a quote; binary maps with { followed by a 4-byte count.
-        val notation = data[pos].toInt() == '{'.code && pos + 1 < data.size && data[pos + 1].toInt().toChar() in "'\" \n\r\t}"
+        val notation = data[pos].toInt() == '{'.code && pos + 1 < data.size && Char(data[pos + 1].toInt() and 0xFFFF) in "'\" \n\r\t}"
         return if (notation) LlsdNotation(data, pos).parseTop() else {
             // Seam #6: the common cursor replaces the BE ByteBuffer; its guard
             // throws "Truncated LLSD" directly, so no underflow catch remains.
@@ -38,9 +38,9 @@ object LlsdBinary {
 
     private fun read(b: ByteCursor): Any? {
         require(b.remaining > 0) { "Truncated LLSD" }
-        // s8() (signed) preserves the old get().toInt().toChar() semantics
-        // exactly, including the 'Unknown LLSD type' message for bytes >= 0x80.
-        return when (val t = b.s8().toChar()) {
+        // Char(b.s8() and 0xFFFF) preserves signed 16-bit truncation for bytes >= 0x80,
+        // including the 'Unknown LLSD type' message.
+        return when (val t = Char(b.s8() and 0xFFFF)) {
             '!' -> null
             '1' -> true
             '0' -> false
@@ -55,7 +55,7 @@ object LlsdBinary {
                 require(n in 0..1_000_000) { "Bad array length" }
                 val list = ArrayList<Any?>(minOf(n, 1024))
                 repeat(n) { list += read(b) }
-                require(b.s8().toChar() == ']') { "Missing ]" }
+                require(Char(b.s8() and 0xFFFF) == ']') { "Missing ]" }
                 list
             }
             '{' -> {
@@ -63,11 +63,11 @@ object LlsdBinary {
                 require(n in 0..1_000_000) { "Bad map length" }
                 val map = LinkedHashMap<String, Any?>()
                 repeat(n) {
-                    require(b.s8().toChar() == 'k') { "Expected map key" }
+                    require(Char(b.s8() and 0xFFFF) == 'k') { "Expected map key" }
                     val key = bytes(b, b.s32BE()).decodeToString()
                     map[key] = read(b)
                 }
-                require(b.s8().toChar() == '}') { "Missing }" }
+                require(Char(b.s8() and 0xFFFF) == '}') { "Missing }" }
                 map
             }
             else -> throw IllegalArgumentException("Unknown LLSD type '$t'")
@@ -84,8 +84,8 @@ object LlsdBinary {
 internal class LlsdNotation(private val d: ByteArray, private var p: Int) {
     fun parseTop(): LlsdBinary.Parsed { val v = value(); return LlsdBinary.Parsed(v, p) }
 
-    private fun ws() { while (p < d.size && d[p].toInt().toChar().isWhitespace()) p++ }
-    private fun peek(): Char { require(p < d.size) { "Truncated LLSD notation" }; return d[p].toInt().toChar() }
+    private fun ws() { while (p < d.size && Char(d[p].toInt() and 0xFFFF).isWhitespace()) p++ }
+    private fun peek(): Char { require(p < d.size) { "Truncated LLSD notation" }; return Char(d[p].toInt() and 0xFFFF) }
 
     private fun value(): Any? {
         ws()
@@ -137,11 +137,11 @@ internal class LlsdNotation(private val d: ByteArray, private var p: Int) {
         }
     }
 
-    private fun word() { while (p < d.size && d[p].toInt().toChar().isLetter()) p++ }
+    private fun word() { while (p < d.size && Char(d[p].toInt() and 0xFFFF).isLetter()) p++ }
 
     private fun number(): String {
         val s = p
-        while (p < d.size && d[p].toInt().toChar().let { it.isDigit() || it in "+-.eE" }) p++
+        while (p < d.size && Char(d[p].toInt() and 0xFFFF).let { it.isDigit() || it in "+-.eE" }) p++
         return d.decodeToString(s, p)
     }
 

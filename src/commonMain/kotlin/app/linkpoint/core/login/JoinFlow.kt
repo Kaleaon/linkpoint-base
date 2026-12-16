@@ -207,7 +207,7 @@ object JoinFlow {
             if (i + 2 >= segment.length) return null
             val hi = segment[i + 1].digitToIntOrNull(16) ?: return null
             val lo = segment[i + 2].digitToIntOrNull(16) ?: return null
-            out.append((hi * 16 + lo).toChar())
+            out.append(Char(hi * 16 + lo))
             i += 3
         }
         return out.toString()
