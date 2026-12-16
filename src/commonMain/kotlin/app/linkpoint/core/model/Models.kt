@@ -145,7 +145,39 @@ data class InventoryItem(
     val saleType: Int = 0, val salePrice: Int = 0,
     /** Creation time as Unix seconds, as the wire carries it. */
     val creationDate: Int = 0,
-)
+) {
+    /** True for inventory links: asset type 24 (AT_LINK) or 25 (AT_LINK_FOLDER). */
+    val isLink: Boolean get() = assetType == 24 || assetType == 25
+}
+
+/** One item inside an in-world object's task inventory (parsed from ReplyTaskInventory Xfer file). */
+data class TaskInventoryItem(
+    val itemId: Uuid,
+    val parentId: Uuid,
+    val name: String,
+    val description: String = "",
+    val assetType: Int = 0,
+    val invType: Int = 0,
+    val flags: Int = 0,
+    val baseMask: Int = 0,
+    val ownerMask: Int = 0,
+    val groupMask: Int = 0,
+    val everyoneMask: Int = 0,
+    val nextOwnerMask: Int = 0,
+    val creatorId: Uuid = Uuid.ZERO,
+    val ownerId: Uuid = Uuid.ZERO,
+    val groupId: Uuid = Uuid.ZERO,
+    val saleType: Int = 0,
+    val salePrice: Int = 0,
+    val creationDate: Int = 0,
+) {
+    /** True when the owner copy permission bit (`PERM_COPY = 0x8000`) is set. */
+    val canCopy: Boolean get() = (ownerMask and 0x8000) != 0
+
+    /** True for LSL scripts (`AT_LSL_TEXT = 10` or `AT_LSL_BYTECODE = 11`). */
+    val isScript: Boolean get() = assetType == 10 || assetType == 11
+}
+
 
 /** The resident's inventory as far as it has been fetched: the folder tree from login plus folder contents on demand. */
 data class InventoryState(
@@ -168,6 +200,27 @@ data class InventoryState(
     }
 
     fun children(folder: Uuid): List<InventoryFolder> = childrenByParent[folder].orEmpty()
+
+    /** The known local record for [itemId] in any fetched folder, or null. */
+    fun findItem(itemId: Uuid): InventoryItem? =
+        items.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == itemId } }
+
+    /** The Trash folder's id (folder type 14, FT_TRASH), or null when the skeleton carries none. */
+    fun trashFolderId(): Uuid? =
+        folders.values.firstOrNull { it.typeDefault == 14 }?.id
+
+    /** [root] plus every descendant folder id (cycle-safe breadth-first walk). */
+    fun subtreeFolderIds(root: Uuid): Set<Uuid> {
+        val seen = LinkedHashSet<Uuid>()
+        val queue = ArrayDeque<Uuid>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!seen.add(cur)) continue
+            for (child in children(cur)) queue.add(child.id)
+        }
+        return seen
+    }
 }
 
 data class GroupInfo(

@@ -16,6 +16,8 @@ import app.linkpoint.core.inventory.AisHttpException
 import app.linkpoint.core.inventory.HttpAisTransport
 import app.linkpoint.core.inventory.InventoryOrphans
 import app.linkpoint.core.inventory.InventoryRepository
+import app.linkpoint.core.inventory.NotecardParser
+import app.linkpoint.core.inventory.TaskInventoryParser
 import app.linkpoint.core.inventory.UdpInventoryDataSource
 import app.linkpoint.core.i18n.*
 import app.linkpoint.core.im.ScriptPermission
@@ -701,6 +703,21 @@ class ViewerSession(
     /** Object-properties replies in flight, by the object they describe. */
     private val propertiesWaits = SynchronizedMap<Uuid, CompletableDeferred<app.linkpoint.core.scene.ObjectProperties>>()
 
+    private val _objectProperties = MutableStateFlow<Map<Uuid, app.linkpoint.core.scene.ObjectProperties>>(emptyMap())
+    /** Reactive map of known object properties keyed by object full UUID. */
+    val objectProperties: StateFlow<Map<Uuid, app.linkpoint.core.scene.ObjectProperties>> = _objectProperties
+
+    private val _taskInventories = MutableStateFlow<Map<Uuid, List<TaskInventoryItem>>>(emptyMap())
+    /** Reactive map of fetched task-inventory items keyed by task (object) UUID. */
+    val taskInventories: StateFlow<Map<Uuid, List<TaskInventoryItem>>> = _taskInventories
+
+    /** Convenience lookup for Swift/Kotlin callers reading one object's fetched task inventory. */
+    fun taskInventoryFor(taskId: Uuid): List<TaskInventoryItem>? = _taskInventories.value[taskId]
+
+    /** Pending `CreateInventoryItem` waiters keyed by transaction UUID. */
+    private val createItemWaiters = SynchronizedMap<Uuid, CompletableDeferred<InventoryItem>>()
+
+
     /** Object ids already asked for (dedup — the [requestedNames] pattern); cleared on login. */
     private val requestedProperties = HashSet<Uuid>()
 
@@ -758,6 +775,10 @@ class ViewerSession(
         _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
+        _taskInventories.value = emptyMap(); _objectProperties.value = emptyMap()
+        for ((txId, deferred) in createItemWaiters.entriesSnapshot()) {
+            createItemWaiters.remove(txId)?.cancel()
+        }
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
@@ -1663,7 +1684,32 @@ class ViewerSession(
                     name = m.name, description = m.description, requestFlags = m.requestFlags,
                 )
                 propertiesStore.put(props)
+                _objectProperties.value = _objectProperties.value + (props.fullId to props)
                 propertiesWaits.remove(props.fullId)?.complete(props)
+            is Incoming.ReplyTaskInventory -> {
+                if (m.filename.isEmpty()) {
+                    _taskInventories.value = _taskInventories.value + (m.taskId to emptyList())
+                } else {
+                    xfer.download(m.filename) { bytes ->
+                        if (bytes != null) {
+                            val parsed = TaskInventoryParser.parse(bytes)
+                            _taskInventories.value = _taskInventories.value + (m.taskId to parsed)
+                        }
+                    }
+                }
+            }
+            is Incoming.UpdateCreateInventoryItem -> {
+                if (m.simApproved && m.items.isNotEmpty()) {
+                    mergeLiveInventoryUpdate(emptyList(), m.items)
+                    createItemWaiters.remove(m.transactionId)?.complete(m.items.first())
+                }
+            }
+            is Incoming.BulkUpdateInventory -> {
+                mergeLiveInventoryUpdate(m.folders, m.items)
+                if (m.items.isNotEmpty()) {
+                    createItemWaiters.remove(m.transactionId)?.complete(m.items.first())
+                }
+            }
             }
             is Incoming.CoarseLocations -> { coarse = m; applyCoarse(m) }
             is Incoming.MoneyBalance -> {
@@ -4622,6 +4668,210 @@ class ViewerSession(
         is List<*> -> value.mapNotNull { it.asLlsdMap() }
         else -> emptyList()
     }
+
+    /**
+     * Request the task inventory (contents) of an in-world object by [localId]
+     * (`RequestTaskInventory`, Low 289). Results arrive in [taskInventories]
+     * once `ReplyTaskInventory` + Xfer download completes.
+     */
+    fun requestTaskInventory(localId: Long): Boolean {
+        if (_state.value != ConnectionState.CONNECTED) return false
+        val c = circuit ?: return false
+        c.send(Messages.requestTaskInventory(agentId, sessionId, localId))
+        return true
+    }
+
+    /**
+     * Copy (or move if no-copy) a task-inventory item from an in-world object
+     * into an agent inventory folder (`MoveTaskInventory`, Low 288).
+     */
+    fun copyTaskInventoryToFolder(localId: Long, itemId: Uuid, folderId: Uuid): Boolean {
+        if (_state.value != ConnectionState.CONNECTED) return false
+        val c = circuit ?: return false
+        c.send(Messages.moveTaskInventory(agentId, sessionId, localId, folderId, itemId))
+        return true
+    }
+
+    /**
+     * Delete an in-world object by [localId] (`ObjectDelete`, Low 89).
+     */
+    fun deleteObject(localId: Long, force: Boolean = false): Boolean {
+        if (_state.value != ConnectionState.CONNECTED) return false
+        val c = circuit ?: return false
+        c.send(Messages.objectDelete(agentId, sessionId, listOf(localId), force))
+        return true
+    }
+
+    /**
+     * Upload updated plain-text body for an existing notecard via the
+     * `UpdateNotecardAgentInventory` two-step LLSD capability using the
+     * canonical BC-1 [NotecardParser.encodeLindenNotecard] codec (no CR
+     * normalization). Returns the simulator-assigned new asset UUID.
+     */
+    suspend fun saveNotecardText(itemId: Uuid, bodyText: String): Uuid {
+        requireConnected()
+        val cap = _capabilities.value["UpdateNotecardAgentInventory"]
+            ?: throw IllegalStateException("This region does not offer the UpdateNotecardAgentInventory capability.")
+        val encoded = NotecardParser.encodeLindenNotecard(bodyText)
+        val initBody = Llsd.toXml(mapOf("item_id" to itemId)).encodeToByteArray()
+        val initResp = http.post(cap, initBody, "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
+        if (!initResp.ok) {
+            throw IllegalStateException("UpdateNotecardAgentInventory request failed (HTTP ${initResp.status}).")
+        }
+        val initMap = Llsd.parseXml(initResp.body).asLlsdMap()
+            ?: throw IllegalStateException("UpdateNotecardAgentInventory returned an unreadable response.")
+        val uploaderUrl = (initMap["uploader"] as? String)?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException(
+                (initMap["message"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: "UpdateNotecardAgentInventory did not provide an uploader URL.",
+            )
+        val uploadResp = http.post(uploaderUrl, encoded, "application/octet-stream", mapOf("Accept" to "application/llsd+xml"), 60_000)
+        if (!uploadResp.ok) {
+            throw IllegalStateException("Notecard upload failed (HTTP ${uploadResp.status}).")
+        }
+        val uploadMap = Llsd.parseXml(uploadResp.body).asLlsdMap()
+            ?: throw IllegalStateException("Notecard upload returned an unreadable response.")
+        val state = uploadMap["state"] as? String
+        if (state != null && state != "complete") {
+            val errMsg = (uploadMap["message"] as? String)?.takeIf { it.isNotBlank() }
+                ?: "Notecard upload failed ($state)."
+            throw IllegalStateException(errMsg)
+        }
+        val newAssetId = (uploadMap["new_asset"] as? Uuid)
+            ?: (uploadMap["new_asset"] as? String)?.let { runCatching { Uuid.fromString(it) }.getOrNull() }
+            ?: Uuid.ZERO
+        if (newAssetId != Uuid.ZERO) {
+            findItem(itemId)?.let { existing ->
+                replaceLocalItem(existing.copy(assetId = newAssetId))
+            }
+        }
+        return newAssetId
+    }
+
+    /**
+     * Create a new notecard in [folderId] via `CreateInventoryItem`, await the
+     * simulator-assigned item ID in `UpdateCreateInventoryItem`, and upload
+     * [bodyText] via [saveNotecardText] (`UpdateNotecardAgentInventory`).
+     */
+    suspend fun createNotecardAsync(
+        folderId: Uuid,
+        name: String,
+        bodyText: String,
+        description: String = "",
+    ): InventoryItem {
+        requireConnected()
+        val trimmed = name.trim()
+        val cleanedName = (if (trimmed.isEmpty()) "New Note" else trimmed).take(63)
+        val c = circuit ?: throw IllegalStateException("Not connected to a simulator.")
+        val txId = Uuid.random()
+        val waiter = CompletableDeferred<InventoryItem>()
+        createItemWaiters[txId] = waiter
+        try {
+            c.send(
+                Messages.createInventoryItem(
+                    agentId = agentId,
+                    sessionId = sessionId,
+                    folderId = folderId,
+                    transactionId = txId,
+                    nextOwnerMask = 0x7FFFFFFF,
+                    type = 7, // AT_NOTECARD
+                    invType = 7, // IT_NOTECARD
+                    wearableType = 0,
+                    name = cleanedName,
+                    description = description,
+                ),
+            )
+            val created = withTimeoutOrNull(15_000L) { waiter.await() }
+                ?: run {
+                    fetchInventoryFolder(folderId)
+                    _inventory.value.items[folderId]
+                        ?.filter { it.assetType == 7 && it.name == cleanedName }
+                        ?.maxByOrNull { it.creationDate }
+                }
+                ?: throw IllegalStateException("Simulator did not confirm creation of \"$cleanedName\".")
+            val newAssetId = saveNotecardText(created.id, bodyText)
+            val finalItem = if (newAssetId != Uuid.ZERO) created.copy(assetId = newAssetId) else created
+            replaceLocalItem(finalItem)
+            return finalItem
+        } finally {
+            createItemWaiters.remove(txId)
+        }
+    }
+
+    /**
+     * Offer an inventory item to another resident via `ImprovedInstantMessage`
+     * dialog 4 (`IM_INVENTORY_OFFERED`) with the 17-byte binary bucket
+     * (`[assetType: 1B] + [itemId: 16B]`).
+     *
+     * Blocks links, non-transferable items, trashed items, null/self recipients.
+     * Removes the local copy of a no-copy item only after the send succeeds.
+     */
+    fun giveInventoryItem(itemId: Uuid, recipientId: Uuid): Boolean {
+        if (_state.value != ConnectionState.CONNECTED) return false
+        val c = circuit ?: return false
+        if (recipientId == Uuid.ZERO || recipientId == agentId) return false
+        val inv = _inventory.value
+        val item = inv.findItem(itemId) ?: return false
+        if (item.isLink) return false
+        val canTransfer = (item.ownerMask and 0x2000) != 0
+        if (!canTransfer) return false
+        val trashId = inv.trashFolderId()
+        if (trashId != null && item.parentId in inv.subtreeFolderIds(trashId)) return false
+        val bucket = Messages.inventoryOfferBucket(item.assetType, item.id)
+        val fromName = login?.fullName ?: ""
+        c.send(
+            Messages.instantMessage(
+                agentId = agentId,
+                sessionId = sessionId,
+                fromName = fromName,
+                toId = recipientId,
+                text = item.name,
+                dialog = ImDialog.INVENTORY_OFFERED,
+                sessionIdForIm = item.id,
+                fromGroup = false,
+                binaryBucket = bucket,
+            ),
+        )
+        val isNoCopy = (item.ownerMask and 0x8000) == 0
+        if (isNoCopy) {
+            removeLocalItem(item.id)
+        }
+        return true
+    }
+
+    /** Merge live folders and items from `UpdateCreateInventoryItem` / `BulkUpdateInventory` into [_inventory]. */
+    private fun mergeLiveInventoryUpdate(folders: List<InventoryFolder>, items: List<InventoryItem>) {
+        if (folders.isEmpty() && items.isEmpty()) return
+        _inventory.update { st ->
+            var nextFolders = st.folders
+            for (folder in folders) {
+                if (folder.id == Uuid.ZERO) continue
+                val prior = nextFolders[folder.id]
+                val merged = if (prior != null) {
+                    InventoryFolder(
+                        id = folder.id,
+                        parentId = folder.parentId ?: prior.parentId,
+                        name = folder.name.ifBlank { prior.name },
+                        typeDefault = if (folder.typeDefault == -1) prior.typeDefault else folder.typeDefault,
+                        version = if (folder.version == 0) prior.version else folder.version,
+                    )
+                } else {
+                    folder
+                }
+                nextFolders = nextFolders + (folder.id to merged)
+            }
+            var nextItems = st.items
+            for (item in items) {
+                if (item.id == Uuid.ZERO || item.parentId == Uuid.ZERO) continue
+                // Remove prior occurrence from any folder if item moved or updated.
+                val cleaned = nextItems.mapValues { (_, list) -> list.filterNot { it.id == item.id } }
+                val destList = (cleaned[item.parentId] ?: emptyList()) + item
+                nextItems = cleaned + (item.parentId to destList)
+            }
+            st.copy(folders = nextFolders, items = nextItems)
+        }
+    }
+
 
     // ---- inventory mutations (U-22) ------------------------------------------------------------
     //

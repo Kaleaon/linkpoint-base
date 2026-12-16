@@ -32,7 +32,7 @@ object Caps {
     // after login / region change / preference change (official viewer's
     // LLAgentLanguage::update); a region that does not offer it simply
     // never answers with the key, and the POST is skipped.
-    val WANTED = listOf("EventQueueGet", "GetTexture", "ViewerAsset", "GetMesh", "GetMesh2", "FetchInventoryDescendents2", "InventoryAPIv3", "ExtEnvironment", "ParcelVoiceInfoRequest", "ProvisionVoiceAccountRequest", "VoiceSignalingRequest", "SpatialVoiceModerationRequest", "SimulatorFeatures", "ChatSessionRequest", "RenderMaterials", "ModifyMaterialParams", "UpdateAvatarAppearance", "UploadBakedTexture", "GroupMemberData", "GetDisplayNames", "ReadOfflineMsgs", "AcceptFriendship", "AcceptGroupInvite", "DeclineGroupInvite", "AgentProfile", "PersistentChatConversationsRequest", "PersistentChatHistoryRequest", "AvatarRenderInfo", "UpdateAgentLanguage")
+    val WANTED = listOf("EventQueueGet", "GetTexture", "ViewerAsset", "GetMesh", "GetMesh2", "FetchInventoryDescendents2", "InventoryAPIv3", "UpdateNotecardAgentInventory", "ExtEnvironment", "ParcelVoiceInfoRequest", "ProvisionVoiceAccountRequest", "VoiceSignalingRequest", "SpatialVoiceModerationRequest", "SimulatorFeatures", "ChatSessionRequest", "RenderMaterials", "ModifyMaterialParams", "UpdateAvatarAppearance", "UploadBakedTexture", "GroupMemberData", "GetDisplayNames", "ReadOfflineMsgs", "AcceptFriendship", "AcceptGroupInvite", "DeclineGroupInvite", "AgentProfile", "PersistentChatConversationsRequest", "PersistentChatHistoryRequest", "AvatarRenderInfo", "UpdateAgentLanguage")
 
     /** Result of a seed capability POST: string capability URLs plus any inline SimulatorFeatures map. */
     data class SeedResult(
