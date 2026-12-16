@@ -310,7 +310,10 @@ class ProfileSessionTest {
                 200,
                 Llsd.toXml(mapOf("EventQueueGet" to "http://eq", "AgentProfile" to "http://profile")).encodeToByteArray(),
             )
-            url == "http://eq" -> HttpResponse(404, ByteArray(0))
+            url == "http://eq" -> {
+                Thread.sleep(25)
+                HttpResponse(499, ByteArray(0))
+            }
             url.startsWith("http://profile/") -> HttpResponse(profileStatus, profileBody)
             else -> HttpResponse(404, ByteArray(0))
         }

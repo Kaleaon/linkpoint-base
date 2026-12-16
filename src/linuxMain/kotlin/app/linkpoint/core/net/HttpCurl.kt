@@ -116,28 +116,9 @@ import libcurl.curl_slist_free_all
  * multi-chunk body, scheme rejection) — see the step-6 landing
  * note in docs/HTTP-SEAM-DESIGN.md.
  */
-class CurlHttp : Http {
+class CurlHttp : BaseHttp() {
     private val poolLock = SynchronizedObject()
     private val idleHandles = ArrayDeque<COpaquePointer>()
-
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "GET", null, null, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
-
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
-        exchange(url, "GET", null, null, headers, timeoutMs, maxResponseBytes)
-
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "POST", body, contentType, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
-
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
-        exchange(url, "POST", body, contentType, headers, timeoutMs, maxResponseBytes)
-
-    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
-
-    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs, maxResponseBytes)
-
     /**
      * Checks out a pooled easy handle (resetting all per-request
      * options via `curl_easy_reset` while preserving libcurl's live
@@ -186,14 +167,10 @@ class CurlHttp : Http {
      * delivered through POSTFIELDS — the standard libcurl shape
      * for PATCH/PUT-with-body and bodyless DELETE/COPY (U-22).
      */
-    private suspend fun exchange(
-        url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>,
+    override suspend fun execute(
+        method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>,
         timeoutMs: Int, maxResponseBytes: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
-        HttpValidation.validateRequest(url, method, headers, contentType)
-        require(maxResponseBytes > 0) {
-            "maxResponseBytes must be positive, was $maxResponseBytes"
-        }
         CurlRuntime.ensureStarted()
         val handle = acquireHandle()
         var headerList: CPointer<curl_slist>? = null

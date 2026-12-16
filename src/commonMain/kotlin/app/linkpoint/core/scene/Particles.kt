@@ -4,8 +4,6 @@ import app.linkpoint.base.Uuid
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.random.Random
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.time.TimeSource
 

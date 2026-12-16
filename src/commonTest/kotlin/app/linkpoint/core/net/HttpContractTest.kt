@@ -127,6 +127,137 @@ class HttpContractTest {
         assertNull(HttpException("transport failed").status)
     }
 
+    /** A [BaseHttp] subclass that records arguments delivered to [execute]. */
+    private class RecordingBaseHttp(
+        private val reply: HttpResponse = HttpResponse(200, ByteArray(0)),
+    ) : BaseHttp() {
+        var executeCount: Int = 0
+        var lastMethod: String? = null
+        var lastUrl: String? = null
+        var lastBody: ByteArray? = null
+        var lastContentType: String? = null
+        var lastHeaders: Map<String, String>? = null
+        var lastTimeoutMs: Int? = null
+        var lastMaxResponseBytes: Int? = null
+
+        override suspend fun execute(
+            method: String,
+            url: String,
+            body: ByteArray?,
+            contentType: String?,
+            headers: Map<String, String>,
+            timeoutMs: Int,
+            maxResponseBytes: Int,
+        ): HttpResponse {
+            executeCount++
+            lastMethod = method
+            lastUrl = url
+            lastBody = body
+            lastContentType = contentType
+            lastHeaders = headers
+            lastTimeoutMs = timeoutMs
+            lastMaxResponseBytes = maxResponseBytes
+            return reply
+        }
+    }
+
+    @Test
+    fun baseHttpForwardsGetAndPostUnchanged() = runBlocking {
+        val http = RecordingBaseHttp()
+        val getHeaders = mapOf("Accept" to "application/llsd+xml")
+        http.get("https://grid.example/cap", getHeaders, timeoutMs = 45_000)
+        assertEquals(1, http.executeCount)
+        assertEquals("GET", http.lastMethod)
+        assertEquals("https://grid.example/cap", http.lastUrl)
+        assertNull(http.lastBody)
+        assertNull(http.lastContentType)
+        assertEquals(getHeaders, http.lastHeaders)
+        assertEquals(45_000, http.lastTimeoutMs)
+        assertEquals(Http.DEFAULT_MAX_RESPONSE_BYTES, http.lastMaxResponseBytes)
+
+        val payload = "<llsd/>".encodeToByteArray()
+        val postHeaders = mapOf("X-Test" to "1")
+        http.post("http://grid.example/seed", payload, "application/llsd+xml", postHeaders, timeoutMs = 100_000)
+        assertEquals(2, http.executeCount)
+        assertEquals("POST", http.lastMethod)
+        assertEquals("http://grid.example/seed", http.lastUrl)
+        assertEquals("<llsd/>", http.lastBody!!.decodeToString())
+        assertEquals("application/llsd+xml", http.lastContentType)
+        assertEquals(postHeaders, http.lastHeaders)
+        assertEquals(100_000, http.lastTimeoutMs)
+        assertEquals(Http.DEFAULT_MAX_RESPONSE_BYTES, http.lastMaxResponseBytes)
+
+        http.get("https://grid.example/small", getHeaders, timeoutMs = 5_000, maxResponseBytes = 512)
+        assertEquals(3, http.executeCount)
+        assertEquals("GET", http.lastMethod)
+        assertEquals(512, http.lastMaxResponseBytes)
+
+        http.post("http://grid.example/small", payload, "application/llsd+xml", postHeaders, timeoutMs = 5_000, maxResponseBytes = 1024)
+        assertEquals(4, http.executeCount)
+        assertEquals("POST", http.lastMethod)
+        assertEquals(1024, http.lastMaxResponseBytes)
+    }
+
+    @Test
+    fun baseHttpNormalizesVerbsToUppercase() = runBlocking {
+        val http = RecordingBaseHttp()
+        http.request("get", "https://grid.example/a")
+        assertEquals("GET", http.lastMethod)
+        assertEquals(Http.DEFAULT_MAX_RESPONSE_BYTES, http.lastMaxResponseBytes)
+
+        http.request("put", "http://grid.example/b", "data".encodeToByteArray(), "text/plain", maxResponseBytes = 2048)
+        assertEquals("PUT", http.lastMethod)
+        assertEquals(2048, http.lastMaxResponseBytes)
+
+        http.request("PaTcH", "HTTPS://grid.example/c")
+        assertEquals("PATCH", http.lastMethod)
+        assertEquals("HTTPS://grid.example/c", http.lastUrl)
+
+        http.request("delete", "HTTP://grid.example/d")
+        assertEquals("DELETE", http.lastMethod)
+        assertEquals("HTTP://grid.example/d", http.lastUrl)
+    }
+
+    @Test
+    fun baseHttpRejectsUnsupportedUrlSchemesBeforeExecute() = runBlocking {
+        val http = RecordingBaseHttp()
+        for (badUrl in listOf("ftp://example.com", "http:/x", "file:///etc/passwd", "javascript:alert(1)", "")) {
+            val getErr = assertFailsWith<IllegalArgumentException> { http.get(badUrl) }
+            assertEquals("Only http(s) URLs are supported", getErr.message)
+
+            val postErr = assertFailsWith<IllegalArgumentException> {
+                http.post(badUrl, ByteArray(0), "text/plain")
+            }
+            assertEquals("Only http(s) URLs are supported", postErr.message)
+
+            val reqErr = assertFailsWith<IllegalArgumentException> { http.request("get", badUrl) }
+            assertEquals("Only http(s) URLs are supported", reqErr.message)
+        }
+        assertEquals(0, http.executeCount)
+    }
+
+    @Test
+    fun baseHttpRejectsNonPositiveMaxResponseBytesBeforeExecute() = runBlocking {
+        val http = RecordingBaseHttp()
+        for (bad in listOf(0, -1, Int.MIN_VALUE)) {
+            val getErr = assertFailsWith<IllegalArgumentException> {
+                http.get("https://grid.example/a", maxResponseBytes = bad)
+            }
+            assertEquals("maxResponseBytes must be positive, was $bad", getErr.message)
+
+            val postErr = assertFailsWith<IllegalArgumentException> {
+                http.post("https://grid.example/b", ByteArray(0), "text/plain", maxResponseBytes = bad)
+            }
+            assertEquals("maxResponseBytes must be positive, was $bad", postErr.message)
+
+            val reqErr = assertFailsWith<IllegalArgumentException> {
+                http.request("GET", "https://grid.example/c", maxResponseBytes = bad)
+            }
+            assertEquals("maxResponseBytes must be positive, was $bad", reqErr.message)
+        }
+        assertEquals(0, http.executeCount)
+    }
+
     @Test
     fun validatorAcceptsValidRequests() {
         HttpValidation.validateRequest(

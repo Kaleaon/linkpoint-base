@@ -220,7 +220,10 @@ class StartupParallelismSessionTest {
                         ),
                     ).encodeToByteArray(),
                 )
-                url == "http://eq" -> HttpResponse(404, ByteArray(0))
+                url == "http://eq" -> {
+                    delay(50)
+                    HttpResponse(499, ByteArray(0))
+                }
                 else -> HttpResponse(404, ByteArray(0))
             }
         }
@@ -258,7 +261,10 @@ class StartupParallelismSessionTest {
                         ),
                     ).encodeToByteArray(),
                 )
-                url == "http://eq" -> HttpResponse(404, ByteArray(0))
+                url == "http://eq" -> {
+                    delay(50)
+                    HttpResponse(499, ByteArray(0))
+                }
                 else -> HttpResponse(404, ByteArray(0))
             }
         }
@@ -286,7 +292,10 @@ class StartupParallelismSessionTest {
                     200,
                     Llsd.toXml(mapOf("EventQueueGet" to "http://eq")).encodeToByteArray(),
                 )
-                url == "http://eq" -> HttpResponse(404, ByteArray(0))
+                url == "http://eq" -> {
+                    delay(50)
+                    HttpResponse(499, ByteArray(0))
+                }
                 else -> HttpResponse(500, ByteArray(0))
             }
         }
@@ -355,7 +364,10 @@ class StartupParallelismSessionTest {
                         ),
                     ).encodeToByteArray(),
                 )
-                url == "http://eq" -> HttpResponse(404, ByteArray(0))
+                url == "http://eq" -> {
+                    delay(50)
+                    HttpResponse(499, ByteArray(0))
+                }
                 url.startsWith("http://names") -> {
                     val cur = inFlight.incrementAndGet()
                     updateMax(maxInFlight, cur)
@@ -413,7 +425,10 @@ class StartupParallelismSessionTest {
                         ),
                     ).encodeToByteArray(),
                 )
-                url == "http://eq" -> HttpResponse(404, ByteArray(0))
+                url == "http://eq" -> {
+                    delay(50)
+                    HttpResponse(499, ByteArray(0))
+                }
                 url.startsWith("http://names") -> {
                     if (url.contains(badChunkMarker)) {
                         HttpResponse(500, ByteArray(0))
@@ -452,7 +467,10 @@ class StartupParallelismSessionTest {
                         ),
                     ).encodeToByteArray(),
                 )
-                url == "http://eq" -> HttpResponse(404, ByteArray(0))
+                url == "http://eq" -> {
+                    delay(50)
+                    HttpResponse(499, ByteArray(0))
+                }
                 url.startsWith("http://names") -> {
                     if (url.contains(badXmlMarker)) {
                         HttpResponse(200, "<llsd><broken".encodeToByteArray())
@@ -510,7 +528,10 @@ class StartupParallelismSessionTest {
                         ),
                     ).encodeToByteArray(),
                 )
-                url == "http://eq" -> HttpResponse(404, ByteArray(0))
+                url == "http://eq" -> {
+                    delay(50)
+                    HttpResponse(499, ByteArray(0))
+                }
                 url == "http://conversations" -> HttpResponse(
                     200,
                     Llsd.toXml(
@@ -618,7 +639,10 @@ class StartupParallelismSessionTest {
                         ),
                     ).encodeToByteArray(),
                 )
-                url == "http://eq" -> HttpResponse(404, ByteArray(0))
+                url == "http://eq" -> {
+                    delay(50)
+                    HttpResponse(499, ByteArray(0))
+                }
                 url == "http://conversations" -> HttpResponse(
                     200,
                     Llsd.toXml(
