@@ -147,7 +147,7 @@ class RegionSwitchTest {
             val offer = eventually { s.offers.value.filterIsInstance<PendingOffer.Lure>().firstOrNull() }
             assertEquals(lureId, offer.id); assertEquals("Join me at the beach", offer.text)
             assertEquals("Visiting Avatar", offer.fromName)
-            assertTrue(s.chat.value.any { it.kind == ChatKind.SYSTEM && it.text.contains("offered you a teleport") })
+            assertTrue(s.chat.value.any { it.kind == ChatKind.SYSTEM && it.text.contains("offers to teleport you") })
 
             s.acceptOffer(offer)
             assertTrue("accepted offer is removed", s.offers.value.isEmpty())

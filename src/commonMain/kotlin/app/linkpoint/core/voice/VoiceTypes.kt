@@ -1,6 +1,8 @@
 package app.linkpoint.core.voice
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.i18n.LocalizedMessage
+import app.linkpoint.core.i18n.StringKeys
 
 /**
  * WebRTC voice for Second Life grids: HTTPS LLSD capability signaling in
@@ -126,13 +128,35 @@ data class VoiceParticipant(
     val gain: Int? = null,
 )
 
+/** Structured failure codes for voice sessions, mapped to plain-language [StringKeys] entries. */
+enum class VoiceFailureCode(val stringKey: String) {
+    NO_ENGINE(StringKeys.VOICE_ERROR_NO_ENGINE),
+    SESSION_BUSY(StringKeys.VOICE_ERROR_SESSION_BUSY),
+    UNAVAILABLE(StringKeys.VOICE_ERROR_UNAVAILABLE),
+    NOT_AVAILABLE_IN_REGION(StringKeys.VOICE_ERROR_NOT_AVAILABLE_IN_REGION),
+    PARCEL_UNSUPPORTED(StringKeys.VOICE_ERROR_PARCEL_UNSUPPORTED),
+    PARCEL_DISABLED(StringKeys.VOICE_ERROR_PARCEL_DISABLED),
+    CONNECT_FAILED(StringKeys.VOICE_ERROR_CONNECT_FAILED),
+    SIGNALING_INTERRUPTED(StringKeys.VOICE_ERROR_SIGNALING_INTERRUPTED),
+    CONNECTION_LOST(StringKeys.VOICE_ERROR_CONNECTION_LOST),
+    FAILED(StringKeys.VOICE_ERROR_FAILED),
+}
+
 /** Notable voice happenings an app may want to surface; state flows carry the rest. */
 sealed interface VoiceEvent {
     /** ICE trickle POST failed; the session stays up (the viewer retries the whole session from its own policy layer). */
-    data class TrickleFailed(val message: String) : VoiceEvent
+    data class TrickleFailed(
+        val message: String,
+        val code: VoiceFailureCode = VoiceFailureCode.SIGNALING_INTERRUPTED,
+        val localized: LocalizedMessage = LocalizedMessage(code.stringKey),
+        val diagnostic: String? = null,
+    ) : VoiceEvent
 
     /** The engine reported an ICE connection failure; the session has been torn down. */
-    object IceConnectionFailed : VoiceEvent
+    object IceConnectionFailed : VoiceEvent {
+        val code: VoiceFailureCode = VoiceFailureCode.CONNECTION_LOST
+        val localized: LocalizedMessage = LocalizedMessage(code.stringKey)
+    }
 
     /**
      * A moderator muted / unmuted the LOCAL user on the spatial channel
@@ -146,4 +170,10 @@ sealed interface VoiceEvent {
     data class SelfModeratorMuted(val muted: Boolean) : VoiceEvent
 }
 
-class VoiceException(message: String) : Exception(message)
+class VoiceException(
+    message: String,
+    val code: VoiceFailureCode = VoiceFailureCode.FAILED,
+    val localized: LocalizedMessage = LocalizedMessage(code.stringKey),
+    val diagnostic: String? = null,
+    cause: Throwable? = null,
+) : Exception(message, cause)

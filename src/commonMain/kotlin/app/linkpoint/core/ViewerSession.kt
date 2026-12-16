@@ -243,7 +243,9 @@ class ViewerSession(
      * its join/leave functions; see docs/VOICE-SIGNALING.md.
      */
     val voice: app.linkpoint.core.voice.VoiceController =
-        app.linkpoint.core.voice.VoiceController(http, scope) { _capabilities.value }
+        app.linkpoint.core.voice.VoiceController(http, scope) { _capabilities.value }.apply {
+            language = ::resolvedLanguage
+        }
 
     /** Per-agent appearance + animation state (AV-3), fed by the AvatarAppearance/AvatarAnimation messages. */
     val appearances = app.linkpoint.core.scene.AvatarAppearanceStore { selfId }
@@ -1097,7 +1099,9 @@ class ViewerSession(
             // Go back to listening to the old simulator, if there was one.
             circuit = previous
             circuitJobs = if (previous != null) mutableListOf(scope.launch(start = CoroutineStart.UNDISPATCHED) { previous.messages.collect { onMessage(it) } }) else mutableListOf()
-            throw HttpException("The simulator did not complete the handshake in ${timeoutMs / 1000.0} seconds".replace(".0 ", " "))
+            val seconds = (timeoutMs / 1000.0).toString().removeSuffix(".0")
+            val localized = LocalizedMessage.of(StringKeys.SESSION_HANDSHAKE_TIMEOUT, "seconds" to seconds)
+            throw HttpException(t(localized), localized = localized)
         }
         previous?.close()
         currentSimIp = ip
@@ -1152,7 +1156,9 @@ class ViewerSession(
                 throw e
             } catch (e: Exception) {
                 capsSettled.complete(Unit)
-                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CAPS_UNREACHABLE, mapOf("reason" to (e.message ?: "")))))
+                val reason = (e as? HttpException)?.localized?.let { t(it) }
+                    ?: (e.message ?: "")
+                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CAPS_UNREACHABLE, mapOf("reason" to reason))))
             }
         }
     }
@@ -1240,12 +1246,12 @@ class ViewerSession(
 
     private suspend fun handleEventQueueExit(seed: String, exit: EventQueueExit) {
         if (exit is EventQueueExit.Cancelled) return
-        val exitMessage = when (exit) {
-            is EventQueueExit.Expired -> exit.message
-            is EventQueueExit.TransientFailure -> exit.message
+        val (exitMessage, exitError) = when (exit) {
+            is EventQueueExit.Expired -> exit.message to exit.error
+            is EventQueueExit.TransientFailure -> exit.message to exit.error
             EventQueueExit.Cancelled -> return
         }
-        _notices.tryEmit(ViewerNotice.Error(exitMessage))
+        _notices.tryEmit(ViewerNotice.Error(t(exitError.localized)))
         if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT || _state.value == ConnectionState.DISCONNECTED) {
             return
         }
@@ -1454,8 +1460,9 @@ class ViewerSession(
                         retriedAt = clock(); awaitingRetryStart = true
                         circuit?.send(retry)
                     } else {
-                        failTeleportSession(ex.message ?: "Teleport failed")
-                        _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (ex.message ?: "")))))
+                        val reason = (ex as? HttpException)?.localized?.let { t(it) } ?: ex.message
+                        failTeleportSession(reason ?: t(StringKeys.SESSION_TELEPORT_FAILED_GENERIC))
+                        _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (reason ?: "")))))
                     }
                 }
             }
@@ -1482,7 +1489,7 @@ class ViewerSession(
             }
             "ChatterBoxInvitation" -> {
                 groupStore.applyInvitation(e.body)?.let { invite ->
-                    system("${invite.fromName} invited you to a chat session")
+                    system(t(StringKeys.CHAT_SESSION_INVITED, mapOf("name" to invite.fromName)))
                 }
             }
             "ForceCloseChatterBoxSession" -> {
@@ -1646,7 +1653,9 @@ class ViewerSession(
             is Incoming.FriendshipTerminated -> {
                 val ex = _friends.value.firstOrNull { it.id == m.otherId }
                 _friends.update { list -> list.filterNot { it.id == m.otherId } }
-                if (ex != null) system("${ex.name ?: "A friend"} removed you as a friend")
+                if (ex != null) {
+                    system(t(StringKeys.FRIENDS_REMOVED_YOU, mapOf("name" to (ex.name ?: t(StringKeys.FRIENDS_UNKNOWN_FRIEND)))))
+                }
             }
             is Incoming.FriendRightsChanged -> applyFriendRights(m)
             is Incoming.UuidNames -> {
@@ -1843,23 +1852,24 @@ class ViewerSession(
             is Incoming.GroupNoticesList -> groupStore.applyNoticesList(m.groupId, m.entries)
             is Incoming.GroupProfileReply -> groupStore.applyProfile(m.profile)
             is Incoming.GroupCreated -> system(
-                if (m.success) (m.message.ifBlank { "Group created" })
-                else "Group creation failed: ${m.message.ifBlank { "the grid refused" }}",
+                if (m.success) (m.message.ifBlank { t(StringKeys.GROUPS_CREATED) })
+                else if (m.message.isNotBlank()) t(StringKeys.GROUPS_CREATE_FAILED_REASON, mapOf("reason" to m.message))
+                else t(StringKeys.GROUPS_CREATE_FAILED),
             )
             is Incoming.GroupJoined -> if (m.success) {
-                system("You joined the group")
+                system(t(StringKeys.GROUPS_JOINED))
             } else {
-                system("The group join was refused")
+                system(t(StringKeys.GROUPS_JOIN_REFUSED))
             }
-            is Incoming.GroupMemberEjected -> system(if (m.success) "Group member ejected" else "The ejection was refused")
+            is Incoming.GroupMemberEjected -> system(t(if (m.success) StringKeys.GROUPS_MEMBER_EJECTED else StringKeys.GROUPS_EJECT_REFUSED))
             is Incoming.GroupLeft -> if (m.success) {
                 _groups.update { list -> list.filterNot { it.id == m.groupId } }
                 groupStore.forgetSession(m.groupId)
-                system("You left the group")
+                system(t(StringKeys.GROUPS_LEFT))
             } else {
-                system("Leaving the group was refused")
+                system(t(StringKeys.GROUPS_LEAVE_REFUSED))
             }
-            is Incoming.GroupInviteResponse -> system("Group invitation sent")
+            is Incoming.GroupInviteResponse -> system(t(StringKeys.GROUPS_INVITE_SENT))
             is Incoming.GroupMembersData -> groupStore.applyMembers(m.groupId, m.members)
             is Incoming.GroupRolesData -> groupStore.applyRoles(m.groupId, m.roles)
             is Incoming.GroupTitlesData -> groupStore.applyTitleChoices(m.groupId, m.titles)
@@ -1979,7 +1989,8 @@ class ViewerSession(
                     // offer silently and it never surfaces.
                     val haystack = MessageHaystack(m.fromName, text, MessageHaystack.parseOfferRegion(text), from, MessageSourceType.OFFER)
                     if (!maybeAutoAnswerOffer(offer, haystack)) {
-                        system("${m.fromName} offered you an item: $text")
+                        val header = t(StringKeys.INVENTORY_OFFER_RECEIVED, mapOf("name" to m.fromName))
+                        system(if (text.isNotBlank()) "$header: $text" else header)
                         _offers.update { it + offer }
                     }
                 }
@@ -2001,7 +2012,7 @@ class ViewerSession(
                     val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.INVITE)
                     if (!maybeAutoAnswerOffer(offer, haystack)) {
                         _offers.update { it + offer }
-                        system("${m.fromName} invited you to a group: $text")
+                        system(t(StringKeys.GROUPS_INVITE_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
                     }
                 }
             }
@@ -2014,7 +2025,7 @@ class ViewerSession(
                 val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.LOAD_URL)
                 if (!maybeAutoAnswerLoadUrl(offer, haystack)) {
                     _offers.update { it + offer }
-                    system("${m.fromName} sent a web page offer: $text")
+                    system(t(StringKeys.NOTICES_WEB_PAGE_OFFER_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
                 }
             }
             // A message box (1) is display-only — the protocol has no
@@ -2023,7 +2034,7 @@ class ViewerSession(
             1 -> system(text)
             // GroupVote (7) is a proposal/vote notification from a group —
             // not a group notice (those are dialogs 32/37, below).
-            7 -> system("Group vote from ${m.fromName}: $text")
+            7 -> system(t(StringKeys.GROUPS_VOTE_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
             // A group session start (15): the session id is the group id.
             // A cardless/conference start (16) registers its session the
             // same way; neither carries chat text of its own.
@@ -2051,7 +2062,8 @@ class ViewerSession(
                 // silently and it never surfaces.
                 val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.TP_LURE)
                 if (!maybeAutoAnswerOffer(offer, haystack)) {
-                    system("${m.fromName} offered you a teleport: $text")
+                    val header = t(StringKeys.TELEPORT_OFFER_RECEIVED, mapOf("name" to m.fromName))
+                    system(if (text.isNotBlank()) "$header: $text" else header)
                     _offers.update { it + offer }
                 }
             }
@@ -2062,12 +2074,12 @@ class ViewerSession(
             32 -> app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { notice ->
                 groupStore.applyNotice(notice)
                 val groupName = _groups.value.firstOrNull { it.id == notice.groupId }?.name ?: m.fromName
-                system("Group notice from $groupName: ${notice.subject}")
+                system(t(StringKeys.GROUPS_NOTICE_RECEIVED, mapOf("name" to groupName, "subject" to notice.subject)))
                 maybeAutoAnswerGroupNotice(notice, groupName)
             }
             37 -> app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { groupStore.applyNotice(it) }
             39 -> {
-                system("${m.fromName} accepted your friendship offer")
+                system(t(StringKeys.FRIENDS_OFFER_ACCEPTED, mapOf("name" to m.fromName)))
                 // A fresh friendship starts with see-online granted both
                 // ways and the friend online (LibreMetaverse's accept arm;
                 // OpenSim stores CanSeeOnline both ways at creation).
@@ -2078,14 +2090,14 @@ class ViewerSession(
                 }
                 nameStore.put(app.linkpoint.core.names.AgentName.fromFullName(from, m.fromName))
             }
-            40 -> system("${m.fromName} declined your friendship offer")
+            40 -> system(t(StringKeys.FRIENDS_OFFER_DECLINED, mapOf("name" to m.fromName)))
             38 -> {
                 val offer = PendingOffer.Friend(m.sessionId, from, m.fromName, text)
                 // Omnifilter (U-65): a matching rule answers the
                 // friendship offer silently and it never surfaces.
                 val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.FRIENDSHIP)
                 if (!maybeAutoAnswerOffer(offer, haystack)) {
-                    system("${m.fromName} sent a friendship offer: $text")
+                    system(t(StringKeys.FRIENDS_OFFER_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
                     _offers.update { it + offer }
                 }
             }
@@ -2212,10 +2224,10 @@ class ViewerSession(
     /** Ask [toId] to be friends. The answer arrives later as a friendship accepted/declined message. */
     fun sendFriendRequest(toId: Uuid, message: String = "Would you like to be my friend?") {
         requireConnected()
-        require(toId != agentId) { "You cannot befriend yourself" }
+        require(toId != agentId) { t(StringKeys.FRIENDS_CANNOT_BEFRIEND_SELF) }
         // The transaction id of a friendship offer is carried in the IM session id field.
         circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, message.trim(), dialog = 38, sessionIdForIm = Uuid.random()))
-        system("Friend request sent")
+        system(t(StringKeys.FRIENDS_REQUEST_SENT))
     }
 
     /**
@@ -2233,7 +2245,7 @@ class ViewerSession(
         val ex = _friends.value.first { it.id == friendId }
         _friends.update { list -> list.filterNot { it.id == friendId } }
         circuit!!.send(Messages.terminateFriendship(agentId, sessionId, friendId))
-        system("You removed ${ex.name ?: "a friend"} as a friend")
+        system(t(StringKeys.FRIENDS_YOU_REMOVED, mapOf("name" to (ex.name ?: t(StringKeys.FRIENDS_A_FRIEND)))))
     }
 
     /**
@@ -2661,14 +2673,20 @@ class ViewerSession(
     private fun t(key: String, vars: Map<String, String> = emptyMap()): String =
         StringsTable.text(key, resolvedLanguage(), vars)
 
+    private fun t(message: LocalizedMessage): String =
+        StringsTable.text(message, resolvedLanguage())
+
     /** Replaces the language preference (per-account preference; the shell persists it). */
     fun updateLanguagePreference(preference: LanguagePreference) {
+        val oldPreference = _languagePreference.value
         val oldResolved = resolvedLanguage()
         val newResolved = LanguageResolver.resolve(preference.language, systemLanguage())
+        val languageChanged = newResolved != oldResolved
+        val publicChanged = preference.languageIsPublic != oldPreference.languageIsPublic
         _languagePreference.value =
-            if (newResolved != oldResolved) preference.copy(purgeCacheOnNextStartup = true)
+            if (languageChanged) preference.copy(purgeCacheOnNextStartup = true)
             else preference
-        if (newResolved != oldResolved) scope.launch { updateAgentLanguage() }
+        if (languageChanged || publicChanged) scope.launch { updateAgentLanguage() }
     }
 
     /** Loads the language preference from the shell's per-account file text (null/blank = defaults). */
@@ -3432,9 +3450,9 @@ class ViewerSession(
     /** The offerTeleport core (U-65): CmdLine's `offertp` reports in its own words, so it suppresses this one. */
     private fun offerTeleportInternal(toId: Uuid, message: String, report: Boolean) {
         requireConnected()
-        require(toId != agentId) { "You cannot offer a teleport to yourself" }
+        require(toId != agentId) { t(StringKeys.TELEPORT_CANNOT_OFFER_SELF) }
         circuit!!.send(Messages.startLure(agentId, sessionId, toId, message.trim()))
-        if (report) system("Teleport offer sent")
+        if (report) system(t(StringKeys.TELEPORT_OFFER_SENT))
     }
 
     private fun applyCoarse(c: Incoming.CoarseLocations) {
@@ -6398,10 +6416,10 @@ class ViewerSession(
 
     /** Teleports to [x]/[y]/[z] in the current region, reporting the outcome as a CmdLine result. */
     private suspend fun teleportHere(x: Float, y: Float, z: Float, successReport: String): CmdLineResult {
-        val region = currentRegionName() ?: return CmdLineResult.Consumed("Unknown region")
+        val region = currentRegionName() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_REGION))
         return runCatching { teleport(region, x, y, z) }.fold(
             onSuccess = { CmdLineResult.Consumed(successReport) },
-            onFailure = { CmdLineResult.Consumed("Teleport failed: ${it.message}") },
+            onFailure = { CmdLineResult.Consumed(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (it.message ?: "")))) },
         )
     }
 
@@ -6448,70 +6466,82 @@ class ViewerSession(
         val command = settings.commandForWord(word) ?: return CmdLineResult.NotACommand
         val args = CmdLine.argsAfter(trimmed)
         val connected = _state.value == ConnectionState.CONNECTED
-        fun notConnected(): CmdLineResult = CmdLineResult.Consumed("Not connected to Second Life")
+        fun notConnected(): CmdLineResult = CmdLineResult.Consumed(t(StringKeys.CMD_NOT_CONNECTED))
         return when (command) {
             CmdLine.Command.TELEPORT_POSITION -> {
                 if (!connected) return notConnected()
-                val pos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
-                val parsed = CmdLine.parsePosition(args) ?: return CmdLineResult.Consumed("Usage: $word <x> <y> [z]")
+                val pos = currentPosition() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_POSITION))
+                val parsed = CmdLine.parsePosition(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_TP_POS, mapOf("word" to word)))
                 val z = if (parsed.third.isNaN()) pos.z else parsed.third
-                teleportHere(parsed.first, parsed.second, z, "Teleporting to ${currentRegionName()} (${parsed.first}, ${parsed.second}, $z)")
+                teleportHere(
+                    parsed.first, parsed.second, z,
+                    t(
+                        StringKeys.CMD_TELEPORTING_TO_COORDS,
+                        mapOf(
+                            "region" to (currentRegionName() ?: ""),
+                            "x" to parsed.first.toString(),
+                            "y" to parsed.second.toString(),
+                            "z" to z.toString(),
+                        ),
+                    ),
+                )
             }
             CmdLine.Command.TELEPORT_HEIGHT -> {
                 if (!connected) return notConnected()
-                val pos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
-                val z = args.toFloatOrNull() ?: return CmdLineResult.Consumed("Usage: $word <height>")
-                teleportHere(pos.x, pos.y, z, "Teleporting to height $z")
+                val pos = currentPosition() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_POSITION))
+                val z = args.toFloatOrNull() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_TP_HEIGHT, mapOf("word" to word)))
+                teleportHere(pos.x, pos.y, z, t(StringKeys.CMD_TELEPORTING_TO_HEIGHT, mapOf("z" to z.toString())))
             }
             CmdLine.Command.TELEPORT_GROUND -> {
                 if (!connected) return notConnected()
-                val pos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
-                val ground = heightmap.at(pos.x, pos.y) ?: return CmdLineResult.Consumed("Ground height unknown here — the terrain has not arrived yet")
-                teleportHere(pos.x, pos.y, ground, "Teleporting to the ground ($ground m)")
+                val pos = currentPosition() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_POSITION))
+                val ground = heightmap.at(pos.x, pos.y) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_GROUND_HEIGHT_UNKNOWN))
+                teleportHere(pos.x, pos.y, ground, t(StringKeys.CMD_TELEPORTING_TO_GROUND, mapOf("z" to ground.toString())))
             }
             CmdLine.Command.TELEPORT_HOME -> {
                 if (!connected) return notConnected()
                 runCatching { teleportHome() }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Teleporting home") },
-                    onFailure = { CmdLineResult.Consumed("Teleport failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORTING_HOME)) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
             CmdLine.Command.TELEPORT_REGION -> {
                 if (!connected) return notConnected()
-                if (args.isBlank()) return CmdLineResult.Consumed("Usage: $word <region name>")
+                if (args.isBlank()) return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_TP_REGION, mapOf("word" to word)))
                 runCatching { teleport(args) }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Teleporting to $args") },
-                    onFailure = { CmdLineResult.Consumed("Teleport failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORTING_TO_REGION, mapOf("region" to args))) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
             CmdLine.Command.DRAW_DISTANCE -> {
-                if (args.isBlank()) return CmdLineResult.Consumed("Draw distance ${drawDistanceMeters()} m")
-                val value = args.toFloatOrNull() ?: return CmdLineResult.Consumed("Usage: $word [metres] (or +n / -n for relative)")
+                if (args.isBlank()) return CmdLineResult.Consumed(t(StringKeys.CMD_DRAW_DISTANCE, mapOf("meters" to drawDistanceMeters().toString())))
+                val value = args.toFloatOrNull() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_DRAW_DISTANCE, mapOf("word" to word)))
                 val target = if (args.startsWith("+") || args.startsWith("-")) drawDistanceMeters() + value else value
-                CmdLineResult.Consumed("Draw distance ${setDrawDistance(target)} m")
+                CmdLineResult.Consumed(t(StringKeys.CMD_DRAW_DISTANCE, mapOf("meters" to setDrawDistance(target).toString())))
             }
             CmdLine.Command.UUID_TO_NAME -> {
                 if (!connected) return notConnected()
                 val id = runCatching { Uuid.fromString(args) }.getOrNull()
-                    ?: return CmdLineResult.Consumed("Usage: $word <uuid>")
+                    ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_UUID, mapOf("word" to word)))
                 val name = resolveNames(listOf(id))[id]
                     ?.let { "${it.firstName} ${it.lastName}".trim() }
                     ?.takeIf { it.isNotEmpty() }
-                CmdLineResult.Consumed(name ?: "No name found for $id")
+                CmdLineResult.Consumed(name ?: t(StringKeys.CMD_NO_NAME_FOR_ID, mapOf("id" to id.toString())))
             }
             CmdLine.Command.OFFER_TELEPORT -> {
                 if (!connected) return notConnected()
                 val target = findNearbyByPartialName(args) ?: return CmdLineResult.Consumed(
-                    if (args.isBlank()) "Usage: $word <partial name>" else "No one nearby named '$args'",
+                    if (args.isBlank()) t(StringKeys.CMD_USAGE_PARTIAL_NAME, mapOf("word" to word))
+                    else t(StringKeys.CMD_NO_ONE_NEARBY, mapOf("name" to args)),
                 )
                 runCatching { offerTeleportInternal(target.id, "Join me", report = false) }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Teleport offer sent to ${target.name ?: target.id}") },
-                    onFailure = { CmdLineResult.Consumed("Teleport offer failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORT_OFFER_SENT_TO, mapOf("target" to (target.name ?: target.id.toString())))) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORT_OFFER_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
             CmdLine.Command.CALC -> {
-                val value = CmdLine.evaluateCalc(args) ?: return CmdLineResult.Consumed("Cannot calculate '$args'")
-                CmdLineResult.Consumed("calc: $args = ${CmdLine.formatNumber(value)}")
+                val value = CmdLine.evaluateCalc(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_CANNOT_CALCULATE, mapOf("expr" to args)))
+                CmdLineResult.Consumed(t(StringKeys.CMD_CALC_RESULT, mapOf("expr" to args, "value" to CmdLine.formatNumber(value))))
             }
             CmdLine.Command.CAMERA_COPY -> {
                 val state = _cameraState.value
@@ -6521,8 +6551,8 @@ class ViewerSession(
                 ))
             }
             CmdLine.Command.CAMERA_PASTE -> {
-                val spec = CmdLine.parseCameraSpec(args) ?: return CmdLineResult.Consumed("Usage: $word <x,y,z|x,y,z|roll>")
-                val avatarPos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
+                val spec = CmdLine.parseCameraSpec(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_CAMERA_PASTE, mapOf("word" to word)))
+                val avatarPos = currentPosition() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_POSITION))
                 // Invert U-61's resolve: focus offset = yaw^-1 * (focus - avatar),
                 // camera offset = yaw^-1 * (position - focus), at zoom 1 / scale 1.
                 // Roll is applied onto the resolved preset (U-66, D66.15 —
@@ -6544,70 +6574,90 @@ class ViewerSession(
                 saveCameraPreset(preset)
                 applyCameraPreset("CmdLine")
                 if (spec.roll != 0f) _cameraState.value = _cameraState.value.withRoll(spec.roll)
-                CmdLineResult.Consumed("Camera set to $args")
+                CmdLineResult.Consumed(t(StringKeys.CMD_CAMERA_SET, mapOf("spec" to args)))
             }
             CmdLine.Command.DICE -> {
-                val (dice, faces) = CmdLine.parseDice(args) ?: return CmdLineResult.Consumed("Usage: $word [dice] [faces] (default 1d6)")
+                val (dice, faces) = CmdLine.parseDice(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_DICE, mapOf("word" to word)))
                 val rolls = List(dice) { kotlin.random.Random.Default.nextInt(1, faces + 1) }
-                CmdLineResult.Consumed("Rolled ${dice}d$faces: ${rolls.joinToString(" + ")} = ${rolls.sum()}")
+                CmdLineResult.Consumed(
+                    t(
+                        StringKeys.CMD_ROLLED_DICE,
+                        mapOf(
+                            "dice" to dice.toString(),
+                            "faces" to faces.toString(),
+                            "rolls" to rolls.joinToString(" + "),
+                            "total" to rolls.sum().toString(),
+                        ),
+                    ),
+                )
             }
             CmdLine.Command.BANDWIDTH -> {
-                if (args.isBlank()) return CmdLineResult.Consumed("Bandwidth ${bandwidthKbps()} KBPS")
-                val kbps = args.toIntOrNull() ?: return CmdLineResult.Consumed("Usage: $word [kbps]")
-                CmdLineResult.Consumed("Bandwidth ${setBandwidthKbps(kbps)} KBPS")
+                if (args.isBlank()) return CmdLineResult.Consumed(t(StringKeys.CMD_BANDWIDTH, mapOf("kbps" to bandwidthKbps().toString())))
+                val kbps = args.toIntOrNull() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_BANDWIDTH, mapOf("word" to word)))
+                CmdLineResult.Consumed(t(StringKeys.CMD_BANDWIDTH, mapOf("kbps" to setBandwidthKbps(kbps).toString())))
             }
             CmdLine.Command.ANIMATION_OVERRIDE -> {
                 when (args.lowercase()) {
                     "on" -> {
                         setAnimationOverrideEnabled(true)
-                        CmdLineResult.Consumed("Animation override on")
+                        CmdLineResult.Consumed(t(StringKeys.CMD_AO_ON))
                     }
                     "off" -> {
                         setAnimationOverrideEnabled(false)
-                        CmdLineResult.Consumed("Animation override off")
+                        CmdLineResult.Consumed(t(StringKeys.CMD_AO_OFF))
                     }
-                    "sit" -> CmdLineResult.Consumed("AO sit is not supported in core yet")
-                    else -> CmdLineResult.Consumed("Usage: $word on|off")
+                    "sit" -> CmdLineResult.Consumed(t(StringKeys.CMD_AO_SIT_UNAVAILABLE))
+                    else -> CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_AO, mapOf("word" to word)))
                 }
             }
             CmdLine.Command.CLEAR_CHAT -> {
                 clearChat()
-                CmdLineResult.Consumed("Chat cleared")
+                CmdLineResult.Consumed(t(StringKeys.CMD_CHAT_CLEARED))
             }
             CmdLine.Command.TELEPORT_TO_CAMERA -> {
                 if (!connected) return notConnected()
                 val cam = _cameraState.value.position
-                teleportHere(cam.x, cam.y, cam.z, "Teleporting to camera (${cam.x}, ${cam.y}, ${cam.z})")
+                teleportHere(
+                    cam.x, cam.y, cam.z,
+                    t(
+                        StringKeys.CMD_TELEPORTING_TO_CAMERA,
+                        mapOf("x" to cam.x.toString(), "y" to cam.y.toString(), "z" to cam.z.toString()),
+                    ),
+                )
             }
             CmdLine.Command.TELEPORT_TO_PERSON -> {
                 if (!connected) return notConnected()
                 val target = findNearbyByPartialName(args) ?: return CmdLineResult.Consumed(
-                    if (args.isBlank()) "Usage: $word <partial name>" else "No one nearby named '$args'",
+                    if (args.isBlank()) t(StringKeys.CMD_USAGE_PARTIAL_NAME, mapOf("word" to word))
+                    else t(StringKeys.CMD_NO_ONE_NEARBY, mapOf("name" to args)),
                 )
-                teleportHere(target.x.toFloat(), target.y.toFloat(), target.z.toFloat(), "Teleporting to ${target.name ?: target.id}")
+                teleportHere(
+                    target.x.toFloat(), target.y.toFloat(), target.z.toFloat(),
+                    t(StringKeys.CMD_TELEPORTING_TO_PERSON, mapOf("target" to (target.name ?: target.id.toString()))),
+                )
             }
             CmdLine.Command.TOUCH -> {
                 if (!connected) return notConnected()
                 val id = runCatching { Uuid.fromString(args) }.getOrNull()
-                    ?: return CmdLineResult.Consumed("Usage: $word <uuid>")
-                val obj = scene.findByFullId(id) ?: return CmdLineResult.Consumed("No object $id in view")
+                    ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_UUID, mapOf("word" to word)))
+                val obj = scene.findByFullId(id) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_NO_OBJECT_IN_VIEW, mapOf("id" to id.toString())))
                 runCatching { touchObject(obj.localId) }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Touched $id") },
-                    onFailure = { CmdLineResult.Consumed("Touch failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TOUCHED, mapOf("id" to id.toString()))) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_TOUCH_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
             CmdLine.Command.SIT_ON -> {
                 if (!connected) return notConnected()
                 runCatching { sitOnGround() }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Sitting on the ground") },
-                    onFailure = { CmdLineResult.Consumed("Sit failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_SITTING_ON_GROUND)) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_SIT_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
             CmdLine.Command.STAND_UP -> {
                 if (!connected) return notConnected()
                 runCatching { standUp() }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Standing up") },
-                    onFailure = { CmdLineResult.Consumed("Stand failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_STANDING_UP)) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_STAND_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
         }
