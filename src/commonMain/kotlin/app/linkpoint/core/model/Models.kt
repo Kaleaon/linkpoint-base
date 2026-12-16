@@ -100,7 +100,21 @@ data class RegionInfo(
 /** Terrain texturing parameters from the region handshake. */
 class TerrainInfo(val detailTextureIds: List<Uuid>, val startHeights: FloatArray, val heightRanges: FloatArray)
 
-enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED, LOGGING_OUT }
+enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED, RECOVERING, LOGGING_OUT }
+
+/** Lifecycle phase of automatic session recovery, aligned with the shell recovery state machine. */
+enum class RecoveryPhase { IDLE, DETECTING, RECONNECTING, RECOVERED, FAILED }
+
+/** Read-only snapshot of session recovery progress exposed to platform shells. */
+data class SessionRecoveryState(
+    val phase: RecoveryPhase = RecoveryPhase.IDLE,
+    val attempts: Int = 0,
+    val maxRetries: Int = 0,
+    val isOnline: Boolean = true,
+    val message: String? = null,
+    val activeError: app.linkpoint.core.net.DiagnosticError? = null,
+    val canRetry: Boolean = false,
+)
 
 sealed class ViewerNotice {
     data class Teleport(val text: String) : ViewerNotice()
