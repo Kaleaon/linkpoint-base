@@ -3,7 +3,6 @@ package app.linkpoint.core.scene
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * Pose-aware skinning bounds (design §14 U-31, core side): the §6 performance

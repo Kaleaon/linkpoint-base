@@ -5,7 +5,6 @@ package app.linkpoint.core.net
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.cinterop.ByteVar
-import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.UIntVar
@@ -110,7 +109,7 @@ import platform.windows.GetLastError
  * sandbox, and WinHTTP has no loopback behaviour to emulate on
  * Linux. See the step-7 landing note in docs/HTTP-SEAM-DESIGN.md.
  */
-class WinHttpClient : Http {
+class WinHttpClient : BaseHttp() {
     private data class HostPort(val host: String, val port: Int)
 
     private class ConnectEntry(
@@ -121,24 +120,6 @@ class WinHttpClient : Http {
 
     private val connectLock = SynchronizedObject()
     private val connectCache = LinkedHashMap<HostPort, ConnectEntry>()
-
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "GET", null, null, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
-
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
-        exchange(url, "GET", null, null, headers, timeoutMs, maxResponseBytes)
-
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "POST", body, contentType, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
-
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
-        exchange(url, "POST", body, contentType, headers, timeoutMs, maxResponseBytes)
-
-    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
-
-    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers, timeoutMs, maxResponseBytes)
 
     /**
      * Checks out a cached `WinHttpConnect` handle for `(host, port)`
@@ -209,16 +190,11 @@ class WinHttpClient : Http {
             WinHttpCloseHandle(handleToClose)
         }
     }
-
     /** [body] == null sends no body; the verb is [method], passed verbatim to WinHttpOpenRequest (U-22). */
-    private suspend fun exchange(
-        url: String, method: String, body: ByteArray?, contentType: String?, headers: Map<String, String>,
+    override suspend fun execute(
+        method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>,
         timeoutMs: Int, maxResponseBytes: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
-        HttpValidation.validateRequest(url, method, headers, contentType)
-        require(maxResponseBytes > 0) {
-            "maxResponseBytes must be positive, was $maxResponseBytes"
-        }
         val session = WinHttpSession.handle
             ?: throw HttpException("WinHTTP session could not be opened")
         val cracked = crackUrl(url)

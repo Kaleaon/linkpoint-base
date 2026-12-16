@@ -2,12 +2,9 @@
 
 package app.linkpoint.core.net
 
-import kotlinx.cinterop.ByteVar
-import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
-import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
@@ -111,33 +108,11 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
  * design's step-5 verification) is still owed on a real device /
  * simulator session.
  */
-class CFNetworkHttp : Http {
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "GET", null, null, headers, Http.DEFAULT_MAX_RESPONSE_BYTES)
-
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
-        exchange(url, "GET", null, null, headers, maxResponseBytes)
-
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, "POST", body, contentType, headers, Http.DEFAULT_MAX_RESPONSE_BYTES)
-
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
-        exchange(url, "POST", body, contentType, headers, maxResponseBytes)
-
-    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers, Http.DEFAULT_MAX_RESPONSE_BYTES)
-
-    override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int) =
-        exchange(url, method.uppercase(), body, contentType, headers, maxResponseBytes)
-
-    private suspend fun exchange(
-        url: String, method: String, body: ByteArray?, contentType: String?,
-        headers: Map<String, String>, maxResponseBytes: Int,
+class CFNetworkHttp : BaseHttp() {
+    override suspend fun execute(
+        method: String, url: String, body: ByteArray?, contentType: String?,
+        headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int,
     ): HttpResponse = withContext(Dispatchers.IO) {
-        HttpValidation.validateRequest(url, method, headers, contentType)
-        require(maxResponseBytes > 0) {
-            "maxResponseBytes must be positive, was $maxResponseBytes"
-        }
         var currentUrl = url
         var currentMethod = method
         var currentBody = body

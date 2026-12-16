@@ -100,6 +100,13 @@ private const val MAX_PROPERTIES_IN_FLIGHT = 762
 private val SALE_TYPE_NAMES = listOf("not", "orig", "copy", "cntn")
 
 
+/** Maximum consecutive EventQueue 404/failure recovery cycles before giving up. */
+private const val MAX_EVENT_QUEUE_RECOVERIES = 3
+
+/** Default retry budget for capability refetch and circuit recovery. */
+private const val CAPS_RECOVERY_MAX_RETRIES = 3
+private const val CIRCUIT_RECOVERY_MAX_RETRIES = 2
+
 class ViewerSession(
     private val http: Http,
     private val scope: CoroutineScope,
@@ -111,10 +118,15 @@ class ViewerSession(
     private val complexityDebounceMs: Long = 250L,
     private val complexityMaxWaitMs: Long = 1_000L,
     private val complexityDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    val networkMonitor: NetworkMonitor = BasicNetworkMonitor(),
+    val errorRecoveryManager: ErrorRecoveryManager = ErrorRecoveryManager(networkMonitor, scope),
 ) {
     private val ids = atomic(1L)
     private val _state = MutableStateFlow(ConnectionState.DISCONNECTED)
     val state: StateFlow<ConnectionState> = _state
+    private val _recoveryState = MutableStateFlow(SessionRecoveryState(isOnline = networkMonitor.isOnline.value))
+    /** Read-only session recovery state exposed to platform shells. */
+    val recoveryState: StateFlow<SessionRecoveryState> = _recoveryState.asStateFlow()
     private val _chat = MutableStateFlow<List<ChatEntry>>(emptyList())
     val chat: StateFlow<List<ChatEntry>> = _chat
     private val _friends = MutableStateFlow<List<Friend>>(emptyList())
@@ -736,6 +748,10 @@ class ViewerSession(
 
     suspend fun connect(result: LoginResult) {
         check(_state.value == ConnectionState.DISCONNECTED) { "Already connected" }
+        intentionalLogout = false
+        errorRecoveryManager.cancelPendingTasks(clearExhausted = true)
+        errorRecoveryManager.clearActiveError()
+        _recoveryState.value = SessionRecoveryState(isOnline = networkMonitor.isOnline.value)
         _state.value = ConnectionState.CONNECTING
         _chat.value = emptyList(); _filterLog.value = emptyList(); drawDistanceOverrideMeters = null; bandwidthKbps = defaultBandwidthKbps(); _region.value = null; _balance.value = null; scene.clear(); particleScene.clear(); grassScene.clear(); heightmap.clear(); appearances.clear(); attachments.clear(); animesh.clear(); macros.clear(); animationPlayer.clear(); poser.clear(); legacyPoseAnimation = null; animationAssets.clear(); materialFetcher.clear(); meshFetcher.clear(); gestureFetcher.clear(); ownAnimations.clear(); materialWriter.clear(); _materialUpdatesPending.value = 0; _materialFlushNeeded.value = false; unknownStreamingMethodsSeen = 0; ownAppearance.onDisconnected(); gameControl.clear(); _gameControlEnabled.value = false; _gameControlActions.value = GameControlActions(); _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE; directorMachine.reset(); _directorTrack.value = null; _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE; directorTicker?.cancel(); directorTicker = null
         cancelComplexityWorker()
@@ -774,6 +790,18 @@ class ViewerSession(
             jobs += scope.launch { agentUpdateLoop() }
             jobs += scope.launch { watchdog() }
             jobs += scope.launch { animationOverrideTickLoop() }
+            jobs += scope.launch {
+                networkMonitor.isOnline.collect { online ->
+                    _recoveryState.update { cur ->
+                        val msg = if (!online && (cur.phase == RecoveryPhase.DETECTING || cur.phase == RecoveryPhase.RECONNECTING)) {
+                            t(StringKeys.SESSION_RECOVERY_WAITING_NETWORK)
+                        } else {
+                            cur.message
+                        }
+                        cur.copy(isOnline = online, message = msg)
+                    }
+                }
+            }
             requestNames(_friends.value.map { it.id })
             circuit?.send(Messages.moneyBalanceRequest(agentId, sessionId))
             circuit?.send(Messages.muteListRequest(agentId, sessionId))
@@ -1051,6 +1079,11 @@ class ViewerSession(
             throw HttpException("The simulator did not complete the handshake in ${timeoutMs / 1000.0} seconds".replace(".0 ", " "))
         }
         previous?.close()
+        currentSimIp = ip
+        currentSimPort = port
+        currentCircuitCode = code
+        currentSeedCapability = seedCapability
+        consecutiveEventQueueRecoveries = 0
         teleportAskedAt = 0
         arrivedAt = clock()
         // Teleport / region change (llagent.cpp:5719): re-assert the Always animations in full.
@@ -1062,6 +1095,13 @@ class ViewerSession(
     }
 
     private var capsJob: Job? = null
+    private var eventQueueJob: Job? = null
+    @Volatile private var currentSimIp: String = ""
+    @Volatile private var currentSimPort: Int = 0
+    @Volatile private var currentCircuitCode: Int = 0
+    @Volatile private var currentSeedCapability: String = ""
+    @Volatile private var consecutiveEventQueueRecoveries: Int = 0
+    @Volatile private var intentionalLogout: Boolean = false
 
     /**
      * Completed when the current region's capability fetch has settled
@@ -1076,6 +1116,8 @@ class ViewerSession(
 
     private fun startCaps(seed: String) {
         capsJob?.cancel()
+        eventQueueJob?.cancel()
+        currentSeedCapability = seed
         if (seed.isBlank()) {
             capsSettled.complete(Unit)
             return
@@ -1083,51 +1125,7 @@ class ViewerSession(
         capsJob = scope.launch {
             try {
                 val seedResult = Caps.fetchWithFeatures(http, seed)
-                val caps = seedResult.caps
-                _capabilities.value = caps
-                capsSettled.complete(Unit)
-                // Voice and game-control gates: resolve SimulatorFeatures once per
-                // region entry (inline from seed or a single GET to the cap URL)
-                // and pass the map to both gates without extra seed POSTs.
-                // Fails closed — a region that never answers leaves game-control
-                // shut and voice availability Unknown.
-                launch {
-                    _gameControlEnabled.value = false
-                    val features = Caps.fetchSimulatorFeatures(http, seedResult)
-                    _gameControlEnabled.value = GameControlGate.isEnabled(features)
-                    voice.onRegionEntered(seed, prefetchedFeatures = features, featuresKnown = true)
-                }
-                // UI language (U-63): the grid learns the agent language
-                // after login / region change, per LLAgentLanguage::update.
-                // No-op when the region does not offer the cap.
-                launch { updateAgentLanguage() }
-                // AvatarRenderInfo loop (U-57): the region reports avatar
-                // weights (GET every 15 s) and this viewer reports its
-                // own (POST every 60 s + 2 s per avatar). Only when the
-                // region offers the cap — OpenSim 0.9.3.0 does not, so
-                // the loop never starts there. A region change cancels
-                // the caps job, which cancels the loop with it.
-                caps["AvatarRenderInfo"]?.let { url ->
-                    val client = AvatarRenderInfoClient(http, url)
-                    val loop = AvatarRenderInfoLoop(client, ::renderInfoEntries) { result ->
-                        _reportedComplexity.value = result.reported
-                        val reporting = result.reportingLimit
-                        val over = result.overlimit
-                        if (reporting != null && over != null) _renderInfoRegion.value = RenderInfoRegionReport(reporting, over)
-                    }
-                    renderInfoLoop = loop
-                    loop.start(this)
-                }
-                caps["ExtEnvironment"]?.let { url ->
-                    launch {
-                        try {
-                            val r = http.get("$url?parcelid=-1", mapOf("Accept" to "application/llsd+xml"), 30_000)
-                            if (r.ok) RegionEnvironment.fromLlsd(Llsd.parseXml(r.body).asLlsdMap())?.let { _environment.value = it }
-                        } catch (e: CancellationException) { throw e } catch (_: Exception) { /* keep the estimated sky */ }
-                    }
-                }
-                val eq = caps["EventQueueGet"] ?: return@launch
-                EventQueue(http, eq).run(this, ::onEvent) { _notices.tryEmit(ViewerNotice.Error(it)) }
+                applyFetchedCapsAndRunEventQueue(seed, seedResult)
             } catch (e: CancellationException) {
                 capsSettled.complete(Unit)
                 throw e
@@ -1136,6 +1134,274 @@ class ViewerSession(
                 _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CAPS_UNREACHABLE, mapOf("reason" to (e.message ?: "")))))
             }
         }
+    }
+
+    private fun restartCapsWithFetched(seed: String, seedResult: Caps.SeedResult) {
+        currentSeedCapability = seed
+        val caps = seedResult.caps
+        _capabilities.value = caps
+        capsSettled.complete(Unit)
+        val eq = caps["EventQueueGet"] ?: return
+        startEventQueueLoop(seed, eq)
+    }
+
+    private fun startEventQueueLoop(seed: String, eq: String) {
+        eventQueueJob?.cancel()
+        eventQueueJob = scope.launch {
+            val exit = EventQueue(http, eq).run(
+                scope = this,
+                onEvent = ::onEvent,
+                onHealthy = {
+                    consecutiveEventQueueRecoveries = 0
+                    if (_state.value == ConnectionState.RECOVERING) {
+                        _state.value = ConnectionState.CONNECTED
+                    }
+                    if (_recoveryState.value.phase == RecoveryPhase.DETECTING || _recoveryState.value.phase == RecoveryPhase.RECONNECTING) {
+                        _recoveryState.value = SessionRecoveryState(
+                            phase = RecoveryPhase.RECOVERED,
+                            isOnline = networkMonitor.isOnline.value,
+                            message = t(StringKeys.SESSION_RECOVERED),
+                        )
+                    }
+                },
+            )
+            handleEventQueueExit(seed, exit)
+        }
+    }
+
+    private suspend fun CoroutineScope.applyFetchedCapsAndRunEventQueue(seed: String, seedResult: Caps.SeedResult) {
+        val caps = seedResult.caps
+        _capabilities.value = caps
+        capsSettled.complete(Unit)
+        // Voice and game-control gates: resolve SimulatorFeatures once per
+        // region entry (inline from seed or a single GET to the cap URL)
+        // and pass the map to both gates without extra seed POSTs.
+        // Fails closed — a region that never answers leaves game-control
+        // shut and voice availability Unknown.
+        launch {
+            _gameControlEnabled.value = false
+            val features = Caps.fetchSimulatorFeatures(http, seedResult)
+            _gameControlEnabled.value = GameControlGate.isEnabled(features)
+            voice.onRegionEntered(seed, prefetchedFeatures = features, featuresKnown = true)
+        }
+        // UI language (U-63): the grid learns the agent language
+        // after login / region change, per LLAgentLanguage::update.
+        // No-op when the region does not offer the cap.
+        launch { updateAgentLanguage() }
+        // AvatarRenderInfo loop (U-57): the region reports avatar
+        // weights (GET every 15 s) and this viewer reports its
+        // own (POST every 60 s + 2 s per avatar). Only when the
+        // region offers the cap — OpenSim 0.9.3.0 does not, so
+        // the loop never starts there. A region change cancels
+        // the caps job, which cancels the loop with it.
+        caps["AvatarRenderInfo"]?.let { url ->
+            val client = AvatarRenderInfoClient(http, url)
+            val loop = AvatarRenderInfoLoop(client, ::renderInfoEntries) { result ->
+                _reportedComplexity.value = result.reported
+                val reporting = result.reportingLimit
+                val over = result.overlimit
+                if (reporting != null && over != null) _renderInfoRegion.value = RenderInfoRegionReport(reporting, over)
+            }
+            renderInfoLoop = loop
+            loop.start(this)
+        }
+        caps["ExtEnvironment"]?.let { url ->
+            launch {
+                try {
+                    val r = http.get("$url?parcelid=-1", mapOf("Accept" to "application/llsd+xml"), 30_000)
+                    if (r.ok) RegionEnvironment.fromLlsd(Llsd.parseXml(r.body).asLlsdMap())?.let { _environment.value = it }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { /* keep the estimated sky */ }
+            }
+        }
+        val eq = caps["EventQueueGet"] ?: return
+        startEventQueueLoop(seed, eq)
+    }
+
+    private suspend fun handleEventQueueExit(seed: String, exit: EventQueueExit) {
+        if (exit is EventQueueExit.Cancelled) return
+        val exitMessage = when (exit) {
+            is EventQueueExit.Expired -> exit.message
+            is EventQueueExit.TransientFailure -> exit.message
+            EventQueueExit.Cancelled -> return
+        }
+        _notices.tryEmit(ViewerNotice.Error(exitMessage))
+        if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT || _state.value == ConnectionState.DISCONNECTED) {
+            return
+        }
+        val activeSeed = currentSeedCapability.ifBlank { seed }
+        if (activeSeed.isBlank()) {
+            val sanitized = ErrorRecoveryManager.sanitizeMessage(exitMessage)
+            failSessionRecovery(
+                DiagnosticError(
+                    code = "EVENT_QUEUE_RECOVERY",
+                    category = "caps",
+                    message = sanitized,
+                    attempts = 1,
+                    details = mapOf("cause" to sanitized),
+                ),
+                disconnectReason = t(StringKeys.SESSION_RECOVERY_FAILED, mapOf("reason" to sanitized)),
+            )
+            return
+        }
+        consecutiveEventQueueRecoveries++
+        if (consecutiveEventQueueRecoveries > MAX_EVENT_QUEUE_RECOVERIES) {
+            val sanitized = ErrorRecoveryManager.sanitizeMessage(exitMessage)
+            val err = DiagnosticError(
+                code = "EVENT_QUEUE_RECOVERY",
+                category = "caps",
+                message = "Operation failed after $MAX_EVENT_QUEUE_RECOVERIES retries: $sanitized",
+                attempts = MAX_EVENT_QUEUE_RECOVERIES,
+                details = mapOf("cause" to sanitized),
+            )
+            failSessionRecovery(
+                err,
+                disconnectReason = t(StringKeys.SESSION_RECOVERY_FAILED, mapOf("reason" to err.message)),
+            )
+            return
+        }
+        scheduleCapsRecovery(activeSeed)
+    }
+
+    private fun scheduleCapsRecovery(seed: String) {
+        if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT || _state.value == ConnectionState.DISCONNECTED) return
+        _state.value = ConnectionState.RECOVERING
+        val online = networkMonitor.isOnline.value
+        _recoveryState.value = SessionRecoveryState(
+            phase = RecoveryPhase.DETECTING,
+            attempts = 0,
+            maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+            isOnline = online,
+            message = if (online) t(StringKeys.SESSION_RECONNECTING) else t(StringKeys.SESSION_RECOVERY_WAITING_NETWORK),
+        )
+        errorRecoveryManager.enqueueRetryAsync(
+            category = "caps",
+            code = "EVENT_QUEUE_RECOVERY",
+            description = "Refetch simulator capabilities and restart event queue",
+            maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+            onAttempt = { attempt, max ->
+                if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
+                    _recoveryState.value = SessionRecoveryState(
+                        phase = RecoveryPhase.RECONNECTING,
+                        attempts = attempt,
+                        maxRetries = max,
+                        isOnline = networkMonitor.isOnline.value,
+                        message = t(StringKeys.SESSION_RECONNECTING_ATTEMPT, mapOf("attempt" to attempt.toString(), "max" to max.toString())),
+                    )
+                }
+            },
+            onExhausted = { error ->
+                if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
+                    failSessionRecovery(
+                        error,
+                        disconnectReason = t(StringKeys.SESSION_RECOVERY_FAILED, mapOf("reason" to error.message)),
+                    )
+                }
+            },
+        ) {
+            if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
+            val freshSeedResult = Caps.fetchWithFeatures(http, seed)
+            if (freshSeedResult.caps["EventQueueGet"].isNullOrBlank()) {
+                throw HttpException("Seed capability did not return EventQueueGet", 404)
+            }
+            if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
+            _state.value = ConnectionState.CONNECTED
+            _recoveryState.value = SessionRecoveryState(
+                phase = RecoveryPhase.RECOVERED,
+                isOnline = networkMonitor.isOnline.value,
+                message = t(StringKeys.SESSION_RECOVERED),
+            )
+            restartCapsWithFetched(seed, freshSeedResult)
+        }
+    }
+
+    private fun scheduleCircuitRecovery() {
+        if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT || _state.value == ConnectionState.DISCONNECTED) return
+        val ip = currentSimIp
+        val port = currentSimPort
+        val code = currentCircuitCode
+        val seed = currentSeedCapability
+        if (ip.isBlank() || port <= 0) {
+            scope.launch {
+                _notices.tryEmit(ViewerNotice.Disconnected(t(StringKeys.SESSION_DISCONNECTED_NO_RESPONSE)))
+                teardown()
+            }
+            return
+        }
+        _state.value = ConnectionState.RECOVERING
+        val online = networkMonitor.isOnline.value
+        _recoveryState.value = SessionRecoveryState(
+            phase = RecoveryPhase.DETECTING,
+            attempts = 0,
+            maxRetries = CIRCUIT_RECOVERY_MAX_RETRIES,
+            isOnline = online,
+            message = if (online) t(StringKeys.SESSION_RECONNECTING) else t(StringKeys.SESSION_RECOVERY_WAITING_NETWORK),
+        )
+        val recoveryTimeoutMs = minOf(handshakeTimeoutMs, maxOf(silenceTimeoutMs, 500L))
+        errorRecoveryManager.enqueueRetryAsync(
+            category = "circuit",
+            code = "CIRCUIT_RECOVERY",
+            description = "Re-establish simulator circuit to $ip:$port",
+            maxRetries = CIRCUIT_RECOVERY_MAX_RETRIES,
+            onAttempt = { attempt, max ->
+                if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
+                    _recoveryState.value = SessionRecoveryState(
+                        phase = RecoveryPhase.RECONNECTING,
+                        attempts = attempt,
+                        maxRetries = max,
+                        isOnline = networkMonitor.isOnline.value,
+                        message = t(StringKeys.SESSION_RECONNECTING_ATTEMPT, mapOf("attempt" to attempt.toString(), "max" to max.toString())),
+                    )
+                }
+            },
+            onExhausted = { error ->
+                if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
+                    failSessionRecovery(
+                        error,
+                        disconnectReason = "${t(StringKeys.SESSION_DISCONNECTED_NO_RESPONSE)}: ${error.message}",
+                    )
+                }
+            },
+        ) {
+            if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
+            enterSimulator(ip, port, seed, timeoutMs = recoveryTimeoutMs, circuitCode = code)
+            if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
+            _state.value = ConnectionState.CONNECTED
+            _recoveryState.value = SessionRecoveryState(
+                phase = RecoveryPhase.RECOVERED,
+                isOnline = networkMonitor.isOnline.value,
+                message = t(StringKeys.SESSION_RECOVERED),
+            )
+        }
+    }
+
+    private suspend fun failSessionRecovery(error: DiagnosticError, disconnectReason: String) {
+        _recoveryState.value = SessionRecoveryState(
+            phase = RecoveryPhase.FAILED,
+            attempts = error.attempts,
+            maxRetries = error.attempts,
+            isOnline = networkMonitor.isOnline.value,
+            message = disconnectReason,
+            activeError = error,
+            canRetry = errorRecoveryManager.exhaustedTasks.value.isNotEmpty(),
+        )
+        teardown(preserveRecoveryFailure = true)
+        _notices.tryEmit(ViewerNotice.Disconnected(disconnectReason))
+    }
+
+    /** Explicitly retries any exhausted recovery tasks (for shell retry/reconnect actions). */
+    suspend fun retryRecovery(): Int {
+        if (errorRecoveryManager.exhaustedTasks.value.isEmpty()) return 0
+        intentionalLogout = false
+        _state.value = ConnectionState.RECOVERING
+        _recoveryState.update {
+            it.copy(
+                phase = RecoveryPhase.RECONNECTING,
+                isOnline = networkMonitor.isOnline.value,
+                message = t(StringKeys.SESSION_RECONNECTING),
+                canRetry = false,
+            )
+        }
+        return errorRecoveryManager.retryAllExhausted()
     }
 
     private suspend fun onEvent(e: SimEvent) {
@@ -5174,14 +5440,28 @@ class ViewerSession(
 
     suspend fun logout() {
         if (_state.value == ConnectionState.DISCONNECTED) return
+        val wasRecovering = _state.value == ConnectionState.RECOVERING
+        intentionalLogout = true
         _state.value = ConnectionState.LOGGING_OUT
+        errorRecoveryManager.cancelPendingTasks(clearExhausted = true)
         val done = CompletableDeferred<Unit>().also { logoutDone = it }
         circuit?.send(Messages.logoutRequest(agentId, sessionId))
-        withTimeoutOrNull(5_000) { done.await() }
+        if (!wasRecovering && circuit != null) {
+            withTimeoutOrNull(5_000) { done.await() }
+        }
         teardown()
     }
 
-    private suspend fun teardown() {
+    private suspend fun teardown(preserveRecoveryFailure: Boolean = false) {
+        val currentJob = currentCoroutineContext()[Job]
+        errorRecoveryManager.cancelPendingTasks(
+            clearExhausted = !preserveRecoveryFailure,
+            excludeJob = if (preserveRecoveryFailure) currentJob else null,
+        )
+        if (!preserveRecoveryFailure) {
+            errorRecoveryManager.clearActiveError()
+            _recoveryState.value = SessionRecoveryState(isOnline = networkMonitor.isOnline.value)
+        }
         appearances.clear()
         groupStore.clear()
         nameStore.clear()
@@ -5201,6 +5481,7 @@ class ViewerSession(
         directorTicker?.cancel(); directorTicker = null; directorMachine.reset(); _directorTrack.value = null; _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE
         chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear()
         capsJob?.cancel()
+        eventQueueJob?.cancel()
         circuitJobs.forEach { it.cancel() }; circuitJobs.clear()
         cancelComplexityWorker()
         circuit?.close(); circuit = null
@@ -6179,9 +6460,7 @@ class ViewerSession(
             conversationStore.sweepTyping(clock())
             val c = circuit ?: continue
             if (_state.value == ConnectionState.CONNECTED && clock() - c.lastReceivedAt > silenceTimeoutMs) {
-                _notices.tryEmit(ViewerNotice.Disconnected(t(StringKeys.SESSION_DISCONNECTED_NO_RESPONSE)))
-                teardown()
-                return
+                scheduleCircuitRecovery()
             }
         }
     }
