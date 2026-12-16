@@ -229,6 +229,12 @@ object StringKeys {
     const val SESSION_CIRCUIT_NO_ANSWER = "session.circuit.no_answer"
     const val SESSION_DISCONNECTED_BY_SIMULATOR = "session.disconnected.by_simulator"
     const val SESSION_DISCONNECTED_NO_RESPONSE = "session.disconnected.no_response"
+    const val SESSION_RECONNECTING = "session.reconnecting"
+    const val SESSION_RECONNECTING_ATTEMPT = "session.reconnecting.attempt"
+    const val SESSION_RECOVERED = "session.recovered"
+    const val SESSION_RECOVERY_FAILED = "session.recovery.failed"
+    const val SESSION_RECOVERY_WAITING_NETWORK = "session.recovery.waiting_network"
+    const val SESSION_RETRY_RECONNECT = "session.retry_reconnect"
     const val SESSION_TELEPORT_ARRIVED = "session.teleport.arrived"
     const val SESSION_TELEPORT_ARRIVING = "session.teleport.arriving"
     const val SESSION_TELEPORT_ARRIVING_PROGRESS = "session.teleport.arriving_progress"
@@ -682,6 +688,12 @@ object StringKeys {
         StringKey(SESSION_CIRCUIT_NO_ANSWER, "The simulator did not answer the circuit request"),
         StringKey(SESSION_DISCONNECTED_BY_SIMULATOR, "You were disconnected by the simulator"),
         StringKey(SESSION_DISCONNECTED_NO_RESPONSE, "The simulator stopped responding"),
+        StringKey(SESSION_RECONNECTING, "Connection interrupted; reconnecting…"),
+        StringKey(SESSION_RECONNECTING_ATTEMPT, "Reconnecting (attempt {attempt} of {max})…"),
+        StringKey(SESSION_RECOVERED, "Session connection restored"),
+        StringKey(SESSION_RECOVERY_FAILED, "Could not recover the session: {reason}"),
+        StringKey(SESSION_RECOVERY_WAITING_NETWORK, "Waiting for network connectivity to reconnect…"),
+        StringKey(SESSION_RETRY_RECONNECT, "Retry Reconnect"),
         StringKey(SESSION_TELEPORT_ARRIVED, "Arrived at destination"),
         StringKey(SESSION_TELEPORT_ARRIVING, "Arriving at the new region…"),
         StringKey(SESSION_TELEPORT_ARRIVING_PROGRESS, "Arriving at destination..."),

@@ -137,6 +137,82 @@ interface Http {
 }
 
 /**
+ * Shared base class for platform [Http] implementations.
+ *
+ * Centralizes [get]/[post] verb forwarding, default [Http.DEFAULT_MAX_RESPONSE_BYTES]
+ * forwarding, uppercase verb normalization, request input validation via
+ * [HttpValidation.validateRequest], and positive `maxResponseBytes` validation so
+ * each platform actual only implements [execute].
+ */
+abstract class BaseHttp : Http {
+    final override suspend fun get(
+        url: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): HttpResponse = request("GET", url, null, null, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+    final override suspend fun get(
+        url: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+        maxResponseBytes: Int,
+    ): HttpResponse = request("GET", url, null, null, headers, timeoutMs, maxResponseBytes)
+
+    final override suspend fun post(
+        url: String,
+        body: ByteArray,
+        contentType: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): HttpResponse = request("POST", url, body, contentType, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+    final override suspend fun post(
+        url: String,
+        body: ByteArray,
+        contentType: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+        maxResponseBytes: Int,
+    ): HttpResponse = request("POST", url, body, contentType, headers, timeoutMs, maxResponseBytes)
+
+    final override suspend fun request(
+        method: String,
+        url: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): HttpResponse = request(method, url, body, contentType, headers, timeoutMs, Http.DEFAULT_MAX_RESPONSE_BYTES)
+
+    final override suspend fun request(
+        method: String,
+        url: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+        maxResponseBytes: Int,
+    ): HttpResponse {
+        val normalizedMethod = method.uppercase()
+        HttpValidation.validateRequest(url, normalizedMethod, headers, contentType)
+        require(maxResponseBytes > 0) {
+            "maxResponseBytes must be positive, was $maxResponseBytes"
+        }
+        return execute(normalizedMethod, url, body, contentType, headers, timeoutMs, maxResponseBytes)
+    }
+
+    protected abstract suspend fun execute(
+        method: String,
+        url: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+        maxResponseBytes: Int,
+    ): HttpResponse
+}
+
+/**
  * Creates this platform's [Http] implementation. One actual per
  * platform family, never a platform import in shared code. The JVM
  * actual is the existing `UrlConnectionHttp`; the Apple (NSURLSession),

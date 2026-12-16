@@ -294,10 +294,16 @@ class CoreLocalizationTest {
         for (lang in listOf("fr", "ja")) {
             val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
             val socket = ScriptedSocket()
+            val eqPolls = java.util.concurrent.atomic.AtomicInteger(0)
             val http = FakeHttp { url, _ ->
                 when (url) {
                     "http://test/seed" -> HttpResponse(200, Llsd.toXml(mapOf("EventQueueGet" to "http://test/eq")).encodeToByteArray())
-                    "http://test/eq" -> HttpResponse(404, ByteArray(0))
+                    "http://test/eq" -> if (eqPolls.incrementAndGet() == 1) {
+                        HttpResponse(404, ByteArray(0))
+                    } else {
+                        Thread.sleep(25)
+                        HttpResponse(499, ByteArray(0))
+                    }
                     else -> HttpResponse(200, ByteArray(0))
                 }
             }
