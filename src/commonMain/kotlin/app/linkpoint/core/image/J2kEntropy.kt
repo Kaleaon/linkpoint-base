@@ -218,7 +218,7 @@ internal class BlockDecoder {
 
     private fun bit(context: Int): Int = if (raw != null) raw!!.bit() else mq!!.decode(ctx, context)
 
-    private fun becomeSignificant(i: Int, y: Int, idx: Int, negative: Boolean) {
+    private fun becomeSignificant(i: Int, idx: Int, negative: Boolean) {
         mag[idx] = 1
         st[i] = (st[i].toInt() or SIG or (if (negative) NEG else 0)).toByte()
     }
@@ -232,7 +232,7 @@ internal class BlockDecoder {
             val bitv = bit(zc)
             if (bitv != 0) {
                 val neg = if (raw != null) raw!!.bit() != 0 else decodeSign(i, y) != 0
-                becomeSignificant(i, y, idx, neg)
+                becomeSignificant(i, idx, neg)
             }
             bitsDecoded[idx]++
             st[i] = (st[i].toInt() or VISITED).toByte()
@@ -278,7 +278,7 @@ internal class BlockDecoder {
                     for (k in 0 until r) bitsDecoded[(y0 + k) * w + x]++
                     val yy = y0 + r
                     val i = at(x, yy)
-                    becomeSignificant(i, yy, yy * w + x, decodeSign(i, yy) != 0)
+                    becomeSignificant(i, yy * w + x, decodeSign(i, yy) != 0)
                     bitsDecoded[yy * w + x]++
                     y = yy + 1
                 }
@@ -288,7 +288,7 @@ internal class BlockDecoder {
                 val s = st[i].toInt()
                 if (s and (SIG or VISITED) == 0) {
                     val d = mq!!.decode(ctx, zcContext(i, y))
-                    if (d != 0) becomeSignificant(i, y, idx, decodeSign(i, y) != 0)
+                    if (d != 0) becomeSignificant(i, idx, decodeSign(i, y) != 0)
                     bitsDecoded[idx]++
                 }
                 y++

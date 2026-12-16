@@ -1626,7 +1626,7 @@ class ViewerSession(
                 circuit?.send(Messages.agentThrottle(agentId, sessionId, login!!.circuitCode, throttleList()))
                 _region.update {
                     val t = if (m.terrainStartHeights != null && m.terrainHeightRanges != null && m.terrainDetail.size == 4) TerrainInfo(m.terrainDetail, m.terrainStartHeights, m.terrainHeightRanges) else null
-                    RegionInfo(m.regionName, m.simAccess, it?.handle ?: 0, it?.position, m.waterHeight, t, m.simOwner, m.isEstateManager ?: false)
+                    RegionInfo(m.regionName, m.simAccess, it?.handle ?: 0, it?.position, m.waterHeight, t, m.simOwner, m.isEstateManager)
                 }
             }
             is Incoming.AgentMovementComplete -> {
@@ -1686,6 +1686,7 @@ class ViewerSession(
                 propertiesStore.put(props)
                 _objectProperties.value = _objectProperties.value + (props.fullId to props)
                 propertiesWaits.remove(props.fullId)?.complete(props)
+            }
             is Incoming.ReplyTaskInventory -> {
                 if (m.filename.isEmpty()) {
                     _taskInventories.value = _taskInventories.value + (m.taskId to emptyList())
@@ -1709,7 +1710,6 @@ class ViewerSession(
                 if (m.items.isNotEmpty()) {
                     createItemWaiters.remove(m.transactionId)?.complete(m.items.first())
                 }
-            }
             }
             is Incoming.CoarseLocations -> { coarse = m; applyCoarse(m) }
             is Incoming.MoneyBalance -> {

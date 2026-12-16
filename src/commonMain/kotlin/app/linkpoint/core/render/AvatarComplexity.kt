@@ -313,7 +313,7 @@ fun volumeRenderCost(inputs: VolumeCostInputs, textures: MutableSet<Uuid>): Int 
     if (flexi) shame *= 5f
 
     if (particles) {
-        val params = inputs.particles!!
+        val params = inputs.particles
         // part_data->mMaxAge is the PARTICLE max age (partMaxAge), not
         // the system max age (maxAge): the particle count is how many
         // particles are alive at once, burst rate × particle lifetime.

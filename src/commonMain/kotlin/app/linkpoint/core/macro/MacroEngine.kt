@@ -281,7 +281,6 @@ class MacroEngine {
                 MacroCommand.Sit -> actions.sit()
                 MacroCommand.Stand -> actions.stand()
                 is MacroCommand.MoveItem -> actions.moveItem(command.itemId, command.folderId, command.newName)
-                else -> Unit
             }
             null
         } catch (e: Exception) {

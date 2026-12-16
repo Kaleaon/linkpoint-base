@@ -103,7 +103,7 @@ class AvatarRenderInfoClient(private val http: Http, private val capUrl: String)
         val agents = root["agents"].asLlsdMap()
         if (agents != null) {
             for ((key, value) in agents) {
-                val id = runCatching { Uuid.fromString(key.toString()) }.getOrNull() ?: continue
+                val id = runCatching { Uuid.fromString(key) }.getOrNull() ?: continue
                 val info = value.asLlsdMap() ?: continue
                 val weight = (info["weight"] as? Number)?.toInt() ?: continue
                 reported[id] = weight
