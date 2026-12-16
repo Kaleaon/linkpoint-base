@@ -387,7 +387,7 @@ private fun CPointer<UShortVar>?.readWide(length: Int): String {
     for (i in 0 until length) {
         val lo = bytes[2 * i].toInt() and 0xFF
         val hi = bytes[2 * i + 1].toInt() and 0xFF
-        chars[i] = ((hi shl 8) or lo).toChar()
+        chars[i] = Char((hi shl 8) or lo)
     }
     return chars.concatToString()
 }
