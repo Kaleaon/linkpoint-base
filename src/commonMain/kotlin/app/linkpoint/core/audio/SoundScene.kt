@@ -95,73 +95,75 @@ class SoundScene(
     }
 
     /** Re-evaluate everything for the current [listener] and [scene]. */
-    fun tick(listener: Listener, scene: SceneStore) = synchronized(lock) {
-        val master = masterVolume.coerceIn(0f, 1f)
-        if (!enabled || master <= 0f) {
-            for (c in channels.values) backend.stop(c.id)
-            channels.clear(); channelKeys.clear(); shots.clear()
-            return
-        }
-        val now = clock()
-        val wanted = ArrayList<Candidate>()
+    fun tick(listener: Listener, scene: SceneStore) {
+        synchronized(lock) {
+            val master = masterVolume.coerceIn(0f, 1f)
+            if (!enabled || master <= 0f) {
+                for (c in channels.values) backend.stop(c.id)
+                channels.clear(); channelKeys.clear(); shots.clear()
+                return
+            }
+            val now = clock()
+            val wanted = ArrayList<Candidate>()
 
-        // ---- object sounds: from updates, and from AttachedSound messages for objects whose update names none
-        val seen = HashSet<Uuid>()
-        fun consider(o: SimObject, soundId: Uuid, loops: Boolean, baseGain: Float, radius: Float) {
-            val id = o.fullId ?: return
-            seen += id
-            val pos = scene.worldTransform(o)?.first ?: return
-            val gain = (gainChanges[id] ?: baseGain)
-            if (!loops && playedOnce[id] == soundId) return
-            val p = scale(SpatialAudio.spatialize(listener, pos, gain, radius), master)
-            if (!p.audible) return
-            if (!assets.isReady(soundId)) { assets.request(soundId); return }
-            wanted += Candidate(Key.Obj(id), soundId, loops, p)
-        }
-        for (o in scene.withSound()) {
-            val s = o.sound ?: continue
-            if (s.stopped) { o.fullId?.let { playedOnce.remove(it) }; continue }
-            consider(o, s.soundId, s.loops, s.gain, s.radius)
-        }
-        val it = attached.entries.iterator()
-        while (it.hasNext()) {
-            val (objId, a) = it.next()
-            if (objId in seen) continue
-            val o = scene.findByFullId(objId)
-            if (o == null) { continue } // not (or no longer) in view: keep the message in case the object arrives
-            consider(o, a.soundId, a.flags and SoundFlags.LOOP != 0, gainChanges[objId] ?: a.gain, o.sound?.radius ?: 0f)
-        }
-        // a play-once sound that went away may play again if it comes back
-        playedOnce.keys.retainAll(seen)
+            // ---- object sounds: from updates, and from AttachedSound messages for objects whose update names none
+            val seen = HashSet<Uuid>()
+            fun consider(o: SimObject, soundId: Uuid, loops: Boolean, baseGain: Float, radius: Float) {
+                val id = o.fullId ?: return
+                seen += id
+                val pos = scene.worldTransform(o)?.first ?: return
+                val gain = (gainChanges[id] ?: baseGain)
+                if (!loops && playedOnce[id] == soundId) return
+                val p = scale(SpatialAudio.spatialize(listener, pos, gain, radius), master)
+                if (!p.audible) return
+                if (!assets.isReady(soundId)) { assets.request(soundId); return }
+                wanted += Candidate(Key.Obj(id), soundId, loops, p)
+            }
+            for (o in scene.withSound()) {
+                val s = o.sound ?: continue
+                if (s.stopped) { o.fullId?.let { playedOnce.remove(it) }; continue }
+                consider(o, s.soundId, s.loops, s.gain, s.radius)
+            }
+            val it = attached.entries.iterator()
+            while (it.hasNext()) {
+                val (objId, a) = it.next()
+                if (objId in seen) continue
+                val o = scene.findByFullId(objId)
+                if (o == null) { continue } // not (or no longer) in view: keep the message in case the object arrives
+                consider(o, a.soundId, a.flags and SoundFlags.LOOP != 0, gainChanges[objId] ?: a.gain, o.sound?.radius ?: 0f)
+            }
+            // a play-once sound that went away may play again if it comes back
+            playedOnce.keys.retainAll(seen)
 
-        // ---- one-shots
-        val shotIter = shots.iterator()
-        while (shotIter.hasNext()) {
-            val sh = shotIter.next()
-            if (now - sh.createdAt > ONE_SHOT_PATIENCE_MS) { shotIter.remove(); continue }
-            val p = scale(SpatialAudio.spatialize(listener, sh.position, sh.gain), master)
-            if (!p.audible) { shotIter.remove(); continue } // out of earshot when it went off: it never will be audible
-            if (!assets.isReady(sh.soundId)) { assets.request(sh.soundId); continue }
-            wanted += Candidate(Key.Shot(sh.n), sh.soundId, false, p)
-        }
+            // ---- one-shots
+            val shotIter = shots.iterator()
+            while (shotIter.hasNext()) {
+                val sh = shotIter.next()
+                if (now - sh.createdAt > ONE_SHOT_PATIENCE_MS) { shotIter.remove(); continue }
+                val p = scale(SpatialAudio.spatialize(listener, sh.position, sh.gain), master)
+                if (!p.audible) { shotIter.remove(); continue } // out of earshot when it went off: it never will be audible
+                if (!assets.isReady(sh.soundId)) { assets.request(sh.soundId); continue }
+                wanted += Candidate(Key.Shot(sh.n), sh.soundId, false, p)
+            }
 
-        // ---- choose the loudest, then reconcile with what is playing
-        val chosen = wanted.sortedByDescending { it.params.loudness }.take(maxChannels)
-        val chosenKeys = chosen.map { it.key }.toSet()
-        for (c in channels.values.toList()) {
-            if (c.key !in chosenKeys) { backend.stop(c.id); channels.remove(c.key); channelKeys.remove(c.id) }
-        }
-        for (cand in chosen) {
-            val existing = channels[cand.key]
-            if (existing != null && existing.soundId == cand.soundId) { backend.setVolume(existing.id, cand.params.left, cand.params.right); continue }
-            if (existing != null) { backend.stop(existing.id); channels.remove(cand.key); channelKeys.remove(existing.id) } // the object switched sounds
-            val id = nextChannel++
-            val ch = Channel(cand.key, id, cand.soundId, cand.loop)
-            channels[cand.key] = ch; channelKeys[id] = cand.key
-            backend.play(id, cand.soundId, cand.loop, cand.params.left, cand.params.right)
-            when (val k = cand.key) {
-                is Key.Shot -> shots.removeAll { it.n == k.n }
-                is Key.Obj -> if (!cand.loop) playedOnce[k.id] = cand.soundId
+            // ---- choose the loudest, then reconcile with what is playing
+            val chosen = wanted.sortedByDescending { it.params.loudness }.take(maxChannels)
+            val chosenKeys = chosen.map { it.key }.toSet()
+            for (c in channels.values.toList()) {
+                if (c.key !in chosenKeys) { backend.stop(c.id); channels.remove(c.key); channelKeys.remove(c.id) }
+            }
+            for (cand in chosen) {
+                val existing = channels[cand.key]
+                if (existing != null && existing.soundId == cand.soundId) { backend.setVolume(existing.id, cand.params.left, cand.params.right); continue }
+                if (existing != null) { backend.stop(existing.id); channels.remove(cand.key); channelKeys.remove(existing.id) } // the object switched sounds
+                val id = nextChannel++
+                val ch = Channel(cand.key, id, cand.soundId, cand.loop)
+                channels[cand.key] = ch; channelKeys[id] = cand.key
+                backend.play(id, cand.soundId, cand.loop, cand.params.left, cand.params.right)
+                when (val k = cand.key) {
+                    is Key.Shot -> shots.removeAll { it.n == k.n }
+                    is Key.Obj -> if (!cand.loop) playedOnce[k.id] = cand.soundId
+                }
             }
         }
     }

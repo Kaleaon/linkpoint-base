@@ -3,6 +3,9 @@ package app.linkpoint.core.net
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.MalformedURLException
+import java.net.URI
+import java.net.URISyntaxException
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,7 +32,13 @@ class UrlConnectionHttp internal constructor(
         timeoutMs: Int, maxResponseBytes: Int,
     ): HttpResponse = try {
         withContext(Dispatchers.IO) {
-            val u = URL(url)
+            val u = try {
+                URI(url).toURL()
+            } catch (e: URISyntaxException) {
+                throw MalformedURLException(e.message).apply { initCause(e) }
+            } catch (e: IllegalArgumentException) {
+                throw MalformedURLException(e.message).apply { initCause(e) }
+            }
             val conn = openConnection(u)
             try {
                 conn.requestMethod = method

@@ -4,6 +4,7 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.audio.SoundFetcher
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
+import java.net.MalformedURLException
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -190,6 +191,23 @@ class UrlConnectionHttpTest {
             assertTrue(failure!!.message!!.contains("limit"))
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun malformedUrlsThrowMalformedUrlException() = runBlocking {
+        val http = UrlConnectionHttp()
+        val malformedUrls = listOf(
+            "http://127.0.0.1:notaport/test",
+            "http://127.0.0.1/path with spaces",
+            "https://example.com:abc/path",
+        )
+        for (badUrl in malformedUrls) {
+            try {
+                http.get(badUrl)
+                fail("Expected MalformedURLException for $badUrl")
+            } catch (_: MalformedURLException) {
+            }
         }
     }
 }
