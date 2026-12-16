@@ -255,7 +255,7 @@ class AvatarComplexityGatherer(
         val stored = obj.fullId?.let { attachments.attachmentByObjectId(it)?.isRigged } ?: false
         if (stored) return true
         val meshId = obj.sculpt?.assetId ?: return false
-        return obj.sculpt?.kind == SculptKind.MESH && providers.meshRigged(meshId)
+        return obj.sculpt.kind == SculptKind.MESH && providers.meshRigged(meshId)
     }
 
     /** One [SimObject] as the calculator's volume inputs. */

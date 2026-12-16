@@ -238,12 +238,12 @@ private class Codestream(private val data: ByteArray) {
             when (marker) {
                 0xFF4F -> {}
                 0xFFD9 -> break
-                0xFF51 -> { val len = readMarkerLength(p, end); parseSiz(p + 2, len - 2); p += len }
+                0xFF51 -> { val len = readMarkerLength(p, end); parseSiz(p + 2); p += len }
                 0xFF52 -> { val len = readMarkerLength(p, end); val c = parseCod(p + 2, p + len); if (inMain) mainCod = c else { current!!.header.cod = c; current.header.coc.clear() }; p += len }
                 0xFF53 -> {
                     val len = readMarkerLength(p, end); var q = p + 2
                     val comp = if (siz.csiz < 257) u8(q++) else { val v = u16(q); q += 2; v }
-                    val c = parseCoc(q, p + len, comp, if (inMain) mainCod!! else current!!.header.cod!!)
+                    val c = parseCoc(q, p + len, if (inMain) mainCod!! else current!!.header.cod!!)
                     if (inMain) mainCoc[comp] = c else current!!.header.coc[comp] = c
                     p += len
                 }
@@ -282,7 +282,7 @@ private class Codestream(private val data: ByteArray) {
                         val l = readMarkerLength(p, partEnd)
                         when (m) {
                             0xFF52 -> tile.header.cod = parseCod(p + 2, p + l).also { tile.header.coc.clear() }
-                            0xFF53 -> { var q = p + 2; val comp = if (siz.csiz < 257) u8(q++) else { val v = u16(q); q += 2; v }; tile.header.coc[comp] = parseCoc(q, p + l, comp, tile.header.cod!!) }
+                            0xFF53 -> { var q = p + 2; val comp = if (siz.csiz < 257) u8(q++) else { val v = u16(q); q += 2; v }; tile.header.coc[comp] = parseCoc(q, p + l, tile.header.cod!!) }
                             0xFF5C -> tile.header.qcd = parseQcd(p + 2, p + l).also { tile.header.qcc.clear() }
                             0xFF5D -> { var q = p + 2; val comp = if (siz.csiz < 257) u8(q++) else { val v = u16(q); q += 2; v }; tile.header.qcc[comp] = parseQcd(q, p + l) }
                             0xFF61, 0xFF60 -> throw J2kException("Packed packet headers are not supported")
@@ -313,7 +313,7 @@ private class Codestream(private val data: ByteArray) {
         )
     }
 
-    private fun parseSiz(p: Int, len: Int) {
+    private fun parseSiz(p: Int) {
         val csiz = u16(p + 34)
         if (csiz !in 1..4) throw J2kException("Unsupported component count $csiz")
         val prec = IntArray(csiz); val sgn = BooleanArray(csiz); val xr = IntArray(csiz); val yr = IntArray(csiz)
@@ -336,7 +336,7 @@ private class Codestream(private val data: ByteArray) {
         return parseSp(p + 5, end, scod and 1 != 0, scod and 2 != 0, scod and 4 != 0, progression, layers, mct)
     }
 
-    private fun parseCoc(p: Int, end: Int, comp: Int, base: Cod): Cod {
+    private fun parseCoc(p: Int, end: Int, base: Cod): Cod {
         val scoc = u8(p)
         return parseSp(p + 1, end, scoc and 1 != 0, base.sop, base.eph, base.progression, base.layers, base.mct)
     }
@@ -375,12 +375,12 @@ private class Codestream(private val data: ByteArray) {
             val cod = hdr.coc[c] ?: hdr.cod ?: throw J2kException("Missing COD")
             val qcd = hdr.qcc[c] ?: hdr.qcd ?: throw J2kException("Missing QCD")
             val tc = TileComponent(ceilDiv(tile.x0, siz.xr[c]), ceilDiv(tile.y0, siz.yr[c]), ceilDiv(tile.x1, siz.xr[c]), ceilDiv(tile.y1, siz.yr[c]), cod, qcd)
-            buildComponent(tc, c)
+            buildComponent(tc)
             tc
         }
     }
 
-    private fun buildComponent(tc: TileComponent, c: Int) {
+    private fun buildComponent(tc: TileComponent) {
         val cod = tc.cod; val nl = cod.levels
         var bandIndex = 0
         for (r in 0..nl) {
@@ -700,7 +700,7 @@ private class Codestream(private val data: ByteArray) {
             try { parsePackets(tile, body) } catch (e: J2kException) { if (tile.comps.all { c -> c.resolutions.all { r -> r.bands.all { b -> b.precincts.all { it == null || it.blocks.none { cb -> cb.included } } } } }) throw e /* nothing decoded: fail */ }
 
             val planes = Array(csiz) { c -> reconstructComponent(tile, c, body, d) }
-            writeTile(tile, planes, d, out, outW, ox0, oy0)
+            writeTile(tile, planes, out, outW, ox0, oy0)
         }
         return J2kImage(outW, outH, csiz, out)
     }
@@ -804,7 +804,7 @@ private class Codestream(private val data: ByteArray) {
 
     // ---- component transform, level shift, output ----------------------------------------------------
 
-    private fun writeTile(tile: Tile, planes: Array<Plane>, d: Int, out: ByteArray, outW: Int, ox0: Int, oy0: Int) {
+    private fun writeTile(tile: Tile, planes: Array<Plane>, out: ByteArray, outW: Int, ox0: Int, oy0: Int) {
         val csiz = siz.csiz
         val p0 = planes[0]
         val w = p0.w; val h = p0.h

@@ -251,7 +251,7 @@ class AttachmentStore(private val selfId: () -> Uuid?) {
         val point = AttachmentPoint.fromId(obj.state) ?: return false
         val fullId = obj.fullId ?: return false
         val isRigged = obj.sculpt?.kind == SculptKind.MESH
-        val meshAssetId = if (isRigged) obj.sculpt?.assetId else null
+        val meshAssetId = if (isRigged) obj.sculpt.assetId else null
         synchronized(lock) {
             val current = _attachments.value
             val agent = current[parentAgentId] ?: emptyMap()

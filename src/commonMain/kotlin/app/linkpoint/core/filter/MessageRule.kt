@@ -486,7 +486,7 @@ object MessageRuleEngine {
         if (lastAtom == AtomKind.GROUP && lastClosedGroup != null) {
             if (lastClosedGroup.hasUnboundedQuantifier && isRepeating) return false
             if (lastClosedGroup.hasVariableQuantifier &&
-                (isUnbounded || (max != null && max > MAX_REGEX_VARIABLE_OUTER_BOUND))
+                (isUnbounded || max > MAX_REGEX_VARIABLE_OUTER_BOUND)
             ) {
                 return false
             }
