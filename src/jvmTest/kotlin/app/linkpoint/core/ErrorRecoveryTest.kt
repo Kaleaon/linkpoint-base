@@ -158,7 +158,10 @@ class ErrorRecoveryTest {
 
             val error = manager.activeError.value
             assertNotNull(error)
-            assertTrue("Expected sanitized cause in message, got: ${error!!.message}", error.message.contains("HTTP 503"))
+            assertTrue(
+                "Expected sanitized cause in message, got: ${error!!.message}",
+                error.message.contains("HTTP 503"),
+            )
             assertFalse("Secret token must be redacted", error.message.contains("super-secret-123"))
             assertFalse("Password must be redacted", error.message.contains("my-pass"))
             assertTrue("Expected [REDACTED] marker", error.message.contains("[REDACTED]"))
