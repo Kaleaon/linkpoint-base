@@ -1,16 +1,12 @@
 package app.linkpoint.core.image
 
 import app.linkpoint.base.Uuid
-import app.linkpoint.core.concurrent.SynchronizedMap
+import app.linkpoint.core.net.CapabilityAssetCache
 import app.linkpoint.core.net.Http
-import app.linkpoint.core.net.HttpException
-import app.linkpoint.core.scene.AssetFetchPipeline
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 
 /** A texture ready for the GPU: RGBA8 mip levels, level 0 first, each level's first row being the *bottom* of the image (v = 0). */
 class TextureData(val width: Int, val height: Int, val hasAlpha: Boolean, val levels: List<ByteArray>) {
@@ -69,68 +65,49 @@ object TextureOps {
  * textures are decoded at reduced resolution ([maxDimension]); results and failures are remembered.
  */
 class TextureFetcher(
-    private val http: Http,
-    private val scope: CoroutineScope,
-    private val capability: () -> String?,
-    private val enabled: () -> Boolean = { true },
+    http: Http,
+    scope: CoroutineScope,
+    capability: () -> String?,
+    enabled: () -> Boolean = { true },
     private val maxDimension: Int = 512,
     maxConcurrent: Int = 2,
     maxIoConcurrent: Int = maxOf(maxConcurrent, 6),
     maxDecodeConcurrent: Int = maxConcurrent,
     decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val pipeline = AssetFetchPipeline(
+    private val cache = CapabilityAssetCache(
+        http = http,
+        scope = scope,
+        capability = capability,
+        enabled = enabled,
         maxIoConcurrent = maxIoConcurrent,
         maxDecodeConcurrent = maxDecodeConcurrent,
         decodeDispatcher = decodeDispatcher,
+        queryParam = "texture_id",
+        headers = mapOf("Accept" to "image/x-j2c"),
+        timeoutMs = 60_000,
+        errorLabel = "Texture",
+        decode = { _, body ->
+            val first = J2kDecoder.decode(body, discardLevels = discardFor(body))
+            TextureOps.fromImage(first)
+        },
     )
-    private val cache = SynchronizedMap<Uuid, Deferred<Result<TextureData>>>()
 
-    fun peek(id: Uuid): TextureData? {
-        val d = cache[id] ?: return null
-        return if (d.isCompleted) d.getCompleted().getOrNull() else null
-    }
+    fun peek(id: Uuid): TextureData? = cache.peek(id)
 
-    fun failure(id: Uuid): Throwable? {
-        val d = cache[id] ?: return null
-        return if (d.isCompleted) d.getCompleted().exceptionOrNull() else null
-    }
+    fun failure(id: Uuid): Throwable? = cache.failure(id)
 
     /**
      * Drop the decoded pixels of a finished texture once they have been uploaded elsewhere (the GPU), so they do not
      * pile up on the heap. Failures are kept so a bad texture is not requested again; a released texture is fetched
      * again only if it is requested again.
      */
-    fun release(id: Uuid) {
-        val d = cache[id] ?: return
-        if (d.isCompleted && d.getCompleted().isSuccess) cache.remove(id, d)
-    }
+    fun release(id: Uuid) = cache.release(id)
 
-    val pending: Int get() = cache.valuesSnapshot().count { !it.isCompleted }
+    val pending: Int get() = cache.pending
 
     /** Start the download if it has not started. Returns false while disabled (D60.4) or while no capability is known yet. */
-    fun request(id: Uuid): Boolean {
-        if (!enabled()) return false
-        if (cache.containsKey(id)) return true
-        val cap = capability() ?: return false
-        val job = scope.async {
-            pipeline.execute(
-                download = {
-                    val sep = if (cap.contains('?')) '&' else '?'
-                    val r = http.get("$cap${sep}texture_id=$id", mapOf("Accept" to "image/x-j2c"), 60_000)
-                    if (!r.ok) throw HttpException("Texture $id: HTTP ${r.status}", r.status)
-                    r.body
-                },
-                decode = { body ->
-                    val first = J2kDecoder.decode(body, discardLevels = discardFor(body))
-                    TextureOps.fromImage(first)
-                },
-            )
-        }
-        val prior = cache.putIfAbsent(id, job)
-        if (prior != null) job.cancel()
-        return true
-    }
+    fun request(id: Uuid): Boolean = cache.request(id) != null
 
     /** How many resolution levels to drop so the larger side is at most [maxDimension]. */
     private fun discardFor(body: ByteArray): Int {
