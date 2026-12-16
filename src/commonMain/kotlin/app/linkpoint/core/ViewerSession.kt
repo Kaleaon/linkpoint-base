@@ -1686,6 +1686,7 @@ class ViewerSession(
                 propertiesStore.put(props)
                 _objectProperties.value = _objectProperties.value + (props.fullId to props)
                 propertiesWaits.remove(props.fullId)?.complete(props)
+            }
             is Incoming.ReplyTaskInventory -> {
                 if (m.filename.isEmpty()) {
                     _taskInventories.value = _taskInventories.value + (m.taskId to emptyList())
@@ -1709,7 +1710,6 @@ class ViewerSession(
                 if (m.items.isNotEmpty()) {
                     createItemWaiters.remove(m.transactionId)?.complete(m.items.first())
                 }
-            }
             }
             is Incoming.CoarseLocations -> { coarse = m; applyCoarse(m) }
             is Incoming.MoneyBalance -> {
@@ -4033,20 +4033,30 @@ class ViewerSession(
         val meshId = obj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return false
         val objectId = obj.fullId ?: return false
         if (attachments.attachmentByObjectId(objectId)?.rigResolved == true) return false
+        return launchRigResolution(
+            meshId = meshId,
+            onUnresolved = { attachments.markRigResolved(objectId) },
+            onResolved = { rig ->
+                val currentId = scene.get(localId)?.fullId ?: return@launchRigResolution
+                attachments.setRig(currentId, rig)
+            },
+        )
+    }
+
+    private fun launchRigResolution(
+        meshId: Uuid,
+        onUnresolved: () -> Unit,
+        onResolved: (app.linkpoint.core.scene.RigBinding) -> Unit,
+    ): Boolean {
         val deferred = meshFetcher.request(meshId) ?: return false
         scope.launch {
             val decoded = runCatching { deferred.await().getOrNull() }.getOrNull()
-            if (decoded == null) {
-                attachments.markRigResolved(objectId)
-                return@launch
-            }
-            val rig = app.linkpoint.core.scene.RigBinding.resolve(decoded.skin)
+            val rig = decoded?.let { app.linkpoint.core.scene.RigBinding.resolve(it.skin) }
             if (rig == null) {
-                attachments.markRigResolved(objectId)
-                return@launch
+                onUnresolved()
+            } else {
+                onResolved(rig)
             }
-            val currentId = scene.get(localId)?.fullId ?: return@launch
-            attachments.setRig(currentId, rig)
         }
         return true
     }
@@ -4091,10 +4101,19 @@ class ViewerSession(
         val record = attachments.attachment(agentId, point) ?: return null
         val rig = record.rig ?: return null
         val meshId = record.meshAssetId ?: return null
+        return computeSkinnedBounds(agentId, meshId, rig, now)
+    }
+
+    private fun computeSkinnedBounds(
+        subjectId: Uuid,
+        meshId: Uuid,
+        rig: app.linkpoint.core.scene.RigBinding,
+        now: Double,
+    ): app.linkpoint.core.scene.Aabb? {
         val decoded = meshFetcher.peek(meshId) ?: return null
         val skin = decoded.skin ?: return null
         val world = app.linkpoint.core.scene.SkeletonPose.worldMatrices(
-            posedPose(agentId, now),
+            posedPose(subjectId, now),
             app.linkpoint.core.scene.SkeletonPose.jointPositionOverrides(skin),
             app.linkpoint.core.scene.Vec3(0f, 0f, rig.pelvisOffset ?: 0f),
         )
@@ -6034,15 +6053,7 @@ class ViewerSession(
         val rig = record.rig ?: return null
         val rootObj = scene.get(record.rootLocalId) ?: return null
         val meshId = rootObj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return null
-        val decoded = meshFetcher.peek(meshId) ?: return null
-        val skin = decoded.skin ?: return null
-        val world = app.linkpoint.core.scene.SkeletonPose.worldMatrices(
-            posedPose(rootId, now),
-            app.linkpoint.core.scene.SkeletonPose.jointPositionOverrides(skin),
-            app.linkpoint.core.scene.Vec3(0f, 0f, rig.pelvisOffset ?: 0f),
-        )
-        val matrices = app.linkpoint.core.scene.SkinningBounds.skinMatrices(rig, world)
-        return app.linkpoint.core.scene.SkinningBounds.skinnedBounds(decoded.faces, matrices)
+        return computeSkinnedBounds(rootId, meshId, rig, now)
     }
 
     /**
@@ -6062,23 +6073,15 @@ class ViewerSession(
         if (animesh.objectFor(objectId) == null) return false
         val meshId = rootObj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return false
         if (animesh.objectFor(objectId)?.rigResolved == true) return false
-        val deferred = meshFetcher.request(meshId) ?: return false
-        scope.launch {
-            val decoded = runCatching { deferred.await().getOrNull() }.getOrNull()
-            if (decoded == null) {
-                animesh.markRigResolved(objectId)
-                return@launch
-            }
-            val rig = app.linkpoint.core.scene.RigBinding.resolve(decoded.skin)
-            if (rig == null) {
-                animesh.markRigResolved(objectId)
-                return@launch
-            }
-            // The root's full id is stable while the object lives; use the
-            // captured id, not a re-read (a child id would miss the record).
-            animesh.setRig(objectId, rig)
-        }
-        return true
+        return launchRigResolution(
+            meshId = meshId,
+            onUnresolved = { animesh.markRigResolved(objectId) },
+            onResolved = { rig ->
+                // The root's full id is stable while the object lives; use the
+                // captured id, not a re-read (a child id would miss the record).
+                animesh.setRig(objectId, rig)
+            },
+        )
     }
 
     // ---- User-driven macros (U-59, design §14) ----
