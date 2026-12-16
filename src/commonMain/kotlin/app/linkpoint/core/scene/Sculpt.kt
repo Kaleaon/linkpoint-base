@@ -1,7 +1,6 @@
 package app.linkpoint.core.scene
 
 import app.linkpoint.core.image.J2kImage
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
