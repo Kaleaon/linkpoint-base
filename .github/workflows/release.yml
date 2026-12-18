@@ -1,0 +1,365 @@
+name: Release Native Artifacts
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.parse.outputs.release_tag }}
+      release_version: ${{ steps.parse.outputs.release_version }}
+    steps:
+      - name: Validate and parse release tag
+        id: parse
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid release tag '$RELEASE_TAG'. Expected semver tag matching ^v[0-9]+\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.]+)?$"
+            exit 1
+          fi
+          RELEASE_VERSION="${RELEASE_TAG#v}"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "release_version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+
+  build-android:
+    name: Build Android AAR
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Android release AAR
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.release_version }}
+        run: |
+          set -euo pipefail
+          ./gradlew assembleRelease "-PreleaseVersion=${RELEASE_VERSION}" --no-daemon
+          mkdir -p dist
+          cp build/outputs/aar/linkpoint-base-release.aar "dist/linkpoint-base-${RELEASE_VERSION}-android.aar"
+
+      - name: Upload Android AAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkpoint-base-android-aar
+          path: dist/linkpoint-base-*-android.aar
+          if-no-files-found: error
+
+  build-linux-x64:
+    name: Build Linux x64 shared library
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install libcurl development headers
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev
+          mkdir -p /tmp/curl-inc-x64
+          ln -sfn /usr/include/x86_64-linux-gnu/curl /tmp/curl-inc-x64/curl
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Linux x64 shared library
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.release_version }}
+        run: |
+          set -euo pipefail
+          ./gradlew linkReleaseSharedLinuxX64 \
+            "-PreleaseVersion=${RELEASE_VERSION}" \
+            -PlibcurlIncludeDir=/tmp/curl-inc-x64 \
+            -PlibcurlLibDir=/usr/lib/x86_64-linux-gnu \
+            --no-daemon
+          mkdir -p dist
+          tar -czf "dist/linkpoint-base-${RELEASE_VERSION}-linux-x64.tar.gz" \
+            -C build/bin/linuxX64/releaseShared \
+            liblinkpointbase.so \
+            liblinkpointbase_api.h
+
+      - name: Upload Linux x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkpoint-base-linux-x64-so
+          path: dist/linkpoint-base-*-linux-x64.tar.gz
+          if-no-files-found: error
+
+  build-linux-arm64:
+    name: Build Linux arm64 shared library
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install arm64 libcurl development headers
+        run: |
+          set -euo pipefail
+          CODENAME="$(lsb_release -cs)"
+          sudo dpkg --add-architecture arm64
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources || \
+              sudo sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+            cat <<EOF | sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources >/dev/null
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports
+          Suites: ${CODENAME} ${CODENAME}-updates ${CODENAME}-security
+          Components: main universe
+          Architectures: arm64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          fi
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev:arm64
+          mkdir -p /tmp/curl-inc-arm64
+          ln -sfn /usr/include/aarch64-linux-gnu/curl /tmp/curl-inc-arm64/curl
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Linux arm64 shared library
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.release_version }}
+        run: |
+          set -euo pipefail
+          ./gradlew linkReleaseSharedLinuxArm64 \
+            "-PreleaseVersion=${RELEASE_VERSION}" \
+            -PlibcurlIncludeDir=/tmp/curl-inc-arm64 \
+            -PlibcurlLibDir=/usr/lib/aarch64-linux-gnu \
+            --no-daemon
+          mkdir -p dist
+          tar -czf "dist/linkpoint-base-${RELEASE_VERSION}-linux-arm64.tar.gz" \
+            -C build/bin/linuxArm64/releaseShared \
+            liblinkpointbase.so \
+            liblinkpointbase_api.h
+
+      - name: Upload Linux arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkpoint-base-linux-arm64-so
+          path: dist/linkpoint-base-*-linux-arm64.tar.gz
+          if-no-files-found: error
+
+  build-apple:
+    name: Build iOS XCFramework and macOS frameworks
+    needs: validate
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build iOS XCFramework and macOS frameworks
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.release_version }}
+        run: |
+          set -euo pipefail
+          ./gradlew \
+            assembleLinkpoint_baseReleaseXCFramework \
+            linkReleaseFrameworkMacosArm64 \
+            linkReleaseFrameworkMacosX64 \
+            "-PreleaseVersion=${RELEASE_VERSION}" \
+            --no-daemon
+
+          mkdir -p dist/ios dist/macos staging-macos/macosArm64 staging-macos/macosX64
+
+          (
+            cd build/XCFrameworks/release
+            zip -ry "${GITHUB_WORKSPACE}/dist/ios/linkpoint-base-${RELEASE_VERSION}-ios-xcframework.zip" \
+              linkpoint_base.xcframework
+          )
+
+          cp -R build/bin/macosArm64/releaseFramework/linkpoint_base.framework staging-macos/macosArm64/
+          cp -R build/bin/macosX64/releaseFramework/linkpoint_base.framework staging-macos/macosX64/
+          (
+            cd staging-macos
+            zip -ry "${GITHUB_WORKSPACE}/dist/macos/linkpoint-base-${RELEASE_VERSION}-macos-framework.zip" \
+              macosArm64 macosX64
+          )
+
+      - name: Upload iOS XCFramework artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkpoint-base-ios-xcframework
+          path: dist/ios/linkpoint-base-*-ios-xcframework.zip
+          if-no-files-found: error
+
+      - name: Upload macOS frameworks artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkpoint-base-macos-framework
+          path: dist/macos/linkpoint-base-*-macos-framework.zip
+          if-no-files-found: error
+
+  build-windows-x64:
+    name: Build Windows x64 DLL
+    needs: validate
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Windows x64 shared library
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.release_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\gradlew.bat linkReleaseSharedMingwX64 "-PreleaseVersion=$env:RELEASE_VERSION" --no-daemon
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $outDir = "build/bin/mingwX64/releaseShared"
+          $files = @(
+            Join-Path $outDir "linkpointbase.dll"
+            Join-Path $outDir "linkpointbase_api.h"
+          )
+          $defFile = Join-Path $outDir "linkpointbase.def"
+          if (Test-Path $defFile) {
+            $files += $defFile
+          }
+          Compress-Archive -Path $files -DestinationPath "dist/linkpoint-base-$($env:RELEASE_VERSION)-windows-x64.zip" -Force
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkpoint-base-windows-x64-dll
+          path: dist/linkpoint-base-*-windows-x64.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - validate
+      - build-android
+      - build-linux-x64
+      - build-linux-arm64
+      - build-apple
+      - build-windows-x64
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download Android AAR artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: linkpoint-base-android-aar
+          path: dist
+
+      - name: Download iOS XCFramework artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: linkpoint-base-ios-xcframework
+          path: dist
+
+      - name: Download macOS frameworks artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: linkpoint-base-macos-framework
+          path: dist
+
+      - name: Download Windows x64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: linkpoint-base-windows-x64-dll
+          path: dist
+
+      - name: Download Linux x64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: linkpoint-base-linux-x64-so
+          path: dist
+
+      - name: Download Linux arm64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: linkpoint-base-linux-arm64-so
+          path: dist
+
+      - name: Generate and verify SHA-256 checksums
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid release tag '$RELEASE_TAG'"
+            exit 1
+          fi
+          cd dist
+          LC_ALL=C sha256sum linkpoint-base-* | sort -k2 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid release tag '$RELEASE_TAG'"
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" dist/* \
+            --verify-tag \
+            --title "$RELEASE_TAG" \
+            --generate-notes

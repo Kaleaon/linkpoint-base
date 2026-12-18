@@ -131,18 +131,8 @@ class AnimeshStore {
     }
 
     /** Attach a resolved rig to the record for [objectId] (from a fetched mesh asset). */
-    fun setRig(objectId: Uuid, rig: RigBinding): Boolean {
-        var changed = false
-        _objects.update { current ->
-            val old = current[objectId] ?: return@update current
-            // Settled is final: a rig cannot land after the fetch
-            // settled (with or without a binding).
-            if (old.rigResolved) return@update current
-            changed = true
-            current + (objectId to old.copy(rig = rig, rigResolved = true))
-        }
-        return changed
-    }
+    fun setRig(objectId: Uuid, rig: RigBinding): Boolean =
+        updateRigOnce(objectId) { it.copy(rig = rig, rigResolved = true) }
 
     /**
      * Mark the rig fetch for [objectId] settled without a binding: the mesh
@@ -150,14 +140,22 @@ class AnimeshStore {
      * [ViewerSession.requestAnimeshRig]). The record keeps `rig = null`
      * and `rigResolved = true`, so the shell stops asking.
      */
-    fun markRigResolved(objectId: Uuid): Boolean {
+    fun markRigResolved(objectId: Uuid): Boolean =
+        updateRigOnce(objectId) { it.copy(rigResolved = true) }
+
+    private fun updateRigOnce(
+        objectId: Uuid,
+        transform: (AnimeshObject) -> AnimeshObject,
+    ): Boolean {
         var changed = false
         _objects.update { current ->
+            changed = false
             val old = current[objectId] ?: return@update current
-            // Settling twice is a no-op, not a second settle.
+            // Settled is final: a rig cannot land after the fetch
+            // settled (with or without a binding), and settling twice is a no-op.
             if (old.rigResolved) return@update current
             changed = true
-            current + (objectId to old.copy(rigResolved = true))
+            current + (objectId to transform(old))
         }
         return changed
     }

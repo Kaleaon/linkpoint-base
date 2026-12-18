@@ -3140,3 +3140,17 @@ hidden_files (BC-1..BC-9). Claim BC items here before starting.
   BC-4 presence/QuickPrefs verbs, BC-5 live-unpack verbs,
   BC-6 payment surface contract, BC-7 pure policy files,
   BC-8 diverged-file reconciliation, BC-9 feature clusters.
+- **Inventory verbs (task inventory, notecard create/save, give) — DONE 2026-12-15**
+  (goal:linkpoint-viewer-for-apple-platforms-continual-development s1352;
+  claim recorded in this landing commit, no separate claim push).
+  Base commonMain gains: RequestTaskInventory/MoveTaskInventory/
+  ReplyTaskInventory (Low 288/289/290) + TaskInventoryParser over the
+  Xfer file, UpdateCreateInventoryItem/BulkUpdateInventory (Low
+  267/281) decode + live merge, createNotecardAsync/saveNotecardText
+  via UpdateNotecardAgentInventory + BC-1 codec, giveInventoryItem
+  (IM dialog 4, 17-byte bucket; links/trashed/non-transferable
+  blocked), deleteObject, taskInventories/objectProperties flows,
+  and InventoryState.findItem/trashFolderId/subtreeFolderIds +
+  InventoryItem.isLink (asset types 24/25). Shell follow-up:
+  consume copyTaskInventoryToFolder/taskInventories in shells;
+  XCFramework/Appetize pickup is the Apple shell's next step.

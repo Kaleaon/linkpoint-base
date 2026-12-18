@@ -1,5 +1,7 @@
 package app.linkpoint.core.net
 
+import app.linkpoint.core.i18n.LocalizedMessage
+import app.linkpoint.core.i18n.StringKeys
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
@@ -32,7 +34,7 @@ object Caps {
     // after login / region change / preference change (official viewer's
     // LLAgentLanguage::update); a region that does not offer it simply
     // never answers with the key, and the POST is skipped.
-    val WANTED = listOf("EventQueueGet", "GetTexture", "ViewerAsset", "GetMesh", "GetMesh2", "FetchInventoryDescendents2", "InventoryAPIv3", "ExtEnvironment", "ParcelVoiceInfoRequest", "ProvisionVoiceAccountRequest", "VoiceSignalingRequest", "SpatialVoiceModerationRequest", "SimulatorFeatures", "ChatSessionRequest", "RenderMaterials", "ModifyMaterialParams", "UpdateAvatarAppearance", "UploadBakedTexture", "GroupMemberData", "GetDisplayNames", "ReadOfflineMsgs", "AcceptFriendship", "AcceptGroupInvite", "DeclineGroupInvite", "AgentProfile", "PersistentChatConversationsRequest", "PersistentChatHistoryRequest", "AvatarRenderInfo", "UpdateAgentLanguage")
+    val WANTED = listOf("EventQueueGet", "GetTexture", "ViewerAsset", "GetMesh", "GetMesh2", "FetchInventoryDescendents2", "InventoryAPIv3", "UpdateNotecardAgentInventory", "ExtEnvironment", "ParcelVoiceInfoRequest", "ProvisionVoiceAccountRequest", "VoiceSignalingRequest", "SpatialVoiceModerationRequest", "SimulatorFeatures", "ChatSessionRequest", "RenderMaterials", "ModifyMaterialParams", "UpdateAvatarAppearance", "UploadBakedTexture", "GroupMemberData", "GetDisplayNames", "ReadOfflineMsgs", "AcceptFriendship", "AcceptGroupInvite", "DeclineGroupInvite", "AgentProfile", "PersistentChatConversationsRequest", "PersistentChatHistoryRequest", "AvatarRenderInfo", "UpdateAgentLanguage")
 
     /** Result of a seed capability POST: string capability URLs plus any inline SimulatorFeatures map. */
     data class SeedResult(
@@ -45,7 +47,13 @@ object Caps {
 
     suspend fun fetchWithFeatures(http: Http, seedUrl: String, names: List<String> = WANTED): SeedResult {
         val r = http.post(seedUrl, Llsd.toXml(names).encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
-        if (!r.ok) throw HttpException("Seed capability answered HTTP ${r.status}", r.status)
+        if (!r.ok) {
+            throw HttpException(
+                message = "Seed capability answered HTTP ${r.status}",
+                status = r.status,
+                localized = LocalizedMessage(StringKeys.SESSION_CAPS_SERVER_ERROR),
+            )
+        }
         val map = Llsd.parseXml(r.body).asLlsdMap() ?: return SeedResult(emptyMap(), null)
         val caps = map.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
         val inlineFeatures = map["SimulatorFeatures"].asLlsdMap()
@@ -90,13 +98,42 @@ object Caps {
 
 class SimEvent(val message: String, val body: Map<String, Any?>)
 
+/** Structured failure codes for [EventQueue]. */
+enum class EventQueueErrorCode(val stringKey: String) {
+    GONE(StringKeys.SESSION_EVENT_QUEUE_GONE),
+    FAILING(StringKeys.SESSION_EVENT_QUEUE_FAILING),
+}
+
+/** Structured error reported by [EventQueue.runWithError], keeping diagnostics separate from user-facing copy. */
+data class EventQueueError(
+    val code: EventQueueErrorCode,
+    val localized: LocalizedMessage = LocalizedMessage(code.stringKey),
+    val status: Int? = null,
+    val diagnostic: String? = null,
+)
+
 /** Classification of why [EventQueue.run] stopped polling. */
 sealed class EventQueueExit {
     /** The simulator returned HTTP 404 — the event queue endpoint expired or was recycled. */
-    data class Expired(val message: String = "The event queue is gone (HTTP 404)") : EventQueueExit()
+    data class Expired(
+        val message: String = "The event queue is gone (HTTP 404)",
+        val error: EventQueueError = EventQueueError(
+            code = EventQueueErrorCode.GONE,
+            status = 404,
+            diagnostic = message,
+        ),
+    ) : EventQueueExit()
 
     /** Repeated transport or server errors exceeded the consecutive failure budget. */
-    data class TransientFailure(val message: String, val cause: Throwable? = null) : EventQueueExit()
+    data class TransientFailure(
+        val message: String,
+        val cause: Throwable? = null,
+        val error: EventQueueError = EventQueueError(
+            code = EventQueueErrorCode.FAILING,
+            status = (cause as? HttpException)?.status,
+            diagnostic = cause?.message ?: message,
+        ),
+    ) : EventQueueExit()
 
     /** Polling stopped because the coroutine scope was cancelled. */
     data object Cancelled : EventQueueExit()
@@ -117,6 +154,18 @@ class EventQueue(
         onEvent: suspend (SimEvent) -> Unit,
         onError: (String) -> Unit = {},
         onHealthy: () -> Unit = {},
+    ): EventQueueExit = runWithError(
+        scope = scope,
+        onEvent = onEvent,
+        onError = { err -> onError(err.localized.resolve("en")) },
+        onHealthy = onHealthy,
+    )
+
+    suspend fun runWithError(
+        scope: CoroutineScope,
+        onEvent: suspend (SimEvent) -> Unit,
+        onError: (EventQueueError) -> Unit = {},
+        onHealthy: () -> Unit = {},
     ): EventQueueExit {
         var ack: Int? = null
         var failures = 0
@@ -126,8 +175,13 @@ class EventQueue(
                 val r = http.post(url, req.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 100_000)
                 when {
                     r.status == 404 -> {
-                        val exit = EventQueueExit.Expired()
-                        onError(exit.message)
+                        val err = EventQueueError(
+                            code = EventQueueErrorCode.GONE,
+                            status = 404,
+                            diagnostic = "The event queue is gone (HTTP 404)",
+                        )
+                        val exit = EventQueueExit.Expired(error = err)
+                        onError(err)
                         return exit
                     }
                     r.status == 499 || r.status == 502 || r.status == 504 -> {
@@ -135,7 +189,11 @@ class EventQueue(
                         onHealthy()
                         continue
                     } // poll timed out with no events
-                    !r.ok -> throw HttpException("Event queue answered HTTP ${r.status}", r.status)
+                    !r.ok -> throw HttpException(
+                        message = "Event queue answered HTTP ${r.status}",
+                        status = r.status,
+                        localized = LocalizedMessage(StringKeys.SESSION_EVENT_QUEUE_SERVER_ERROR),
+                    )
                 }
                 failures = 0
                 onHealthy()
@@ -152,8 +210,13 @@ class EventQueue(
                 failures++
                 if (failures >= maxConsecutiveFailures) {
                     val msg = "The event queue keeps failing: ${e.message ?: e::class.simpleName}"
-                    val exit = EventQueueExit.TransientFailure(msg, e)
-                    onError(exit.message)
+                    val err = EventQueueError(
+                        code = EventQueueErrorCode.FAILING,
+                        status = (e as? HttpException)?.status,
+                        diagnostic = e.message,
+                    )
+                    val exit = EventQueueExit.TransientFailure(msg, e, err)
+                    onError(err)
                     return exit
                 }
                 delay(retryBaseDelayMs * failures)

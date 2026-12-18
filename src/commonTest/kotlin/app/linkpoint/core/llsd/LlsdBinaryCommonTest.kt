@@ -67,4 +67,62 @@ class LlsdBinaryCommonTest {
         val e3 = assertFailsWith<IllegalArgumentException> { LlsdBinary.parse(byteArrayOf('u'.code.toByte(), 1, 2, 3)) }
         assertEquals("Truncated LLSD", e3.message)
     }
+
+    @Test fun binaryHighBytesPreserveSignedCharWrapSemantics() {
+        val e80 = assertFailsWith<IllegalArgumentException> { LlsdBinary.parse(byteArrayOf(0x80.toByte())) }
+        assertEquals("Unknown LLSD type '\uFF80'", e80.message)
+
+        val eFF = assertFailsWith<IllegalArgumentException> { LlsdBinary.parse(byteArrayOf(0xFF.toByte())) }
+        assertEquals("Unknown LLSD type '\uFFFF'", eFF.message)
+
+        // High byte in container terminator positions should produce the container error, not a Char range error.
+        val badArrayClose = assertFailsWith<IllegalArgumentException> {
+            LlsdBinary.parse(byteArrayOf('['.code.toByte()) + be32(0) + byteArrayOf(0x80.toByte()))
+        }
+        assertEquals("Missing ]", badArrayClose.message)
+
+        val badMapKey = assertFailsWith<IllegalArgumentException> {
+            LlsdBinary.parse(byteArrayOf('{'.code.toByte()) + be32(1) + byteArrayOf(0xFF.toByte()))
+        }
+        assertEquals("Expected map key", badMapKey.message)
+
+        val badMapClose = assertFailsWith<IllegalArgumentException> {
+            LlsdBinary.parse(byteArrayOf('{'.code.toByte()) + be32(0) + byteArrayOf(0x80.toByte()))
+        }
+        assertEquals("Missing }", badMapClose.message)
+    }
+
+    @Test fun notationHighBytesPreserveSignedCharWrapSemantics() {
+        // '{' followed by 0x80 is not notation; it falls through to binary map parsing (and fails with truncation).
+        val nonNotation = assertFailsWith<IllegalArgumentException> {
+            LlsdBinary.parse(byteArrayOf('{'.code.toByte(), 0x80.toByte()))
+        }
+        assertEquals("Truncated LLSD", nonNotation.message)
+
+        // High byte encountered where a notation value is expected should format the wrapped Char.
+        val unexpected80 = assertFailsWith<IllegalArgumentException> {
+            LlsdBinary.parse(byteArrayOf('{'.code.toByte(), '\''.code.toByte(), 'a'.code.toByte(), '\''.code.toByte(), ':'.code.toByte(), 0x80.toByte(), '}'.code.toByte()))
+        }
+        assertEquals("Unexpected '\uFF80' in LLSD notation", unexpected80.message)
+
+        val unexpectedFF = assertFailsWith<IllegalArgumentException> {
+            LlsdBinary.parse(byteArrayOf('{'.code.toByte(), '\''.code.toByte(), 'a'.code.toByte(), '\''.code.toByte(), ':'.code.toByte(), 0xFF.toByte(), '}'.code.toByte()))
+        }
+        assertEquals("Unexpected '\uFFFF' in LLSD notation", unexpectedFF.message)
+
+        // High byte in word(): 0xFF ('\uFFFF', non-letter) stops word(), while 0x80 ('\uFF80', Unicode Lo) is consumed just like Int.toChar().
+        val wordFollowedByFF = assertFailsWith<IllegalArgumentException> {
+            LlsdBinary.parse("{'b':[true".encodeToByteArray() + byteArrayOf(0xFF.toByte(), ']'.code.toByte(), '}'.code.toByte()))
+        }
+        assertEquals("Unexpected '\uFFFF' in LLSD notation", wordFollowedByFF.message)
+
+        val wordFollowedBy80 = LlsdBinary.parse("{'b':[true".encodeToByteArray() + byteArrayOf(0x80.toByte(), ']'.code.toByte(), '}'.code.toByte()))
+        assertEquals(mapOf("b" to listOf(true)), wordFollowedBy80.value)
+
+        // High byte terminating a notation number stops scanning cleanly and formats the wrapped Char.
+        val numberFollowedByHighByte = assertFailsWith<IllegalArgumentException> {
+            LlsdBinary.parse("{'n':[i42".encodeToByteArray() + byteArrayOf(0x80.toByte(), ']'.code.toByte(), '}'.code.toByte()))
+        }
+        assertEquals("Unexpected '\uFF80' in LLSD notation", numberFollowedByHighByte.message)
+    }
 }

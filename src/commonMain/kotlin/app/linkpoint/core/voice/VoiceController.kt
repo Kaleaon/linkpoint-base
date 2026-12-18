@@ -2,6 +2,7 @@ package app.linkpoint.core.voice
 import kotlin.concurrent.Volatile
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.i18n.LocalizedMessage
 import app.linkpoint.core.net.Http
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -56,6 +57,12 @@ class VoiceController(
      */
     var voiceProcessingSettings: () -> VoiceProcessingSettings = { VoiceProcessingSettings.DEFAULT }
 
+    /**
+     * Active UI language supplier for resolving plain-language voice failure messages.
+     * Defaults to `"en"`; the session wires it to [app.linkpoint.core.ViewerSession.resolvedLanguage].
+     */
+    var language: () -> String = { "en" }
+
     private val _events = MutableSharedFlow<VoiceEvent>(extraBufferCapacity = 16)
     /** Session events (self-moderator-mute, trickle/ICE failures); the session is the source, this mirrors it. */
     val events: SharedFlow<VoiceEvent> = _events
@@ -71,6 +78,18 @@ class VoiceController(
     private val _failure = MutableStateFlow<String?>(null)
     /** Why the last session failed, when it did. */
     val failure: StateFlow<String?> = _failure
+
+    private val _failureCode = MutableStateFlow<VoiceFailureCode?>(null)
+    /** Structured failure code for the last failure, when it occurred. */
+    val failureCode: StateFlow<VoiceFailureCode?> = _failureCode
+
+    private val _failureMessage = MutableStateFlow<LocalizedMessage?>(null)
+    /** Structured localized message for the last failure, when it occurred. */
+    val failureMessage: StateFlow<LocalizedMessage?> = _failureMessage
+
+    private val _failureDiagnostic = MutableStateFlow<String?>(null)
+    /** Technical diagnostic detail for logs only. */
+    val failureDiagnostic: StateFlow<String?> = _failureDiagnostic
 
     private val _participants = MutableStateFlow<Map<Uuid, VoiceParticipant>>(emptyMap())
     /** Participants of the active channel, with live speaking levels. */
@@ -162,7 +181,15 @@ class VoiceController(
         join(VoiceChannelSpec.Multiagent(channel, credentials), primary = true)
 
     suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true) {
-        val eng = engine ?: throw VoiceException("No voice engine installed")
+        val eng = engine ?: run {
+            val localized = LocalizedMessage(VoiceFailureCode.NO_ENGINE.stringKey)
+            val msg = localized.resolve(language())
+            _failure.value = msg
+            _failureCode.value = VoiceFailureCode.NO_ENGINE
+            _failureMessage.value = localized
+            _failureDiagnostic.value = "No voice engine installed"
+            throw VoiceException(msg, VoiceFailureCode.NO_ENGINE, localized, diagnostic = "No voice engine installed")
+        }
         leave()
         _isSpatialChannel.value = spec is VoiceChannelSpec.Local
         val s = VoiceChannelSession(
@@ -173,10 +200,14 @@ class VoiceController(
             gridKey = { gridKey },
             localAgentId = localAgentId,
             voiceProcessingSettings = voiceProcessingSettings,
+            language = language,
         )
         session = s
         mirrorJobs += scope.launch { s.state.collect { _state.value = it } }
         mirrorJobs += scope.launch { s.failure.collect { _failure.value = it } }
+        mirrorJobs += scope.launch { s.failureCode.collect { _failureCode.value = it } }
+        mirrorJobs += scope.launch { s.failureMessage.collect { _failureMessage.value = it } }
+        mirrorJobs += scope.launch { s.failureDiagnostic.collect { _failureDiagnostic.value = it } }
         mirrorJobs += scope.launch { s.participants.collect { _participants.value = it } }
         mirrorJobs += scope.launch { s.parcelVoice.collect { if (it != null) _parcelVoice.value = it } }
         mirrorJobs += scope.launch { s.events.collect { _events.tryEmit(it) } }

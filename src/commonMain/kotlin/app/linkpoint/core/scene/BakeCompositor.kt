@@ -314,7 +314,7 @@ object BakeCompositor {
                 val v = (y + 0.5f) / h
                 for (x in 0 until w) {
                     val u = (x + 0.5f) / w
-                    val value = if (field != null) sampleField(field, gradImg!!.width, gradImg.height, u, v) else eff
+                    val value = if (field != null) sampleField(field, gradImg.width, gradImg.height, u, v) else eff
                     val ai = (y * w + x) * 4 + 3
                     buf[ai] = if (param.multiplyBlend) {
                         (buf[ai] * value).coerceIn(0f, 1f)

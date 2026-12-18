@@ -243,10 +243,10 @@ object XmlLite {
                     } ?: fail("Undefined entity &$name;")
                     if (cp < 0 || cp > 0x10FFFF || cp in 0xD800..0xDFFF) fail("Bad character reference &$name;")
                     if (cp < 0x10000) {
-                        cp.toChar().toString()
+                        Char(cp).toString()
                     } else {
                         val v = cp - 0x10000
-                        charArrayOf((0xD800 + (v shr 10)).toChar(), (0xDC00 + (v and 0x3FF)).toChar()).concatToString()
+                        charArrayOf(Char(0xD800 + (v shr 10)), Char(0xDC00 + (v and 0x3FF))).concatToString()
                     }
                 }
             }

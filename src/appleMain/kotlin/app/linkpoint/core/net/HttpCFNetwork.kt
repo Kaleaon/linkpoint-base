@@ -155,8 +155,6 @@ class CFNetworkHttp : BaseHttp() {
                 }
                 currentUrl = nextUrl
             }
-            @Suppress("UNREACHABLE_CODE")
-            throw HttpException("Redirect loop terminated unexpectedly")
         }
 
     private fun executeSingleRequest(

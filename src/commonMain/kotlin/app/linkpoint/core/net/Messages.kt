@@ -2,6 +2,7 @@ package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.directory.EventHit
@@ -366,6 +367,22 @@ sealed class Incoming {
         val lastOwnerId: Uuid,
         val name: String,
         val description: String,
+    ) : Incoming()
+    /** ReplyTaskInventory (Low 290): names the Xfer file carrying an object's task inventory (empty filename = empty task inventory). */
+    data class ReplyTaskInventory(val taskId: Uuid, val serial: Int, val filename: String) : Incoming()
+    /** UpdateCreateInventoryItem (Low 267): simulator confirmation of a newly created or updated inventory item. */
+    data class UpdateCreateInventoryItem(
+        val agentId: Uuid,
+        val simApproved: Boolean,
+        val transactionId: Uuid,
+        val items: List<InventoryItem>,
+    ) : Incoming()
+    /** BulkUpdateInventory (Low 281): simulator push of newly delivered folders and items (e.g. from MoveTaskInventory or offers). */
+    data class BulkUpdateInventory(
+        val agentId: Uuid,
+        val transactionId: Uuid,
+        val folders: List<InventoryFolder>,
+        val items: List<InventoryItem>,
     ) : Incoming()
     data class CoarseLocations(val locations: List<IntArray>, val youIndex: Int, val ids: List<Uuid>) : Incoming()
     /**
@@ -1450,6 +1467,37 @@ object Messages {
     }
 
     /**
+     * RequestTaskInventory (Low 289): ask the simulator for the contents of an
+     * in-world object's task inventory. The simulator replies with
+     * `ReplyTaskInventory` (Low 290) naming an Xfer file.
+     */
+    fun requestTaskInventory(agentId: Uuid, sessionId: Uuid, localId: Long): Outgoing =
+        Outgoing(
+            Msg.RequestTaskInventory,
+            agentData(agentId, sessionId).u32(localId).toByteArray(),
+            true,
+        )
+
+    /**
+     * MoveTaskInventory (Low 288): copy (or move if no-copy) an item from an
+     * in-world object's task inventory into an agent inventory folder.
+     */
+    fun moveTaskInventory(agentId: Uuid, sessionId: Uuid, localId: Long, folderId: Uuid, itemId: Uuid): Outgoing =
+        Outgoing(
+            Msg.MoveTaskInventory,
+            agentData(agentId, sessionId).u32(localId).uuid(folderId).uuid(itemId).toByteArray(),
+            true,
+        )
+
+    /**
+     * Build the 17-byte binary bucket for `ImprovedInstantMessage` dialog 4
+     * (`IM_INVENTORY_OFFERED`): 1-byte asset type followed by 16-byte item UUID.
+     */
+    fun inventoryOfferBucket(assetType: Int, itemId: Uuid): ByteArray =
+        WireWriter().u8(assetType and 0xFF).uuid(itemId).toByteArray()
+
+
+    /**
      * CreateInventoryItem (Low 305, zerocoded in the template):
      * ask the simulator to create an item of an existing asset
      * transaction ([transactionId] names the uploaded asset, or is
@@ -1888,6 +1936,30 @@ object Messages {
                 Incoming.GenericMessage(transaction, method, List(r.u8()) { r.bin1() })
             }
             Msg.GenericStreamingMessage -> Incoming.GenericStreaming(r.u16(), r.bin2())
+            Msg.ReplyTaskInventory -> Incoming.ReplyTaskInventory(r.uuid(), r.s16(), r.str1())
+            Msg.UpdateCreateInventoryItem -> {
+                val agentId = r.uuid()
+                val simApproved = r.bool()
+                val transactionId = r.uuid()
+                val count = r.u8()
+                val items = List(count) { readInventoryItemBlock(r, bulkOrder = false) }
+                Incoming.UpdateCreateInventoryItem(agentId, simApproved, transactionId, items)
+            }
+            Msg.BulkUpdateInventory -> {
+                val agentId = r.uuid()
+                val transactionId = r.uuid()
+                val folderCount = r.u8()
+                val folders = List(folderCount) {
+                    val folderId = r.uuid()
+                    val parentRaw = r.uuid()
+                    val typeDefault = r.u8().toByte().toInt()
+                    val name = r.str1()
+                    InventoryFolder(folderId, if (parentRaw == NULL_UUID) null else parentRaw, name, typeDefault, 0)
+                }
+                val itemCount = r.u8()
+                val items = List(itemCount) { readInventoryItemBlock(r, bulkOrder = true) }
+                Incoming.BulkUpdateInventory(agentId, transactionId, folders, items)
+            }
             Msg.SendXferPacket -> {
                 val id = r.u64().toULong(); val packet = r.u32()
                 Incoming.XferPacket(id, packet, r.bin2())
@@ -1897,5 +1969,58 @@ object Messages {
             Msg.LogoutReply -> Incoming.LogoutReply
             else -> Incoming.Unhandled(id)
         }
+    }
+
+    private fun readInventoryItemBlock(r: WireReader, bulkOrder: Boolean): InventoryItem {
+        val itemId = r.uuid()
+        val folderId = if (bulkOrder) {
+            r.u32() // CallbackID
+            r.uuid()
+        } else {
+            val f = r.uuid()
+            r.u32() // CallbackID
+            f
+        }
+        val creatorId = r.uuid()
+        val ownerId = r.uuid()
+        val groupId = r.uuid()
+        val baseMask = r.u32().toInt()
+        val ownerMask = r.u32().toInt()
+        val groupMask = r.u32().toInt()
+        val everyoneMask = r.u32().toInt()
+        val nextOwnerMask = r.u32().toInt()
+        val groupOwned = r.bool()
+        val assetRaw = r.uuid()
+        val assetType = r.u8().toByte().toInt()
+        val invType = r.u8().toByte().toInt()
+        val flags = r.u32().toInt()
+        val saleType = r.u8()
+        val salePrice = r.s32()
+        val name = r.str1()
+        val description = r.str1()
+        val creationDate = r.s32()
+        r.u32() // CRC
+        return InventoryItem(
+            id = itemId,
+            parentId = folderId,
+            name = name,
+            assetType = assetType,
+            invType = invType,
+            description = description,
+            assetId = if (assetRaw == NULL_UUID) null else assetRaw,
+            creatorId = creatorId,
+            ownerId = ownerId,
+            groupId = groupId,
+            baseMask = baseMask,
+            ownerMask = ownerMask,
+            groupMask = groupMask,
+            everyoneMask = everyoneMask,
+            nextOwnerMask = nextOwnerMask,
+            groupOwned = groupOwned,
+            flags = flags,
+            saleType = saleType,
+            salePrice = salePrice,
+            creationDate = creationDate,
+        )
     }
 }

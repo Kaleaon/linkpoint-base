@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
 plugins {
     kotlin("multiplatform") version "2.4.21"
@@ -9,7 +10,11 @@ plugins {
 }
 
 group = "app.linkpoint"
-version = "0.1.0"
+version = providers.gradleProperty("releaseVersion")
+    .map { it.trim().removePrefix("v") }
+    .orNull
+    ?.takeIf { it.isNotEmpty() }
+    ?: "0.1.0"
 
 kotlin {
     // Android — consumed directly by Linkpoint-Android (Kotlin / Compose).
@@ -33,7 +38,14 @@ kotlin {
 
     // Desktop native — Kotlin/Native shared libraries with a C ABI.
     // Consumed by linkpoint-pc (Windows) and linkpoint-linux.
-    mingwX64()
+    val libcurlIncludeDir = providers.gradleProperty("libcurlIncludeDir").orNull?.trim()?.takeIf { it.isNotEmpty() }
+    val libcurlLibDir = providers.gradleProperty("libcurlLibDir").orNull?.trim()?.takeIf { it.isNotEmpty() }
+
+    mingwX64 {
+        binaries.sharedLib {
+            baseName = "linkpointbase"
+        }
+    }
     listOf(linuxX64(), linuxArm64()).forEach {
         val multiarchInclude =
             when (it.name) {
@@ -45,11 +57,22 @@ kotlin {
             cinterops {
                 val libcurl by creating {
                     defFile(project.file("src/linuxMain/nativeInterop/cinterop/libcurl.def"))
+                    if (libcurlIncludeDir != null) {
+                        includeDirs(libcurlIncludeDir)
+                    }
                     if (multiarchInclude != null) {
                         compilerOpts("-idirafter", multiarchInclude)
                     }
                     compilerOpts("-idirafter", "/usr/include")
                 }
+            }
+        }
+        it.binaries.sharedLib {
+            baseName = "linkpointbase"
+        }
+        if (libcurlLibDir != null) {
+            it.binaries.all {
+                linkerOpts("-L$libcurlLibDir")
             }
         }
     }
@@ -60,7 +83,15 @@ kotlin {
     // 'linkReleaseFrameworkIosSimulatorArm64' not found". baseName pins
     // the module name the Swift shells import: `import linkpoint_base`.
     // Static, so the unsigned simulator build needs no embed/sign step.
-    listOf(iosArm64(), iosSimulatorArm64(), macosArm64(), macosX64()).forEach {
+    val xcf = XCFramework("linkpoint_base")
+    listOf(iosArm64(), iosSimulatorArm64()).forEach {
+        it.binaries.framework {
+            baseName = "linkpoint_base"
+            isStatic = true
+            xcf.add(this)
+        }
+    }
+    listOf(macosArm64(), macosX64()).forEach {
         it.binaries.framework {
             baseName = "linkpoint_base"
             isStatic = true

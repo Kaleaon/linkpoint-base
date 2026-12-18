@@ -20,10 +20,12 @@ import app.linkpoint.core.net.HttpResponse
  */
 class FakeHttp(private val reply: (String, String) -> HttpResponse) : Http {
     val requests = ArrayList<Pair<String, String>>()
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse { requests += url to ""; return reply(url, "") }
+    val requestHeaders = ArrayList<Map<String, String>>()
+    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse { requests += url to ""; requestHeaders += headers; return reply(url, "") }
     override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
         val text = body.decodeToString()
         requests += url to text
+        requestHeaders += headers
         return reply(url, text)
     }
 }

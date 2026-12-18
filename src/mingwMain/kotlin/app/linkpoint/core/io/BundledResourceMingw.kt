@@ -35,6 +35,6 @@ private fun exeDirectory(): String? = memScoped {
     val buffer = allocArray<WCHARVar>(1024)
     val count = GetModuleFileNameW(null, buffer, 1024u)
     if (count == 0u || count >= 1024u) return null
-    val full = CharArray(count.toInt()) { buffer[it].toInt().toChar() }.concatToString()
+    val full = CharArray(count.toInt()) { Char(buffer[it].toInt()) }.concatToString()
     full.substringBeforeLast('\\').takeIf { it.isNotEmpty() && it != full }
 }

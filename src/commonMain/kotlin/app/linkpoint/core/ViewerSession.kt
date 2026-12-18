@@ -16,6 +16,8 @@ import app.linkpoint.core.inventory.AisHttpException
 import app.linkpoint.core.inventory.HttpAisTransport
 import app.linkpoint.core.inventory.InventoryOrphans
 import app.linkpoint.core.inventory.InventoryRepository
+import app.linkpoint.core.inventory.NotecardParser
+import app.linkpoint.core.inventory.TaskInventoryParser
 import app.linkpoint.core.inventory.UdpInventoryDataSource
 import app.linkpoint.core.i18n.*
 import app.linkpoint.core.im.ScriptPermission
@@ -241,7 +243,9 @@ class ViewerSession(
      * its join/leave functions; see docs/VOICE-SIGNALING.md.
      */
     val voice: app.linkpoint.core.voice.VoiceController =
-        app.linkpoint.core.voice.VoiceController(http, scope) { _capabilities.value }
+        app.linkpoint.core.voice.VoiceController(http, scope) { _capabilities.value }.apply {
+            language = ::resolvedLanguage
+        }
 
     /** Per-agent appearance + animation state (AV-3), fed by the AvatarAppearance/AvatarAnimation messages. */
     val appearances = app.linkpoint.core.scene.AvatarAppearanceStore { selfId }
@@ -701,6 +705,21 @@ class ViewerSession(
     /** Object-properties replies in flight, by the object they describe. */
     private val propertiesWaits = SynchronizedMap<Uuid, CompletableDeferred<app.linkpoint.core.scene.ObjectProperties>>()
 
+    private val _objectProperties = MutableStateFlow<Map<Uuid, app.linkpoint.core.scene.ObjectProperties>>(emptyMap())
+    /** Reactive map of known object properties keyed by object full UUID. */
+    val objectProperties: StateFlow<Map<Uuid, app.linkpoint.core.scene.ObjectProperties>> = _objectProperties
+
+    private val _taskInventories = MutableStateFlow<Map<Uuid, List<TaskInventoryItem>>>(emptyMap())
+    /** Reactive map of fetched task-inventory items keyed by task (object) UUID. */
+    val taskInventories: StateFlow<Map<Uuid, List<TaskInventoryItem>>> = _taskInventories
+
+    /** Convenience lookup for Swift/Kotlin callers reading one object's fetched task inventory. */
+    fun taskInventoryFor(taskId: Uuid): List<TaskInventoryItem>? = _taskInventories.value[taskId]
+
+    /** Pending `CreateInventoryItem` waiters keyed by transaction UUID. */
+    private val createItemWaiters = SynchronizedMap<Uuid, CompletableDeferred<InventoryItem>>()
+
+
     /** Object ids already asked for (dedup — the [requestedNames] pattern); cleared on login. */
     private val requestedProperties = HashSet<Uuid>()
 
@@ -758,6 +777,10 @@ class ViewerSession(
         _avatarComplexity.value = emptyMap(); _controlAvatarComplexity.value = emptyMap(); _reportedComplexity.value = emptyMap(); _renderInfoRegion.value = null; avatarRenderTimes.clear()
         _groups.value = emptyList(); groupStore.clear(); muteStore.clear(); nameStore.clear(); directoryStore.clear(); conversationStore.clear(); chatHistoryStore.clear(); chatHistoryRefreshJobs.values.forEach { it.cancel() }; chatHistoryRefreshJobs.clear(); transactionHistory.clear(); profileStore.clear(); propertiesStore.clear(); derenderStore.clear(); _activeConversation.value = null; requestedNames.clear(); requestedProperties.clear(); xfer.clear(); _parcel.value = null; _offers.value = emptyList()
         capsSettled = CompletableDeferred(); offlineMessagesRequested = false; chatHistoryRequested = false; orphanRecoveryDone = false
+        _taskInventories.value = emptyMap(); _objectProperties.value = emptyMap()
+        for ((txId, deferred) in createItemWaiters.entriesSnapshot()) {
+            createItemWaiters.remove(txId)?.cancel()
+        }
         _orphanedItems.value = emptyList(); _orphanedFolders.value = emptyList()
         _parcelMedia.value = null; _mediaPlayback.value = MediaPlayback()
         try {
@@ -1076,7 +1099,9 @@ class ViewerSession(
             // Go back to listening to the old simulator, if there was one.
             circuit = previous
             circuitJobs = if (previous != null) mutableListOf(scope.launch(start = CoroutineStart.UNDISPATCHED) { previous.messages.collect { onMessage(it) } }) else mutableListOf()
-            throw HttpException("The simulator did not complete the handshake in ${timeoutMs / 1000.0} seconds".replace(".0 ", " "))
+            val seconds = (timeoutMs / 1000.0).toString().removeSuffix(".0")
+            val localized = LocalizedMessage.of(StringKeys.SESSION_HANDSHAKE_TIMEOUT, "seconds" to seconds)
+            throw HttpException(t(localized), localized = localized)
         }
         previous?.close()
         currentSimIp = ip
@@ -1131,7 +1156,9 @@ class ViewerSession(
                 throw e
             } catch (e: Exception) {
                 capsSettled.complete(Unit)
-                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CAPS_UNREACHABLE, mapOf("reason" to (e.message ?: "")))))
+                val reason = (e as? HttpException)?.localized?.let { t(it) }
+                    ?: (e.message ?: "")
+                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CAPS_UNREACHABLE, mapOf("reason" to reason))))
             }
         }
     }
@@ -1219,12 +1246,12 @@ class ViewerSession(
 
     private suspend fun handleEventQueueExit(seed: String, exit: EventQueueExit) {
         if (exit is EventQueueExit.Cancelled) return
-        val exitMessage = when (exit) {
-            is EventQueueExit.Expired -> exit.message
-            is EventQueueExit.TransientFailure -> exit.message
+        val (exitMessage, exitError) = when (exit) {
+            is EventQueueExit.Expired -> exit.message to exit.error
+            is EventQueueExit.TransientFailure -> exit.message to exit.error
             EventQueueExit.Cancelled -> return
         }
-        _notices.tryEmit(ViewerNotice.Error(exitMessage))
+        _notices.tryEmit(ViewerNotice.Error(t(exitError.localized)))
         if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT || _state.value == ConnectionState.DISCONNECTED) {
             return
         }
@@ -1433,8 +1460,9 @@ class ViewerSession(
                         retriedAt = clock(); awaitingRetryStart = true
                         circuit?.send(retry)
                     } else {
-                        failTeleportSession(ex.message ?: "Teleport failed")
-                        _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (ex.message ?: "")))))
+                        val reason = (ex as? HttpException)?.localized?.let { t(it) } ?: ex.message
+                        failTeleportSession(reason ?: t(StringKeys.SESSION_TELEPORT_FAILED_GENERIC))
+                        _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (reason ?: "")))))
                     }
                 }
             }
@@ -1461,7 +1489,7 @@ class ViewerSession(
             }
             "ChatterBoxInvitation" -> {
                 groupStore.applyInvitation(e.body)?.let { invite ->
-                    system("${invite.fromName} invited you to a chat session")
+                    system(t(StringKeys.CHAT_SESSION_INVITED, mapOf("name" to invite.fromName)))
                 }
             }
             "ForceCloseChatterBoxSession" -> {
@@ -1605,7 +1633,7 @@ class ViewerSession(
                 circuit?.send(Messages.agentThrottle(agentId, sessionId, login!!.circuitCode, throttleList()))
                 _region.update {
                     val t = if (m.terrainStartHeights != null && m.terrainHeightRanges != null && m.terrainDetail.size == 4) TerrainInfo(m.terrainDetail, m.terrainStartHeights, m.terrainHeightRanges) else null
-                    RegionInfo(m.regionName, m.simAccess, it?.handle ?: 0, it?.position, m.waterHeight, t, m.simOwner, m.isEstateManager ?: false)
+                    RegionInfo(m.regionName, m.simAccess, it?.handle ?: 0, it?.position, m.waterHeight, t, m.simOwner, m.isEstateManager)
                 }
             }
             is Incoming.AgentMovementComplete -> {
@@ -1625,7 +1653,9 @@ class ViewerSession(
             is Incoming.FriendshipTerminated -> {
                 val ex = _friends.value.firstOrNull { it.id == m.otherId }
                 _friends.update { list -> list.filterNot { it.id == m.otherId } }
-                if (ex != null) system("${ex.name ?: "A friend"} removed you as a friend")
+                if (ex != null) {
+                    system(t(StringKeys.FRIENDS_REMOVED_YOU, mapOf("name" to (ex.name ?: t(StringKeys.FRIENDS_UNKNOWN_FRIEND)))))
+                }
             }
             is Incoming.FriendRightsChanged -> applyFriendRights(m)
             is Incoming.UuidNames -> {
@@ -1663,7 +1693,32 @@ class ViewerSession(
                     name = m.name, description = m.description, requestFlags = m.requestFlags,
                 )
                 propertiesStore.put(props)
+                _objectProperties.value = _objectProperties.value + (props.fullId to props)
                 propertiesWaits.remove(props.fullId)?.complete(props)
+            }
+            is Incoming.ReplyTaskInventory -> {
+                if (m.filename.isEmpty()) {
+                    _taskInventories.value = _taskInventories.value + (m.taskId to emptyList())
+                } else {
+                    xfer.download(m.filename) { bytes ->
+                        if (bytes != null) {
+                            val parsed = TaskInventoryParser.parse(bytes)
+                            _taskInventories.value = _taskInventories.value + (m.taskId to parsed)
+                        }
+                    }
+                }
+            }
+            is Incoming.UpdateCreateInventoryItem -> {
+                if (m.simApproved && m.items.isNotEmpty()) {
+                    mergeLiveInventoryUpdate(emptyList(), m.items)
+                    createItemWaiters.remove(m.transactionId)?.complete(m.items.first())
+                }
+            }
+            is Incoming.BulkUpdateInventory -> {
+                mergeLiveInventoryUpdate(m.folders, m.items)
+                if (m.items.isNotEmpty()) {
+                    createItemWaiters.remove(m.transactionId)?.complete(m.items.first())
+                }
             }
             is Incoming.CoarseLocations -> { coarse = m; applyCoarse(m) }
             is Incoming.MoneyBalance -> {
@@ -1797,23 +1852,24 @@ class ViewerSession(
             is Incoming.GroupNoticesList -> groupStore.applyNoticesList(m.groupId, m.entries)
             is Incoming.GroupProfileReply -> groupStore.applyProfile(m.profile)
             is Incoming.GroupCreated -> system(
-                if (m.success) (m.message.ifBlank { "Group created" })
-                else "Group creation failed: ${m.message.ifBlank { "the grid refused" }}",
+                if (m.success) (m.message.ifBlank { t(StringKeys.GROUPS_CREATED) })
+                else if (m.message.isNotBlank()) t(StringKeys.GROUPS_CREATE_FAILED_REASON, mapOf("reason" to m.message))
+                else t(StringKeys.GROUPS_CREATE_FAILED),
             )
             is Incoming.GroupJoined -> if (m.success) {
-                system("You joined the group")
+                system(t(StringKeys.GROUPS_JOINED))
             } else {
-                system("The group join was refused")
+                system(t(StringKeys.GROUPS_JOIN_REFUSED))
             }
-            is Incoming.GroupMemberEjected -> system(if (m.success) "Group member ejected" else "The ejection was refused")
+            is Incoming.GroupMemberEjected -> system(t(if (m.success) StringKeys.GROUPS_MEMBER_EJECTED else StringKeys.GROUPS_EJECT_REFUSED))
             is Incoming.GroupLeft -> if (m.success) {
                 _groups.update { list -> list.filterNot { it.id == m.groupId } }
                 groupStore.forgetSession(m.groupId)
-                system("You left the group")
+                system(t(StringKeys.GROUPS_LEFT))
             } else {
-                system("Leaving the group was refused")
+                system(t(StringKeys.GROUPS_LEAVE_REFUSED))
             }
-            is Incoming.GroupInviteResponse -> system("Group invitation sent")
+            is Incoming.GroupInviteResponse -> system(t(StringKeys.GROUPS_INVITE_SENT))
             is Incoming.GroupMembersData -> groupStore.applyMembers(m.groupId, m.members)
             is Incoming.GroupRolesData -> groupStore.applyRoles(m.groupId, m.roles)
             is Incoming.GroupTitlesData -> groupStore.applyTitleChoices(m.groupId, m.titles)
@@ -1933,7 +1989,8 @@ class ViewerSession(
                     // offer silently and it never surfaces.
                     val haystack = MessageHaystack(m.fromName, text, MessageHaystack.parseOfferRegion(text), from, MessageSourceType.OFFER)
                     if (!maybeAutoAnswerOffer(offer, haystack)) {
-                        system("${m.fromName} offered you an item: $text")
+                        val header = t(StringKeys.INVENTORY_OFFER_RECEIVED, mapOf("name" to m.fromName))
+                        system(if (text.isNotBlank()) "$header: $text" else header)
                         _offers.update { it + offer }
                     }
                 }
@@ -1955,7 +2012,7 @@ class ViewerSession(
                     val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.INVITE)
                     if (!maybeAutoAnswerOffer(offer, haystack)) {
                         _offers.update { it + offer }
-                        system("${m.fromName} invited you to a group: $text")
+                        system(t(StringKeys.GROUPS_INVITE_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
                     }
                 }
             }
@@ -1968,7 +2025,7 @@ class ViewerSession(
                 val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.LOAD_URL)
                 if (!maybeAutoAnswerLoadUrl(offer, haystack)) {
                     _offers.update { it + offer }
-                    system("${m.fromName} sent a web page offer: $text")
+                    system(t(StringKeys.NOTICES_WEB_PAGE_OFFER_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
                 }
             }
             // A message box (1) is display-only — the protocol has no
@@ -1977,7 +2034,7 @@ class ViewerSession(
             1 -> system(text)
             // GroupVote (7) is a proposal/vote notification from a group —
             // not a group notice (those are dialogs 32/37, below).
-            7 -> system("Group vote from ${m.fromName}: $text")
+            7 -> system(t(StringKeys.GROUPS_VOTE_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
             // A group session start (15): the session id is the group id.
             // A cardless/conference start (16) registers its session the
             // same way; neither carries chat text of its own.
@@ -2005,7 +2062,8 @@ class ViewerSession(
                 // silently and it never surfaces.
                 val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.TP_LURE)
                 if (!maybeAutoAnswerOffer(offer, haystack)) {
-                    system("${m.fromName} offered you a teleport: $text")
+                    val header = t(StringKeys.TELEPORT_OFFER_RECEIVED, mapOf("name" to m.fromName))
+                    system(if (text.isNotBlank()) "$header: $text" else header)
                     _offers.update { it + offer }
                 }
             }
@@ -2016,12 +2074,12 @@ class ViewerSession(
             32 -> app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { notice ->
                 groupStore.applyNotice(notice)
                 val groupName = _groups.value.firstOrNull { it.id == notice.groupId }?.name ?: m.fromName
-                system("Group notice from $groupName: ${notice.subject}")
+                system(t(StringKeys.GROUPS_NOTICE_RECEIVED, mapOf("name" to groupName, "subject" to notice.subject)))
                 maybeAutoAnswerGroupNotice(notice, groupName)
             }
             37 -> app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { groupStore.applyNotice(it) }
             39 -> {
-                system("${m.fromName} accepted your friendship offer")
+                system(t(StringKeys.FRIENDS_OFFER_ACCEPTED, mapOf("name" to m.fromName)))
                 // A fresh friendship starts with see-online granted both
                 // ways and the friend online (LibreMetaverse's accept arm;
                 // OpenSim stores CanSeeOnline both ways at creation).
@@ -2032,14 +2090,14 @@ class ViewerSession(
                 }
                 nameStore.put(app.linkpoint.core.names.AgentName.fromFullName(from, m.fromName))
             }
-            40 -> system("${m.fromName} declined your friendship offer")
+            40 -> system(t(StringKeys.FRIENDS_OFFER_DECLINED, mapOf("name" to m.fromName)))
             38 -> {
                 val offer = PendingOffer.Friend(m.sessionId, from, m.fromName, text)
                 // Omnifilter (U-65): a matching rule answers the
                 // friendship offer silently and it never surfaces.
                 val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.FRIENDSHIP)
                 if (!maybeAutoAnswerOffer(offer, haystack)) {
-                    system("${m.fromName} sent a friendship offer: $text")
+                    system(t(StringKeys.FRIENDS_OFFER_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
                     _offers.update { it + offer }
                 }
             }
@@ -2166,10 +2224,10 @@ class ViewerSession(
     /** Ask [toId] to be friends. The answer arrives later as a friendship accepted/declined message. */
     fun sendFriendRequest(toId: Uuid, message: String = "Would you like to be my friend?") {
         requireConnected()
-        require(toId != agentId) { "You cannot befriend yourself" }
+        require(toId != agentId) { t(StringKeys.FRIENDS_CANNOT_BEFRIEND_SELF) }
         // The transaction id of a friendship offer is carried in the IM session id field.
         circuit!!.send(Messages.instantMessage(agentId, sessionId, login!!.fullName, toId, message.trim(), dialog = 38, sessionIdForIm = Uuid.random()))
-        system("Friend request sent")
+        system(t(StringKeys.FRIENDS_REQUEST_SENT))
     }
 
     /**
@@ -2187,7 +2245,7 @@ class ViewerSession(
         val ex = _friends.value.first { it.id == friendId }
         _friends.update { list -> list.filterNot { it.id == friendId } }
         circuit!!.send(Messages.terminateFriendship(agentId, sessionId, friendId))
-        system("You removed ${ex.name ?: "a friend"} as a friend")
+        system(t(StringKeys.FRIENDS_YOU_REMOVED, mapOf("name" to (ex.name ?: t(StringKeys.FRIENDS_A_FRIEND)))))
     }
 
     /**
@@ -2615,14 +2673,20 @@ class ViewerSession(
     private fun t(key: String, vars: Map<String, String> = emptyMap()): String =
         StringsTable.text(key, resolvedLanguage(), vars)
 
+    private fun t(message: LocalizedMessage): String =
+        StringsTable.text(message, resolvedLanguage())
+
     /** Replaces the language preference (per-account preference; the shell persists it). */
     fun updateLanguagePreference(preference: LanguagePreference) {
+        val oldPreference = _languagePreference.value
         val oldResolved = resolvedLanguage()
         val newResolved = LanguageResolver.resolve(preference.language, systemLanguage())
+        val languageChanged = newResolved != oldResolved
+        val publicChanged = preference.languageIsPublic != oldPreference.languageIsPublic
         _languagePreference.value =
-            if (newResolved != oldResolved) preference.copy(purgeCacheOnNextStartup = true)
+            if (languageChanged) preference.copy(purgeCacheOnNextStartup = true)
             else preference
-        if (newResolved != oldResolved) scope.launch { updateAgentLanguage() }
+        if (languageChanged || publicChanged) scope.launch { updateAgentLanguage() }
     }
 
     /** Loads the language preference from the shell's per-account file text (null/blank = defaults). */
@@ -3386,9 +3450,9 @@ class ViewerSession(
     /** The offerTeleport core (U-65): CmdLine's `offertp` reports in its own words, so it suppresses this one. */
     private fun offerTeleportInternal(toId: Uuid, message: String, report: Boolean) {
         requireConnected()
-        require(toId != agentId) { "You cannot offer a teleport to yourself" }
+        require(toId != agentId) { t(StringKeys.TELEPORT_CANNOT_OFFER_SELF) }
         circuit!!.send(Messages.startLure(agentId, sessionId, toId, message.trim()))
-        if (report) system("Teleport offer sent")
+        if (report) system(t(StringKeys.TELEPORT_OFFER_SENT))
     }
 
     private fun applyCoarse(c: Incoming.CoarseLocations) {
@@ -3987,20 +4051,30 @@ class ViewerSession(
         val meshId = obj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return false
         val objectId = obj.fullId ?: return false
         if (attachments.attachmentByObjectId(objectId)?.rigResolved == true) return false
+        return launchRigResolution(
+            meshId = meshId,
+            onUnresolved = { attachments.markRigResolved(objectId) },
+            onResolved = { rig ->
+                val currentId = scene.get(localId)?.fullId ?: return@launchRigResolution
+                attachments.setRig(currentId, rig)
+            },
+        )
+    }
+
+    private fun launchRigResolution(
+        meshId: Uuid,
+        onUnresolved: () -> Unit,
+        onResolved: (app.linkpoint.core.scene.RigBinding) -> Unit,
+    ): Boolean {
         val deferred = meshFetcher.request(meshId) ?: return false
         scope.launch {
             val decoded = runCatching { deferred.await().getOrNull() }.getOrNull()
-            if (decoded == null) {
-                attachments.markRigResolved(objectId)
-                return@launch
-            }
-            val rig = app.linkpoint.core.scene.RigBinding.resolve(decoded.skin)
+            val rig = decoded?.let { app.linkpoint.core.scene.RigBinding.resolve(it.skin) }
             if (rig == null) {
-                attachments.markRigResolved(objectId)
-                return@launch
+                onUnresolved()
+            } else {
+                onResolved(rig)
             }
-            val currentId = scene.get(localId)?.fullId ?: return@launch
-            attachments.setRig(currentId, rig)
         }
         return true
     }
@@ -4045,10 +4119,19 @@ class ViewerSession(
         val record = attachments.attachment(agentId, point) ?: return null
         val rig = record.rig ?: return null
         val meshId = record.meshAssetId ?: return null
+        return computeSkinnedBounds(agentId, meshId, rig, now)
+    }
+
+    private fun computeSkinnedBounds(
+        subjectId: Uuid,
+        meshId: Uuid,
+        rig: app.linkpoint.core.scene.RigBinding,
+        now: Double,
+    ): app.linkpoint.core.scene.Aabb? {
         val decoded = meshFetcher.peek(meshId) ?: return null
         val skin = decoded.skin ?: return null
         val world = app.linkpoint.core.scene.SkeletonPose.worldMatrices(
-            posedPose(agentId, now),
+            posedPose(subjectId, now),
             app.linkpoint.core.scene.SkeletonPose.jointPositionOverrides(skin),
             app.linkpoint.core.scene.Vec3(0f, 0f, rig.pelvisOffset ?: 0f),
         )
@@ -4622,6 +4705,210 @@ class ViewerSession(
         is List<*> -> value.mapNotNull { it.asLlsdMap() }
         else -> emptyList()
     }
+
+    /**
+     * Request the task inventory (contents) of an in-world object by [localId]
+     * (`RequestTaskInventory`, Low 289). Results arrive in [taskInventories]
+     * once `ReplyTaskInventory` + Xfer download completes.
+     */
+    fun requestTaskInventory(localId: Long): Boolean {
+        if (_state.value != ConnectionState.CONNECTED) return false
+        val c = circuit ?: return false
+        c.send(Messages.requestTaskInventory(agentId, sessionId, localId))
+        return true
+    }
+
+    /**
+     * Copy (or move if no-copy) a task-inventory item from an in-world object
+     * into an agent inventory folder (`MoveTaskInventory`, Low 288).
+     */
+    fun copyTaskInventoryToFolder(localId: Long, itemId: Uuid, folderId: Uuid): Boolean {
+        if (_state.value != ConnectionState.CONNECTED) return false
+        val c = circuit ?: return false
+        c.send(Messages.moveTaskInventory(agentId, sessionId, localId, folderId, itemId))
+        return true
+    }
+
+    /**
+     * Delete an in-world object by [localId] (`ObjectDelete`, Low 89).
+     */
+    fun deleteObject(localId: Long, force: Boolean = false): Boolean {
+        if (_state.value != ConnectionState.CONNECTED) return false
+        val c = circuit ?: return false
+        c.send(Messages.objectDelete(agentId, sessionId, listOf(localId), force))
+        return true
+    }
+
+    /**
+     * Upload updated plain-text body for an existing notecard via the
+     * `UpdateNotecardAgentInventory` two-step LLSD capability using the
+     * canonical BC-1 [NotecardParser.encodeLindenNotecard] codec (no CR
+     * normalization). Returns the simulator-assigned new asset UUID.
+     */
+    suspend fun saveNotecardText(itemId: Uuid, bodyText: String): Uuid {
+        requireConnected()
+        val cap = _capabilities.value["UpdateNotecardAgentInventory"]
+            ?: throw IllegalStateException("This region does not offer the UpdateNotecardAgentInventory capability.")
+        val encoded = NotecardParser.encodeLindenNotecard(bodyText)
+        val initBody = Llsd.toXml(mapOf("item_id" to itemId)).encodeToByteArray()
+        val initResp = http.post(cap, initBody, "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)
+        if (!initResp.ok) {
+            throw IllegalStateException("UpdateNotecardAgentInventory request failed (HTTP ${initResp.status}).")
+        }
+        val initMap = Llsd.parseXml(initResp.body).asLlsdMap()
+            ?: throw IllegalStateException("UpdateNotecardAgentInventory returned an unreadable response.")
+        val uploaderUrl = (initMap["uploader"] as? String)?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException(
+                (initMap["message"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: "UpdateNotecardAgentInventory did not provide an uploader URL.",
+            )
+        val uploadResp = http.post(uploaderUrl, encoded, "application/octet-stream", mapOf("Accept" to "application/llsd+xml"), 60_000)
+        if (!uploadResp.ok) {
+            throw IllegalStateException("Notecard upload failed (HTTP ${uploadResp.status}).")
+        }
+        val uploadMap = Llsd.parseXml(uploadResp.body).asLlsdMap()
+            ?: throw IllegalStateException("Notecard upload returned an unreadable response.")
+        val state = uploadMap["state"] as? String
+        if (state != null && state != "complete") {
+            val errMsg = (uploadMap["message"] as? String)?.takeIf { it.isNotBlank() }
+                ?: "Notecard upload failed ($state)."
+            throw IllegalStateException(errMsg)
+        }
+        val newAssetId = (uploadMap["new_asset"] as? Uuid)
+            ?: (uploadMap["new_asset"] as? String)?.let { runCatching { Uuid.fromString(it) }.getOrNull() }
+            ?: Uuid.ZERO
+        if (newAssetId != Uuid.ZERO) {
+            findItem(itemId)?.let { existing ->
+                replaceLocalItem(existing.copy(assetId = newAssetId))
+            }
+        }
+        return newAssetId
+    }
+
+    /**
+     * Create a new notecard in [folderId] via `CreateInventoryItem`, await the
+     * simulator-assigned item ID in `UpdateCreateInventoryItem`, and upload
+     * [bodyText] via [saveNotecardText] (`UpdateNotecardAgentInventory`).
+     */
+    suspend fun createNotecardAsync(
+        folderId: Uuid,
+        name: String,
+        bodyText: String,
+        description: String = "",
+    ): InventoryItem {
+        requireConnected()
+        val trimmed = name.trim()
+        val cleanedName = (if (trimmed.isEmpty()) "New Note" else trimmed).take(63)
+        val c = circuit ?: throw IllegalStateException("Not connected to a simulator.")
+        val txId = Uuid.random()
+        val waiter = CompletableDeferred<InventoryItem>()
+        createItemWaiters[txId] = waiter
+        try {
+            c.send(
+                Messages.createInventoryItem(
+                    agentId = agentId,
+                    sessionId = sessionId,
+                    folderId = folderId,
+                    transactionId = txId,
+                    nextOwnerMask = 0x7FFFFFFF,
+                    type = 7, // AT_NOTECARD
+                    invType = 7, // IT_NOTECARD
+                    wearableType = 0,
+                    name = cleanedName,
+                    description = description,
+                ),
+            )
+            val created = withTimeoutOrNull(15_000L) { waiter.await() }
+                ?: run {
+                    fetchInventoryFolder(folderId)
+                    _inventory.value.items[folderId]
+                        ?.filter { it.assetType == 7 && it.name == cleanedName }
+                        ?.maxByOrNull { it.creationDate }
+                }
+                ?: throw IllegalStateException("Simulator did not confirm creation of \"$cleanedName\".")
+            val newAssetId = saveNotecardText(created.id, bodyText)
+            val finalItem = if (newAssetId != Uuid.ZERO) created.copy(assetId = newAssetId) else created
+            replaceLocalItem(finalItem)
+            return finalItem
+        } finally {
+            createItemWaiters.remove(txId)
+        }
+    }
+
+    /**
+     * Offer an inventory item to another resident via `ImprovedInstantMessage`
+     * dialog 4 (`IM_INVENTORY_OFFERED`) with the 17-byte binary bucket
+     * (`[assetType: 1B] + [itemId: 16B]`).
+     *
+     * Blocks links, non-transferable items, trashed items, null/self recipients.
+     * Removes the local copy of a no-copy item only after the send succeeds.
+     */
+    fun giveInventoryItem(itemId: Uuid, recipientId: Uuid): Boolean {
+        if (_state.value != ConnectionState.CONNECTED) return false
+        val c = circuit ?: return false
+        if (recipientId == Uuid.ZERO || recipientId == agentId) return false
+        val inv = _inventory.value
+        val item = inv.findItem(itemId) ?: return false
+        if (item.isLink) return false
+        val canTransfer = (item.ownerMask and 0x2000) != 0
+        if (!canTransfer) return false
+        val trashId = inv.trashFolderId()
+        if (trashId != null && item.parentId in inv.subtreeFolderIds(trashId)) return false
+        val bucket = Messages.inventoryOfferBucket(item.assetType, item.id)
+        val fromName = login?.fullName ?: ""
+        c.send(
+            Messages.instantMessage(
+                agentId = agentId,
+                sessionId = sessionId,
+                fromName = fromName,
+                toId = recipientId,
+                text = item.name,
+                dialog = ImDialog.INVENTORY_OFFERED,
+                sessionIdForIm = item.id,
+                fromGroup = false,
+                binaryBucket = bucket,
+            ),
+        )
+        val isNoCopy = (item.ownerMask and 0x8000) == 0
+        if (isNoCopy) {
+            removeLocalItem(item.id)
+        }
+        return true
+    }
+
+    /** Merge live folders and items from `UpdateCreateInventoryItem` / `BulkUpdateInventory` into [_inventory]. */
+    private fun mergeLiveInventoryUpdate(folders: List<InventoryFolder>, items: List<InventoryItem>) {
+        if (folders.isEmpty() && items.isEmpty()) return
+        _inventory.update { st ->
+            var nextFolders = st.folders
+            for (folder in folders) {
+                if (folder.id == Uuid.ZERO) continue
+                val prior = nextFolders[folder.id]
+                val merged = if (prior != null) {
+                    InventoryFolder(
+                        id = folder.id,
+                        parentId = folder.parentId ?: prior.parentId,
+                        name = folder.name.ifBlank { prior.name },
+                        typeDefault = if (folder.typeDefault == -1) prior.typeDefault else folder.typeDefault,
+                        version = if (folder.version == 0) prior.version else folder.version,
+                    )
+                } else {
+                    folder
+                }
+                nextFolders = nextFolders + (folder.id to merged)
+            }
+            var nextItems = st.items
+            for (item in items) {
+                if (item.id == Uuid.ZERO || item.parentId == Uuid.ZERO) continue
+                // Remove prior occurrence from any folder if item moved or updated.
+                val cleaned = nextItems.mapValues { (_, list) -> list.filterNot { it.id == item.id } }
+                val destList = (cleaned[item.parentId] ?: emptyList()) + item
+                nextItems = cleaned + (item.parentId to destList)
+            }
+            st.copy(folders = nextFolders, items = nextItems)
+        }
+    }
+
 
     // ---- inventory mutations (U-22) ------------------------------------------------------------
     //
@@ -5784,15 +6071,7 @@ class ViewerSession(
         val rig = record.rig ?: return null
         val rootObj = scene.get(record.rootLocalId) ?: return null
         val meshId = rootObj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return null
-        val decoded = meshFetcher.peek(meshId) ?: return null
-        val skin = decoded.skin ?: return null
-        val world = app.linkpoint.core.scene.SkeletonPose.worldMatrices(
-            posedPose(rootId, now),
-            app.linkpoint.core.scene.SkeletonPose.jointPositionOverrides(skin),
-            app.linkpoint.core.scene.Vec3(0f, 0f, rig.pelvisOffset ?: 0f),
-        )
-        val matrices = app.linkpoint.core.scene.SkinningBounds.skinMatrices(rig, world)
-        return app.linkpoint.core.scene.SkinningBounds.skinnedBounds(decoded.faces, matrices)
+        return computeSkinnedBounds(rootId, meshId, rig, now)
     }
 
     /**
@@ -5812,23 +6091,15 @@ class ViewerSession(
         if (animesh.objectFor(objectId) == null) return false
         val meshId = rootObj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return false
         if (animesh.objectFor(objectId)?.rigResolved == true) return false
-        val deferred = meshFetcher.request(meshId) ?: return false
-        scope.launch {
-            val decoded = runCatching { deferred.await().getOrNull() }.getOrNull()
-            if (decoded == null) {
-                animesh.markRigResolved(objectId)
-                return@launch
-            }
-            val rig = app.linkpoint.core.scene.RigBinding.resolve(decoded.skin)
-            if (rig == null) {
-                animesh.markRigResolved(objectId)
-                return@launch
-            }
-            // The root's full id is stable while the object lives; use the
-            // captured id, not a re-read (a child id would miss the record).
-            animesh.setRig(objectId, rig)
-        }
-        return true
+        return launchRigResolution(
+            meshId = meshId,
+            onUnresolved = { animesh.markRigResolved(objectId) },
+            onResolved = { rig ->
+                // The root's full id is stable while the object lives; use the
+                // captured id, not a re-read (a child id would miss the record).
+                animesh.setRig(objectId, rig)
+            },
+        )
     }
 
     // ---- User-driven macros (U-59, design §14) ----
@@ -6145,10 +6416,10 @@ class ViewerSession(
 
     /** Teleports to [x]/[y]/[z] in the current region, reporting the outcome as a CmdLine result. */
     private suspend fun teleportHere(x: Float, y: Float, z: Float, successReport: String): CmdLineResult {
-        val region = currentRegionName() ?: return CmdLineResult.Consumed("Unknown region")
+        val region = currentRegionName() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_REGION))
         return runCatching { teleport(region, x, y, z) }.fold(
             onSuccess = { CmdLineResult.Consumed(successReport) },
-            onFailure = { CmdLineResult.Consumed("Teleport failed: ${it.message}") },
+            onFailure = { CmdLineResult.Consumed(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (it.message ?: "")))) },
         )
     }
 
@@ -6195,70 +6466,82 @@ class ViewerSession(
         val command = settings.commandForWord(word) ?: return CmdLineResult.NotACommand
         val args = CmdLine.argsAfter(trimmed)
         val connected = _state.value == ConnectionState.CONNECTED
-        fun notConnected(): CmdLineResult = CmdLineResult.Consumed("Not connected to Second Life")
+        fun notConnected(): CmdLineResult = CmdLineResult.Consumed(t(StringKeys.CMD_NOT_CONNECTED))
         return when (command) {
             CmdLine.Command.TELEPORT_POSITION -> {
                 if (!connected) return notConnected()
-                val pos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
-                val parsed = CmdLine.parsePosition(args) ?: return CmdLineResult.Consumed("Usage: $word <x> <y> [z]")
+                val pos = currentPosition() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_POSITION))
+                val parsed = CmdLine.parsePosition(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_TP_POS, mapOf("word" to word)))
                 val z = if (parsed.third.isNaN()) pos.z else parsed.third
-                teleportHere(parsed.first, parsed.second, z, "Teleporting to ${currentRegionName()} (${parsed.first}, ${parsed.second}, $z)")
+                teleportHere(
+                    parsed.first, parsed.second, z,
+                    t(
+                        StringKeys.CMD_TELEPORTING_TO_COORDS,
+                        mapOf(
+                            "region" to (currentRegionName() ?: ""),
+                            "x" to parsed.first.toString(),
+                            "y" to parsed.second.toString(),
+                            "z" to z.toString(),
+                        ),
+                    ),
+                )
             }
             CmdLine.Command.TELEPORT_HEIGHT -> {
                 if (!connected) return notConnected()
-                val pos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
-                val z = args.toFloatOrNull() ?: return CmdLineResult.Consumed("Usage: $word <height>")
-                teleportHere(pos.x, pos.y, z, "Teleporting to height $z")
+                val pos = currentPosition() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_POSITION))
+                val z = args.toFloatOrNull() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_TP_HEIGHT, mapOf("word" to word)))
+                teleportHere(pos.x, pos.y, z, t(StringKeys.CMD_TELEPORTING_TO_HEIGHT, mapOf("z" to z.toString())))
             }
             CmdLine.Command.TELEPORT_GROUND -> {
                 if (!connected) return notConnected()
-                val pos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
-                val ground = heightmap.at(pos.x, pos.y) ?: return CmdLineResult.Consumed("Ground height unknown here — the terrain has not arrived yet")
-                teleportHere(pos.x, pos.y, ground, "Teleporting to the ground ($ground m)")
+                val pos = currentPosition() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_POSITION))
+                val ground = heightmap.at(pos.x, pos.y) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_GROUND_HEIGHT_UNKNOWN))
+                teleportHere(pos.x, pos.y, ground, t(StringKeys.CMD_TELEPORTING_TO_GROUND, mapOf("z" to ground.toString())))
             }
             CmdLine.Command.TELEPORT_HOME -> {
                 if (!connected) return notConnected()
                 runCatching { teleportHome() }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Teleporting home") },
-                    onFailure = { CmdLineResult.Consumed("Teleport failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORTING_HOME)) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
             CmdLine.Command.TELEPORT_REGION -> {
                 if (!connected) return notConnected()
-                if (args.isBlank()) return CmdLineResult.Consumed("Usage: $word <region name>")
+                if (args.isBlank()) return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_TP_REGION, mapOf("word" to word)))
                 runCatching { teleport(args) }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Teleporting to $args") },
-                    onFailure = { CmdLineResult.Consumed("Teleport failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORTING_TO_REGION, mapOf("region" to args))) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
             CmdLine.Command.DRAW_DISTANCE -> {
-                if (args.isBlank()) return CmdLineResult.Consumed("Draw distance ${drawDistanceMeters()} m")
-                val value = args.toFloatOrNull() ?: return CmdLineResult.Consumed("Usage: $word [metres] (or +n / -n for relative)")
+                if (args.isBlank()) return CmdLineResult.Consumed(t(StringKeys.CMD_DRAW_DISTANCE, mapOf("meters" to drawDistanceMeters().toString())))
+                val value = args.toFloatOrNull() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_DRAW_DISTANCE, mapOf("word" to word)))
                 val target = if (args.startsWith("+") || args.startsWith("-")) drawDistanceMeters() + value else value
-                CmdLineResult.Consumed("Draw distance ${setDrawDistance(target)} m")
+                CmdLineResult.Consumed(t(StringKeys.CMD_DRAW_DISTANCE, mapOf("meters" to setDrawDistance(target).toString())))
             }
             CmdLine.Command.UUID_TO_NAME -> {
                 if (!connected) return notConnected()
                 val id = runCatching { Uuid.fromString(args) }.getOrNull()
-                    ?: return CmdLineResult.Consumed("Usage: $word <uuid>")
+                    ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_UUID, mapOf("word" to word)))
                 val name = resolveNames(listOf(id))[id]
                     ?.let { "${it.firstName} ${it.lastName}".trim() }
                     ?.takeIf { it.isNotEmpty() }
-                CmdLineResult.Consumed(name ?: "No name found for $id")
+                CmdLineResult.Consumed(name ?: t(StringKeys.CMD_NO_NAME_FOR_ID, mapOf("id" to id.toString())))
             }
             CmdLine.Command.OFFER_TELEPORT -> {
                 if (!connected) return notConnected()
                 val target = findNearbyByPartialName(args) ?: return CmdLineResult.Consumed(
-                    if (args.isBlank()) "Usage: $word <partial name>" else "No one nearby named '$args'",
+                    if (args.isBlank()) t(StringKeys.CMD_USAGE_PARTIAL_NAME, mapOf("word" to word))
+                    else t(StringKeys.CMD_NO_ONE_NEARBY, mapOf("name" to args)),
                 )
                 runCatching { offerTeleportInternal(target.id, "Join me", report = false) }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Teleport offer sent to ${target.name ?: target.id}") },
-                    onFailure = { CmdLineResult.Consumed("Teleport offer failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORT_OFFER_SENT_TO, mapOf("target" to (target.name ?: target.id.toString())))) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORT_OFFER_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
             CmdLine.Command.CALC -> {
-                val value = CmdLine.evaluateCalc(args) ?: return CmdLineResult.Consumed("Cannot calculate '$args'")
-                CmdLineResult.Consumed("calc: $args = ${CmdLine.formatNumber(value)}")
+                val value = CmdLine.evaluateCalc(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_CANNOT_CALCULATE, mapOf("expr" to args)))
+                CmdLineResult.Consumed(t(StringKeys.CMD_CALC_RESULT, mapOf("expr" to args, "value" to CmdLine.formatNumber(value))))
             }
             CmdLine.Command.CAMERA_COPY -> {
                 val state = _cameraState.value
@@ -6268,8 +6551,8 @@ class ViewerSession(
                 ))
             }
             CmdLine.Command.CAMERA_PASTE -> {
-                val spec = CmdLine.parseCameraSpec(args) ?: return CmdLineResult.Consumed("Usage: $word <x,y,z|x,y,z|roll>")
-                val avatarPos = currentPosition() ?: return CmdLineResult.Consumed("Unknown position")
+                val spec = CmdLine.parseCameraSpec(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_CAMERA_PASTE, mapOf("word" to word)))
+                val avatarPos = currentPosition() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_POSITION))
                 // Invert U-61's resolve: focus offset = yaw^-1 * (focus - avatar),
                 // camera offset = yaw^-1 * (position - focus), at zoom 1 / scale 1.
                 // Roll is applied onto the resolved preset (U-66, D66.15 —
@@ -6291,70 +6574,90 @@ class ViewerSession(
                 saveCameraPreset(preset)
                 applyCameraPreset("CmdLine")
                 if (spec.roll != 0f) _cameraState.value = _cameraState.value.withRoll(spec.roll)
-                CmdLineResult.Consumed("Camera set to $args")
+                CmdLineResult.Consumed(t(StringKeys.CMD_CAMERA_SET, mapOf("spec" to args)))
             }
             CmdLine.Command.DICE -> {
-                val (dice, faces) = CmdLine.parseDice(args) ?: return CmdLineResult.Consumed("Usage: $word [dice] [faces] (default 1d6)")
+                val (dice, faces) = CmdLine.parseDice(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_DICE, mapOf("word" to word)))
                 val rolls = List(dice) { kotlin.random.Random.Default.nextInt(1, faces + 1) }
-                CmdLineResult.Consumed("Rolled ${dice}d$faces: ${rolls.joinToString(" + ")} = ${rolls.sum()}")
+                CmdLineResult.Consumed(
+                    t(
+                        StringKeys.CMD_ROLLED_DICE,
+                        mapOf(
+                            "dice" to dice.toString(),
+                            "faces" to faces.toString(),
+                            "rolls" to rolls.joinToString(" + "),
+                            "total" to rolls.sum().toString(),
+                        ),
+                    ),
+                )
             }
             CmdLine.Command.BANDWIDTH -> {
-                if (args.isBlank()) return CmdLineResult.Consumed("Bandwidth ${bandwidthKbps()} KBPS")
-                val kbps = args.toIntOrNull() ?: return CmdLineResult.Consumed("Usage: $word [kbps]")
-                CmdLineResult.Consumed("Bandwidth ${setBandwidthKbps(kbps)} KBPS")
+                if (args.isBlank()) return CmdLineResult.Consumed(t(StringKeys.CMD_BANDWIDTH, mapOf("kbps" to bandwidthKbps().toString())))
+                val kbps = args.toIntOrNull() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_BANDWIDTH, mapOf("word" to word)))
+                CmdLineResult.Consumed(t(StringKeys.CMD_BANDWIDTH, mapOf("kbps" to setBandwidthKbps(kbps).toString())))
             }
             CmdLine.Command.ANIMATION_OVERRIDE -> {
                 when (args.lowercase()) {
                     "on" -> {
                         setAnimationOverrideEnabled(true)
-                        CmdLineResult.Consumed("Animation override on")
+                        CmdLineResult.Consumed(t(StringKeys.CMD_AO_ON))
                     }
                     "off" -> {
                         setAnimationOverrideEnabled(false)
-                        CmdLineResult.Consumed("Animation override off")
+                        CmdLineResult.Consumed(t(StringKeys.CMD_AO_OFF))
                     }
-                    "sit" -> CmdLineResult.Consumed("AO sit is not supported in core yet")
-                    else -> CmdLineResult.Consumed("Usage: $word on|off")
+                    "sit" -> CmdLineResult.Consumed(t(StringKeys.CMD_AO_SIT_UNAVAILABLE))
+                    else -> CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_AO, mapOf("word" to word)))
                 }
             }
             CmdLine.Command.CLEAR_CHAT -> {
                 clearChat()
-                CmdLineResult.Consumed("Chat cleared")
+                CmdLineResult.Consumed(t(StringKeys.CMD_CHAT_CLEARED))
             }
             CmdLine.Command.TELEPORT_TO_CAMERA -> {
                 if (!connected) return notConnected()
                 val cam = _cameraState.value.position
-                teleportHere(cam.x, cam.y, cam.z, "Teleporting to camera (${cam.x}, ${cam.y}, ${cam.z})")
+                teleportHere(
+                    cam.x, cam.y, cam.z,
+                    t(
+                        StringKeys.CMD_TELEPORTING_TO_CAMERA,
+                        mapOf("x" to cam.x.toString(), "y" to cam.y.toString(), "z" to cam.z.toString()),
+                    ),
+                )
             }
             CmdLine.Command.TELEPORT_TO_PERSON -> {
                 if (!connected) return notConnected()
                 val target = findNearbyByPartialName(args) ?: return CmdLineResult.Consumed(
-                    if (args.isBlank()) "Usage: $word <partial name>" else "No one nearby named '$args'",
+                    if (args.isBlank()) t(StringKeys.CMD_USAGE_PARTIAL_NAME, mapOf("word" to word))
+                    else t(StringKeys.CMD_NO_ONE_NEARBY, mapOf("name" to args)),
                 )
-                teleportHere(target.x.toFloat(), target.y.toFloat(), target.z.toFloat(), "Teleporting to ${target.name ?: target.id}")
+                teleportHere(
+                    target.x.toFloat(), target.y.toFloat(), target.z.toFloat(),
+                    t(StringKeys.CMD_TELEPORTING_TO_PERSON, mapOf("target" to (target.name ?: target.id.toString()))),
+                )
             }
             CmdLine.Command.TOUCH -> {
                 if (!connected) return notConnected()
                 val id = runCatching { Uuid.fromString(args) }.getOrNull()
-                    ?: return CmdLineResult.Consumed("Usage: $word <uuid>")
-                val obj = scene.findByFullId(id) ?: return CmdLineResult.Consumed("No object $id in view")
+                    ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_UUID, mapOf("word" to word)))
+                val obj = scene.findByFullId(id) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_NO_OBJECT_IN_VIEW, mapOf("id" to id.toString())))
                 runCatching { touchObject(obj.localId) }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Touched $id") },
-                    onFailure = { CmdLineResult.Consumed("Touch failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TOUCHED, mapOf("id" to id.toString()))) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_TOUCH_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
             CmdLine.Command.SIT_ON -> {
                 if (!connected) return notConnected()
                 runCatching { sitOnGround() }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Sitting on the ground") },
-                    onFailure = { CmdLineResult.Consumed("Sit failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_SITTING_ON_GROUND)) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_SIT_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
             CmdLine.Command.STAND_UP -> {
                 if (!connected) return notConnected()
                 runCatching { standUp() }.fold(
-                    onSuccess = { CmdLineResult.Consumed("Standing up") },
-                    onFailure = { CmdLineResult.Consumed("Stand failed: ${it.message}") },
+                    onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_STANDING_UP)) },
+                    onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_STAND_FAILED, mapOf("reason" to (it.message ?: "")))) },
                 )
             }
         }

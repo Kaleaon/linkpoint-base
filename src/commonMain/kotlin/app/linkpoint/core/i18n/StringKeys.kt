@@ -370,6 +370,110 @@ object StringKeys {
     const val WORLD_TOGGLE_MODE = "world.toggle_mode"
     const val WORLD_TOGGLE_RUN = "world.toggle_run"
 
+    // Core message codes: login, session transport, voice, social notices, chat commands
+    const val CHAT_SESSION_INVITED = "chat.session.invited"
+    const val CMD_AO_OFF = "cmd.ao.off"
+    const val CMD_AO_ON = "cmd.ao.on"
+    const val CMD_AO_SIT_UNAVAILABLE = "cmd.ao.sit_unavailable"
+    const val CMD_BANDWIDTH = "cmd.bandwidth"
+    const val CMD_CALC_RESULT = "cmd.calc.result"
+    const val CMD_CAMERA_SET = "cmd.camera.set"
+    const val CMD_CANNOT_CALCULATE = "cmd.calc.cannot_calculate"
+    const val CMD_CHAT_CLEARED = "cmd.chat_cleared"
+    const val CMD_DRAW_DISTANCE = "cmd.draw_distance"
+    const val CMD_GROUND_HEIGHT_UNKNOWN = "cmd.ground_height_unknown"
+    const val CMD_NO_NAME_FOR_ID = "cmd.no_name_for_id"
+    const val CMD_NO_OBJECT_IN_VIEW = "cmd.no_object_in_view"
+    const val CMD_NO_ONE_NEARBY = "cmd.no_one_nearby"
+    const val CMD_NOT_CONNECTED = "cmd.not_connected"
+    const val CMD_ROLLED_DICE = "cmd.rolled_dice"
+    const val CMD_SIT_FAILED = "cmd.sit_failed"
+    const val CMD_SITTING_ON_GROUND = "cmd.sitting_on_ground"
+    const val CMD_STAND_FAILED = "cmd.stand_failed"
+    const val CMD_STANDING_UP = "cmd.standing_up"
+    const val CMD_TELEPORT_OFFER_FAILED = "cmd.teleport_offer_failed"
+    const val CMD_TELEPORT_OFFER_SENT_TO = "cmd.teleport_offer_sent_to"
+    const val CMD_TELEPORTING_HOME = "cmd.teleporting_home"
+    const val CMD_TELEPORTING_TO_CAMERA = "cmd.teleporting_to_camera"
+    const val CMD_TELEPORTING_TO_COORDS = "cmd.teleporting_to_coords"
+    const val CMD_TELEPORTING_TO_GROUND = "cmd.teleporting_to_ground"
+    const val CMD_TELEPORTING_TO_HEIGHT = "cmd.teleporting_to_height"
+    const val CMD_TELEPORTING_TO_PERSON = "cmd.teleporting_to_person"
+    const val CMD_TELEPORTING_TO_REGION = "cmd.teleporting_to_region"
+    const val CMD_TOUCH_FAILED = "cmd.touch_failed"
+    const val CMD_TOUCHED = "cmd.touched"
+    const val CMD_UNKNOWN_POSITION = "cmd.unknown_position"
+    const val CMD_UNKNOWN_REGION = "cmd.unknown_region"
+    const val CMD_USAGE_AO = "cmd.usage.ao"
+    const val CMD_USAGE_BANDWIDTH = "cmd.usage.bandwidth"
+    const val CMD_USAGE_CAMERA_PASTE = "cmd.usage.camera_paste"
+    const val CMD_USAGE_DICE = "cmd.usage.dice"
+    const val CMD_USAGE_DRAW_DISTANCE = "cmd.usage.draw_distance"
+    const val CMD_USAGE_PARTIAL_NAME = "cmd.usage.partial_name"
+    const val CMD_USAGE_TP_HEIGHT = "cmd.usage.tp_height"
+    const val CMD_USAGE_TP_POS = "cmd.usage.tp_pos"
+    const val CMD_USAGE_TP_REGION = "cmd.usage.tp_region"
+    const val CMD_USAGE_UUID = "cmd.usage.uuid"
+    const val FRIENDS_A_FRIEND = "friends.a_friend"
+    const val FRIENDS_CANNOT_BEFRIEND_SELF = "friends.cannot_befriend_self"
+    const val FRIENDS_OFFER_ACCEPTED = "friends.offer_accepted"
+    const val FRIENDS_OFFER_DECLINED = "friends.offer_declined"
+    const val FRIENDS_OFFER_RECEIVED = "friends.offer_received"
+    const val FRIENDS_REMOVED_YOU = "friends.removed_you"
+    const val FRIENDS_REQUEST_SENT = "friends.request_sent"
+    const val FRIENDS_UNKNOWN_FRIEND = "friends.unknown_friend"
+    const val FRIENDS_YOU_REMOVED = "friends.you_removed"
+    const val GROUPS_CREATE_FAILED = "groups.create_failed"
+    const val GROUPS_CREATE_FAILED_REASON = "groups.create_failed_reason"
+    const val GROUPS_CREATED = "groups.created"
+    const val GROUPS_EJECT_REFUSED = "groups.eject_refused"
+    const val GROUPS_INVITE_RECEIVED = "groups.invite_received"
+    const val GROUPS_INVITE_SENT = "groups.invite_sent"
+    const val GROUPS_JOIN_REFUSED = "groups.join_refused"
+    const val GROUPS_JOINED = "groups.joined"
+    const val GROUPS_LEAVE_REFUSED = "groups.leave_refused"
+    const val GROUPS_LEFT = "groups.left"
+    const val GROUPS_MEMBER_EJECTED = "groups.member_ejected"
+    const val GROUPS_NOTICE_RECEIVED = "groups.notice_received"
+    const val GROUPS_VOTE_RECEIVED = "groups.vote_received"
+    const val LOGIN_ERROR_ACCOUNT_DISABLED = "login.error.account_disabled"
+    const val LOGIN_ERROR_ALREADY_LOGGED_IN = "login.error.already_logged_in"
+    const val LOGIN_ERROR_BAD_CREDENTIALS = "login.error.bad_credentials"
+    const val LOGIN_ERROR_CRITICAL_MESSAGE = "login.error.critical_message"
+    const val LOGIN_ERROR_FAILED = "login.error.failed"
+    const val LOGIN_ERROR_FAILED_REASON = "login.error.failed_reason"
+    const val LOGIN_ERROR_MFA_FAILED = "login.error.mfa_failed"
+    const val LOGIN_ERROR_MFA_REQUIRED = "login.error.mfa_required"
+    const val LOGIN_ERROR_MISSING_SESSION = "login.error.missing_session"
+    const val LOGIN_ERROR_SERVER_HTTP = "login.error.server_http"
+    const val LOGIN_ERROR_TERMS = "login.error.terms"
+    const val LOGIN_ERROR_TOO_MANY_REDIRECTS = "login.error.too_many_redirects"
+    const val LOGIN_ERROR_UNEXPECTED_RESPONSE = "login.error.unexpected_response"
+    const val LOGIN_ERROR_UPDATE_REQUIRED = "login.error.update_required"
+    const val LOGIN_VALIDATION_AVATAR_NAME_INVALID = "login.validation.avatar_name_invalid"
+    const val LOGIN_VALIDATION_AVATAR_NAME_REQUIRED = "login.validation.avatar_name_required"
+    const val LOGIN_VALIDATION_PASSWORD_REQUIRED = "login.validation.password_required"
+    const val LOGIN_VALIDATION_START_LOCATION_INVALID = "login.validation.start_location_invalid"
+    const val NOTICES_WEB_PAGE_OFFER_RECEIVED = "notices.web_page_offer_received"
+    const val SESSION_CAPS_SERVER_ERROR = "session.caps.server_error"
+    const val SESSION_EVENT_QUEUE_FAILING = "session.event_queue.failing"
+    const val SESSION_EVENT_QUEUE_GONE = "session.event_queue.gone"
+    const val SESSION_EVENT_QUEUE_SERVER_ERROR = "session.event_queue.server_error"
+    const val SESSION_HANDSHAKE_TIMEOUT = "session.handshake.timeout"
+    const val SESSION_TELEPORT_FAILED_GENERIC = "session.teleport.failed_generic"
+    const val TELEPORT_CANNOT_OFFER_SELF = "teleport.cannot_offer_self"
+    const val TELEPORT_OFFER_SENT = "teleport.offer_sent"
+    const val VOICE_ERROR_CONNECT_FAILED = "voice.error.connect_failed"
+    const val VOICE_ERROR_CONNECTION_LOST = "voice.error.connection_lost"
+    const val VOICE_ERROR_FAILED = "voice.error.failed"
+    const val VOICE_ERROR_NO_ENGINE = "voice.error.no_engine"
+    const val VOICE_ERROR_NOT_AVAILABLE_IN_REGION = "voice.error.not_available_in_region"
+    const val VOICE_ERROR_PARCEL_DISABLED = "voice.error.parcel_disabled"
+    const val VOICE_ERROR_PARCEL_UNSUPPORTED = "voice.error.parcel_unsupported"
+    const val VOICE_ERROR_SESSION_BUSY = "voice.error.session_busy"
+    const val VOICE_ERROR_SIGNALING_INTERRUPTED = "voice.error.signaling_interrupted"
+    const val VOICE_ERROR_UNAVAILABLE = "voice.error.unavailable"
+
     /** One entry per key: the key plus its English source text. */
     val ALL: List<StringKey> = listOf(
         StringKey(CAMERA_PRESET_BUILTIN_LOCKED, "Built-in camera presets can't be deleted — reset restores the defaults"),
@@ -724,6 +828,108 @@ object StringKeys {
         StringKey(WORLD_TOGGLE_CAMERA_HUD, "Toggle Camera HUD"),
         StringKey(WORLD_TOGGLE_MODE, "Toggle Mode"),
         StringKey(WORLD_TOGGLE_RUN, "Toggle run"),
+        StringKey(CHAT_SESSION_INVITED, "{name} invited you to a chat session"),
+        StringKey(CMD_AO_OFF, "Animation override off"),
+        StringKey(CMD_AO_ON, "Animation override on"),
+        StringKey(CMD_AO_SIT_UNAVAILABLE, "Automatic sit animations are not available yet"),
+        StringKey(CMD_BANDWIDTH, "Bandwidth {kbps} KBPS"),
+        StringKey(CMD_CALC_RESULT, "calc: {expr} = {value}"),
+        StringKey(CMD_CAMERA_SET, "Camera set to {spec}"),
+        StringKey(CMD_CANNOT_CALCULATE, "Cannot calculate '{expr}'"),
+        StringKey(CMD_CHAT_CLEARED, "Chat cleared"),
+        StringKey(CMD_DRAW_DISTANCE, "Draw distance {meters} m"),
+        StringKey(CMD_GROUND_HEIGHT_UNKNOWN, "Ground height unknown here — the terrain has not arrived yet"),
+        StringKey(CMD_NO_NAME_FOR_ID, "No name found for {id}"),
+        StringKey(CMD_NO_OBJECT_IN_VIEW, "No object {id} in view"),
+        StringKey(CMD_NO_ONE_NEARBY, "No one nearby named '{name}'"),
+        StringKey(CMD_NOT_CONNECTED, "Not connected to Second Life"),
+        StringKey(CMD_ROLLED_DICE, "Rolled {dice}d{faces}: {rolls} = {total}"),
+        StringKey(CMD_SIT_FAILED, "Sit failed: {reason}"),
+        StringKey(CMD_SITTING_ON_GROUND, "Sitting on the ground"),
+        StringKey(CMD_STAND_FAILED, "Stand failed: {reason}"),
+        StringKey(CMD_STANDING_UP, "Standing up"),
+        StringKey(CMD_TELEPORT_OFFER_FAILED, "Teleport offer failed: {reason}"),
+        StringKey(CMD_TELEPORT_OFFER_SENT_TO, "Teleport offer sent to {target}"),
+        StringKey(CMD_TELEPORTING_HOME, "Teleporting home"),
+        StringKey(CMD_TELEPORTING_TO_CAMERA, "Teleporting to camera ({x}, {y}, {z})"),
+        StringKey(CMD_TELEPORTING_TO_COORDS, "Teleporting to {region} ({x}, {y}, {z})"),
+        StringKey(CMD_TELEPORTING_TO_GROUND, "Teleporting to the ground ({z} m)"),
+        StringKey(CMD_TELEPORTING_TO_HEIGHT, "Teleporting to height {z}"),
+        StringKey(CMD_TELEPORTING_TO_PERSON, "Teleporting to {target}"),
+        StringKey(CMD_TELEPORTING_TO_REGION, "Teleporting to {region}"),
+        StringKey(CMD_TOUCH_FAILED, "Touch failed: {reason}"),
+        StringKey(CMD_TOUCHED, "Touched {id}"),
+        StringKey(CMD_UNKNOWN_POSITION, "Unknown position"),
+        StringKey(CMD_UNKNOWN_REGION, "Unknown region"),
+        StringKey(CMD_USAGE_AO, "Usage: {word} on|off"),
+        StringKey(CMD_USAGE_BANDWIDTH, "Usage: {word} [kbps]"),
+        StringKey(CMD_USAGE_CAMERA_PASTE, "Usage: {word} <x,y,z|x,y,z|roll>"),
+        StringKey(CMD_USAGE_DICE, "Usage: {word} [dice] [faces] (default 1d6)"),
+        StringKey(CMD_USAGE_DRAW_DISTANCE, "Usage: {word} [metres] (or +n / -n for relative)"),
+        StringKey(CMD_USAGE_PARTIAL_NAME, "Usage: {word} <partial name>"),
+        StringKey(CMD_USAGE_TP_HEIGHT, "Usage: {word} <height>"),
+        StringKey(CMD_USAGE_TP_POS, "Usage: {word} <x> <y> [z]"),
+        StringKey(CMD_USAGE_TP_REGION, "Usage: {word} <region name>"),
+        StringKey(CMD_USAGE_UUID, "Usage: {word} <uuid>"),
+        StringKey(FRIENDS_A_FRIEND, "a friend"),
+        StringKey(FRIENDS_CANNOT_BEFRIEND_SELF, "You cannot befriend yourself"),
+        StringKey(FRIENDS_OFFER_ACCEPTED, "{name} accepted your friendship offer"),
+        StringKey(FRIENDS_OFFER_DECLINED, "{name} declined your friendship offer"),
+        StringKey(FRIENDS_OFFER_RECEIVED, "{name} sent a friendship offer: {message}"),
+        StringKey(FRIENDS_REMOVED_YOU, "{name} removed you as a friend"),
+        StringKey(FRIENDS_REQUEST_SENT, "Friend request sent"),
+        StringKey(FRIENDS_UNKNOWN_FRIEND, "A friend"),
+        StringKey(FRIENDS_YOU_REMOVED, "You removed {name} as a friend"),
+        StringKey(GROUPS_CREATE_FAILED, "Group creation failed"),
+        StringKey(GROUPS_CREATE_FAILED_REASON, "Group creation failed: {reason}"),
+        StringKey(GROUPS_CREATED, "Group created"),
+        StringKey(GROUPS_EJECT_REFUSED, "The ejection was refused"),
+        StringKey(GROUPS_INVITE_RECEIVED, "{name} invited you to a group: {message}"),
+        StringKey(GROUPS_INVITE_SENT, "Group invitation sent"),
+        StringKey(GROUPS_JOIN_REFUSED, "The group join was refused"),
+        StringKey(GROUPS_JOINED, "You joined the group"),
+        StringKey(GROUPS_LEAVE_REFUSED, "Leaving the group was refused"),
+        StringKey(GROUPS_LEFT, "You left the group"),
+        StringKey(GROUPS_MEMBER_EJECTED, "Group member ejected"),
+        StringKey(GROUPS_NOTICE_RECEIVED, "Group notice from {name}: {subject}"),
+        StringKey(GROUPS_VOTE_RECEIVED, "Group vote from {name}: {message}"),
+        StringKey(LOGIN_ERROR_ACCOUNT_DISABLED, "This account has been disabled."),
+        StringKey(LOGIN_ERROR_ALREADY_LOGGED_IN, "This account is already logged in. Wait a minute and try again, or log out of the other session."),
+        StringKey(LOGIN_ERROR_BAD_CREDENTIALS, "The name or password is incorrect."),
+        StringKey(LOGIN_ERROR_CRITICAL_MESSAGE, "The grid has a critical message that must be read before logging in."),
+        StringKey(LOGIN_ERROR_FAILED, "Login failed"),
+        StringKey(LOGIN_ERROR_FAILED_REASON, "Login failed: {reason}"),
+        StringKey(LOGIN_ERROR_MFA_FAILED, "The multi-factor code was not accepted. Try the next code."),
+        StringKey(LOGIN_ERROR_MFA_REQUIRED, "This account uses multi-factor authentication. Enter the code from your authenticator app."),
+        StringKey(LOGIN_ERROR_MISSING_SESSION, "The login response is missing required account information."),
+        StringKey(LOGIN_ERROR_SERVER_HTTP, "The login server answered HTTP {status}"),
+        StringKey(LOGIN_ERROR_TERMS, "The grid requires you to accept its Terms of Service before logging in."),
+        StringKey(LOGIN_ERROR_TOO_MANY_REDIRECTS, "The grid kept redirecting the login."),
+        StringKey(LOGIN_ERROR_UNEXPECTED_RESPONSE, "The login server returned an unexpected response."),
+        StringKey(LOGIN_ERROR_UPDATE_REQUIRED, "The grid requires a newer viewer version."),
+        StringKey(LOGIN_VALIDATION_AVATAR_NAME_INVALID, "The avatar name contains characters that are not allowed"),
+        StringKey(LOGIN_VALIDATION_AVATAR_NAME_REQUIRED, "Enter your avatar name"),
+        StringKey(LOGIN_VALIDATION_PASSWORD_REQUIRED, "Enter your password"),
+        StringKey(LOGIN_VALIDATION_START_LOCATION_INVALID, "The start location is not a valid region and position"),
+        StringKey(NOTICES_WEB_PAGE_OFFER_RECEIVED, "{name} sent a web page offer: {message}"),
+        StringKey(SESSION_CAPS_SERVER_ERROR, "The region server did not respond as expected"),
+        StringKey(SESSION_EVENT_QUEUE_FAILING, "Connection to region updates keeps failing"),
+        StringKey(SESSION_EVENT_QUEUE_GONE, "The event queue is gone"),
+        StringKey(SESSION_EVENT_QUEUE_SERVER_ERROR, "The region update service returned an error"),
+        StringKey(SESSION_HANDSHAKE_TIMEOUT, "The simulator did not complete the handshake in {seconds} seconds"),
+        StringKey(SESSION_TELEPORT_FAILED_GENERIC, "Teleport failed"),
+        StringKey(TELEPORT_CANNOT_OFFER_SELF, "You cannot offer a teleport to yourself"),
+        StringKey(TELEPORT_OFFER_SENT, "Teleport offer sent"),
+        StringKey(VOICE_ERROR_CONNECT_FAILED, "Could not connect to the voice service"),
+        StringKey(VOICE_ERROR_CONNECTION_LOST, "Voice connection was lost"),
+        StringKey(VOICE_ERROR_FAILED, "Voice connection failed"),
+        StringKey(VOICE_ERROR_NO_ENGINE, "No voice engine is available on this device"),
+        StringKey(VOICE_ERROR_NOT_AVAILABLE_IN_REGION, "Voice is not available in this region"),
+        StringKey(VOICE_ERROR_PARCEL_DISABLED, "Voice is disabled on this parcel"),
+        StringKey(VOICE_ERROR_PARCEL_UNSUPPORTED, "Voice on this parcel uses an unsupported voice service"),
+        StringKey(VOICE_ERROR_SESSION_BUSY, "A voice session is already active"),
+        StringKey(VOICE_ERROR_SIGNALING_INTERRUPTED, "Voice connection setup encountered a network issue"),
+        StringKey(VOICE_ERROR_UNAVAILABLE, "Voice is not available in this region"),
     )
 
     /** The number of keys in the inventory. */

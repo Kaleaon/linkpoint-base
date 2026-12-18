@@ -3,6 +3,8 @@ package app.linkpoint.core.login
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerIdentity
 import app.linkpoint.core.digest.Digests
+import app.linkpoint.core.i18n.LocalizedMessage
+import app.linkpoint.core.i18n.StringKeys
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
@@ -21,13 +23,15 @@ data class Grid(val key: String, val label: String, val loginUrl: String) {
     }
 }
 
-/** What a grid refused a login for. The UI uses [code] and [mfaRequired] to respond. */
+/** What a grid refused a login for. The UI uses [code], [mfaRequired], and [localized] to respond. */
 class LoginFailure(
     val reason: String,
     val code: String,
     val mfaRequired: Boolean,
     override val message: String,
     val gridMessage: String? = null,
+    val localized: LocalizedMessage = LocalizedMessage(StringKeys.LOGIN_ERROR_FAILED),
+    val diagnostic: String? = gridMessage,
 ) : Exception(message)
 
 data class LoginRequest(
@@ -96,14 +100,14 @@ data class LoginResult(
 
 object LoginClient {
     private val REASONS = mapOf(
-        "mfa_challenge" to ("mfa_required" to "This account uses multi-factor authentication. Enter the code from your authenticator app."),
-        "key" to ("bad_credentials" to "The name or password is incorrect."),
-        "presence" to ("already_logged_in" to "This account is already logged in. Wait a minute and try again, or log out of the other session."),
-        "tos" to ("terms" to "The grid requires you to accept its Terms of Service before logging in."),
-        "update" to ("update_required" to "The grid requires a newer viewer version."),
-        "critical" to ("critical_message" to "The grid has a critical message that must be read before logging in."),
-        "disabled" to ("account_disabled" to "This account has been disabled."),
-        "mfa_failure" to ("mfa_failed" to "The multi-factor code was not accepted. Try the next code."),
+        "mfa_challenge" to ("mfa_required" to StringKeys.LOGIN_ERROR_MFA_REQUIRED),
+        "key" to ("bad_credentials" to StringKeys.LOGIN_ERROR_BAD_CREDENTIALS),
+        "presence" to ("already_logged_in" to StringKeys.LOGIN_ERROR_ALREADY_LOGGED_IN),
+        "tos" to ("terms" to StringKeys.LOGIN_ERROR_TERMS),
+        "update" to ("update_required" to StringKeys.LOGIN_ERROR_UPDATE_REQUIRED),
+        "critical" to ("critical_message" to StringKeys.LOGIN_ERROR_CRITICAL_MESSAGE),
+        "disabled" to ("account_disabled" to StringKeys.LOGIN_ERROR_ACCOUNT_DISABLED),
+        "mfa_failure" to ("mfa_failed" to StringKeys.LOGIN_ERROR_MFA_FAILED),
     )
 
     private val OPTIONS = listOf(
@@ -254,7 +258,7 @@ object LoginClient {
         host.equals(domain, ignoreCase = true) || host.endsWith(".$domain", ignoreCase = true)
 
     /** Split a typed name into first and last. Separators are space, dot or underscore. */
-    fun parseName(username: String): Pair<String, String> {
+    fun parseName(username: String, language: String = "en"): Pair<String, String> {
         val name = username.trim()
         var split = name.length
         for (sep in " ._") {
@@ -263,8 +267,10 @@ object LoginClient {
         }
         val first = name.substring(0, split).trim()
         val last = (if (split < name.length) name.substring(split + 1) else "").trim().ifEmpty { "Resident" }
-        require(first.isNotEmpty()) { "Enter your avatar name" }
-        require((first + last).none { it.code < 0x20 || it in "<>&\"'" }) { "The avatar name contains characters that are not allowed" }
+        require(first.isNotEmpty()) { LocalizedMessage(StringKeys.LOGIN_VALIDATION_AVATAR_NAME_REQUIRED).resolve(language) }
+        require((first + last).none { it.code < 0x20 || it in "<>&\"'" }) {
+            LocalizedMessage(StringKeys.LOGIN_VALIDATION_AVATAR_NAME_INVALID).resolve(language)
+        }
         return first to last
     }
 
@@ -272,7 +278,7 @@ object LoginClient {
      * "home" and "last" are accepted directly. A "uri:Region&x&y&z" start must name a region and may
      * carry only three numeric coordinates, so a caller cannot smuggle other login fields.
      */
-    fun normalizeStart(start: String): String {
+    fun normalizeStart(start: String, language: String = "en"): String {
         val value = start.trim().ifEmpty { "last" }
         if (value == "first" || value == "home") return "home"
         if (!value.startsWith("uri:", ignoreCase = true)) return "last"
@@ -280,18 +286,20 @@ object LoginClient {
         val region = parts[0]
         val coords = parts.drop(1)
         require(Regex("""[\w .'-]{1,64}""").matches(region) && (coords.isEmpty() || coords.size == 3) &&
-            coords.all { Regex("""-?\d{1,4}""").matches(it) }) { "The start location is not a valid region and position" }
+            coords.all { Regex("""-?\d{1,4}""").matches(it) }) {
+            LocalizedMessage(StringKeys.LOGIN_VALIDATION_START_LOCATION_INVALID).resolve(language)
+        }
         return "uri:" + (listOf(region) + (if (coords.size == 3) coords else listOf("128", "128", "30"))).joinToString("&")
     }
 
-    fun buildParams(req: LoginRequest): Map<String, Any?> {
-        val (first, last) = parseName(req.username)
-        require(req.password.isNotEmpty()) { "Enter your password" }
+    fun buildParams(req: LoginRequest, language: String = "en"): Map<String, Any?> {
+        val (first, last) = parseName(req.username, language)
+        require(req.password.isNotEmpty()) { LocalizedMessage(StringKeys.LOGIN_VALIDATION_PASSWORD_REQUIRED).resolve(language) }
         val params = LinkedHashMap<String, Any?>()
         params["first"] = first
         params["last"] = last
         params["passwd"] = hashPassword(req.password, truncate = isSecondLifeLoginServer(req.grid.loginUrl))
-        params["start"] = normalizeStart(req.start)
+        params["start"] = normalizeStart(req.start, language)
         params["channel"] = ViewerIdentity.CHANNEL
         params["version"] = ViewerIdentity.VERSION
         params["platform"] = req.platform
@@ -307,16 +315,28 @@ object LoginClient {
         return params
     }
 
-    fun describeFailure(response: Map<String, Any?>): LoginFailure {
+    fun describeFailure(response: Map<String, Any?>, language: String = "en"): LoginFailure {
         val reason = response["reason"]?.toString() ?: ""
         val known = REASONS[reason]
         val gridMessage = response["message"]?.toString()
+        val localized = when {
+            known != null -> LocalizedMessage(known.second)
+            !gridMessage.isNullOrBlank() -> LocalizedMessage.of(StringKeys.LOGIN_ERROR_FAILED_REASON, "reason" to gridMessage)
+            else -> LocalizedMessage(StringKeys.LOGIN_ERROR_FAILED)
+        }
+        val rendered = when {
+            known != null -> localized.resolve(language)
+            !gridMessage.isNullOrBlank() -> gridMessage
+            else -> localized.resolve(language)
+        }
         return LoginFailure(
             reason = reason,
             code = known?.first ?: "login_failed",
             mfaRequired = reason == "mfa_challenge" || reason == "mfa_failure",
-            message = known?.second ?: (gridMessage?.takeIf { it.isNotBlank() } ?: "Login failed"),
+            message = rendered,
             gridMessage = gridMessage,
+            localized = localized,
+            diagnostic = gridMessage ?: reason.takeIf { it.isNotBlank() },
         )
     }
 
@@ -333,43 +353,57 @@ object LoginClient {
     }
 
     /** Log in. Throws [LoginFailure] when the grid refuses, or another exception for transport problems. */
-    suspend fun login(http: Http, req: LoginRequest): LoginResult {
+    suspend fun login(http: Http, req: LoginRequest, language: String = "en"): LoginResult {
         var url = req.grid.loginUrl
         requireAllowedLoginUrl(url, req.allowCleartextHttp)
-        var params = buildParams(req)
+        var params = buildParams(req, language)
         repeat(4) {
             val body = XmlRpc.methodCall("login_to_simulator", params).encodeToByteArray()
             val response = http.post(url, body, "text/xml", mapOf("Accept" to "text/xml, application/xml"), 60_000)
             // Was java.io.IOException while this file lived in jvmMain; since the
             // HTTP seam's step 4 the transport failure is the common HttpException
             // (the migration the seam's step 2 deferred to this file's own move).
-            // Message string unchanged; the status now rides along on the type.
-            if (!response.ok) throw HttpException("The login server answered HTTP ${response.status}", response.status)
+            // English message string unchanged; the status and LocalizedMessage ride along on the type.
+            if (!response.ok) {
+                val localized = LocalizedMessage.of(StringKeys.LOGIN_ERROR_SERVER_HTTP, "status" to response.status.toString())
+                throw HttpException(localized.resolve(language), response.status, localized = localized)
+            }
             val value = try {
                 XmlRpc.parseResponse(response.text)
             } catch (e: XmlRpc.Fault) {
-                throw LoginFailure("", "login_failed", false, "Login failed: ${e.text}", e.text)
+                val localized = LocalizedMessage.of(StringKeys.LOGIN_ERROR_FAILED_REASON, "reason" to e.text)
+                throw LoginFailure(
+                    reason = "",
+                    code = "login_failed",
+                    mfaRequired = false,
+                    message = localized.resolve(language),
+                    gridMessage = e.text,
+                    localized = localized,
+                    diagnostic = e.text,
+                )
             }
             @Suppress("UNCHECKED_CAST")
-            val map = value as? Map<String, Any?> ?: throw IllegalArgumentException("Unexpected login response")
+            val map = value as? Map<String, Any?>
+                ?: throw IllegalArgumentException(LocalizedMessage(StringKeys.LOGIN_ERROR_UNEXPECTED_RESPONSE).resolve(language))
             when (map["login"]?.toString()) {
-                "true" -> return parseResult(map)
+                "true" -> return parseResult(map, language)
                 "indeterminate" -> {
                     // The grid redirects the login to another service, with extra options to request.
-                    val next = map["next_url"]?.toString() ?: throw describeFailure(map)
+                    val next = map["next_url"]?.toString() ?: throw describeFailure(map, language)
                     validateRedirectUrl(req.grid.loginUrl, next)
                     requireAllowedLoginUrl(next, req.allowCleartextHttp)
                     url = next
                     val extra = (map["next_options"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
                     params = params + ("options" to extra.ifEmpty { OPTIONS })
                 }
-                else -> throw describeFailure(map)
+                else -> throw describeFailure(map, language)
             }
         }
-        throw LoginFailure("", "login_failed", false, "The grid kept redirecting the login.")
+        val localized = LocalizedMessage(StringKeys.LOGIN_ERROR_TOO_MANY_REDIRECTS)
+        throw LoginFailure("", "login_failed", false, localized.resolve(language), localized = localized)
     }
 
-    fun parseResult(m: Map<String, Any?>): LoginResult {
+    fun parseResult(m: Map<String, Any?>, language: String = "en"): LoginResult {
         fun str(k: String) = m[k]?.toString() ?: ""
         fun int(k: String) = (m[k] as? Number)?.toInt() ?: str(k).toIntOrNull() ?: 0
         val buddies = (m["buddy-list"] as? List<*>).orEmpty().mapNotNull { b ->
@@ -390,7 +424,9 @@ object LoginClient {
             val parent = Uuid.parse(fm["parent_id"]?.toString() ?: "")?.takeIf { it != Uuid.ZERO }
             InventoryFolder(id, parent, fm["name"]?.toString() ?: "", (fm["type_default"] as? Number)?.toInt() ?: -1, (fm["version"] as? Number)?.toInt() ?: 0)
         }
-        require(str("agent_id").isNotEmpty() && str("session_id").isNotEmpty()) { "The login response is missing the agent or session id" }
+        require(str("agent_id").isNotEmpty() && str("session_id").isNotEmpty()) {
+            LocalizedMessage(StringKeys.LOGIN_ERROR_MISSING_SESSION).resolve(language)
+        }
         // `first_login` (U-56): the grid may answer a Boolean, an
         // integer 1/0, or the string "1"/"true"; anything else (or
         // absent) is null — the flag is surfaced, never assumed.

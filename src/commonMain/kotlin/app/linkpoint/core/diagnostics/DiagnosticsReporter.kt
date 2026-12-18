@@ -29,8 +29,17 @@ import kotlin.random.Random
  */
 class DiagnosticsReporter(
     private val http: Http,
-    /** The public ingest endpoint. Bare URL — the receiving function holds any secrets server-side. */
+    /** The public ingest endpoint (the collector Worker). Shells may override in settings. */
     val endpoint: String = DEFAULT_ENDPOINT,
+    /**
+     * Collector app key, supplied by the shell from its build config /
+     * environment (Android: BuildConfig.BUG_REPORT_KEY from env/property/
+     * .env). NEVER hardcode or commit a key value here. Sent as a Bearer
+     * token only to [DEFAULT_ENDPOINT]; a user-overridden endpoint never
+     * receives it. Blank = no Authorization header (collector answers
+     * 401 and reports stay queued).
+     */
+    private val appKey: String = "",
     private val platform: String,
     private val appVersion: String,
     private val logBuffer: LogBuffer = LpLog.buffer,
@@ -112,8 +121,13 @@ class DiagnosticsReporter(
         var sent = 0
         while (true) {
             val next = synchronized(lock) { pending.firstOrNull() } ?: break
+            val headers = if (endpoint == DEFAULT_ENDPOINT && appKey.isNotBlank()) {
+                mapOf("Authorization" to "Bearer $appKey")
+            } else {
+                emptyMap()
+            }
             val ok = try {
-                http.post(endpoint, next.encodeToByteArray(), "application/json", timeoutMs = FLUSH_TIMEOUT_MS).ok
+                http.post(endpoint, next.encodeToByteArray(), "application/json", headers, FLUSH_TIMEOUT_MS).ok
             } catch (t: Throwable) {
                 false
             }
@@ -126,14 +140,14 @@ class DiagnosticsReporter(
 
     companion object {
         /**
-         * The public ingest endpoint: a Vercel function that validates the
-         * report and forwards it to Tinker over Telegram (the bot token
-         * lives only in the function's server-side env — never in this
-         * open-source app). This VM accepts no inbound connections, so a
-         * collector on it could never receive reports; shells may override
-         * the URL in settings.
+         * The public ingest endpoint: the collector Worker (same one
+         * Android ships against). It requires the Bearer app key above
+         * and forwards accepted reports to Tinker; secrets live only
+         * server-side / in shell build config — never in this
+         * open-source tree. The old Vercel endpoint is dead; do not
+         * point shells back at it.
          */
-        const val DEFAULT_ENDPOINT = "https://linkpoint-reports.vercel.app/report"
+        const val DEFAULT_ENDPOINT = "https://bug-report-endpoint.kalaeon.workers.dev/report"
         const val TITLE_MAX = 300
         const val DETAIL_MAX = 24_000
         const val FLUSH_TIMEOUT_MS = 10_000
