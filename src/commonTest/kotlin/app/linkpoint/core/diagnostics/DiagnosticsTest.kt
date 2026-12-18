@@ -140,6 +140,34 @@ class DiagnosticsTest {
     }
 
     @Test
+    fun flushSendsBearerKeyOnlyToDefaultEndpoint() = runBlocking {
+        val http = FakeHttp { _, _ -> HttpResponse(200, ByteArray(0)) }
+        val r = DiagnosticsReporter(
+            http = http,
+            platform = "windows",
+            appVersion = "6.0.3",
+            appKey = "test-key-not-real",
+        )
+        assertEquals("https://bug-report-endpoint.kalaeon.workers.dev/report", r.endpoint)
+        r.capture(BugReportKind.CRASH, "boom")
+        assertEquals(1, r.flush())
+        assertEquals("Bearer test-key-not-real", http.requestHeaders.single()["Authorization"])
+
+        // A user-overridden endpoint never receives the key.
+        val http2 = FakeHttp { _, _ -> HttpResponse(200, ByteArray(0)) }
+        val r2 = DiagnosticsReporter(
+            http = http2,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = "6.0.3",
+            appKey = "test-key-not-real",
+        )
+        r2.capture(BugReportKind.CRASH, "boom")
+        assertEquals(1, r2.flush())
+        assertFalse(http2.requestHeaders.single().containsKey("Authorization"))
+    }
+
+    @Test
     fun restorePendingSkipsGarbage() {
         val r = reporter(FakeHttp { _, _ -> HttpResponse(200, ByteArray(0)) })
         r.restorePending(listOf("not json", "{}"))
