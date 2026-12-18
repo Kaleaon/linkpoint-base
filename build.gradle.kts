@@ -10,7 +10,8 @@ plugins {
 }
 
 group = "app.linkpoint"
-version = providers.gradleProperty("releaseVersion")
+version = providers
+    .gradleProperty("releaseVersion")
     .map { it.trim().removePrefix("v") }
     .orNull
     ?.takeIf { it.isNotEmpty() }
@@ -38,8 +39,18 @@ kotlin {
 
     // Desktop native — Kotlin/Native shared libraries with a C ABI.
     // Consumed by linkpoint-pc (Windows) and linkpoint-linux.
-    val libcurlIncludeDir = providers.gradleProperty("libcurlIncludeDir").orNull?.trim()?.takeIf { it.isNotEmpty() }
-    val libcurlLibDir = providers.gradleProperty("libcurlLibDir").orNull?.trim()?.takeIf { it.isNotEmpty() }
+    val libcurlIncludeDir =
+        providers
+            .gradleProperty("libcurlIncludeDir")
+            .orNull
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    val libcurlLibDir =
+        providers
+            .gradleProperty("libcurlLibDir")
+            .orNull
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
     mingwX64 {
         binaries.sharedLib {
@@ -280,7 +291,7 @@ tasks.named<Test>("jvmTest") {
 }
 
 spotless {
-    ratchetFrom("71e23a2897e1ce823a10490dae45292e8764bc32")
+    ratchetFrom("4e699cf23245bcb618d35e819d6329cb71357c8a")
     kotlin {
         target("src/**/*.kt")
         ktlint("1.5.0")

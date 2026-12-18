@@ -16,7 +16,6 @@
     <ID>ComplexCondition:J2kDecoder.kt$Codestream$px &lt; 0 || py &lt; 0 || px &gt;= res.pw || py &gt;= res.ph</ID>
     <ID>ComplexCondition:J2kDecoder.kt$Codestream$siz.xsiz &lt;= siz.xosiz || siz.ysiz &lt;= siz.yosiz || siz.xtsiz &lt;= 0 || siz.ytsiz &lt;= 0</ID>
     <ID>ComplexCondition:MacroDsl.kt$MacroParser$c == '\\' &amp;&amp; i + 1 &lt; line.length &amp;&amp; (line[i + 1] == '"' || line[i + 1] == '\\')</ID>
-    <ID>ComplexCondition:MessageRule.kt$MessageRuleEngine$lastClosedGroup.hasVariableQuantifier &amp;&amp; (isUnbounded || (max != null &amp;&amp; max &gt; MAX_REGEX_VARIABLE_OUTER_BOUND))</ID>
     <ID>ComplexCondition:NotecardParser.kt$NotecardParser$bytes.size &gt;= 3 &amp;&amp; bytes[0] == 0xEF.toByte() &amp;&amp; bytes[1] == 0xBB.toByte() &amp;&amp; bytes[2] == 0xBF.toByte()</ID>
     <ID>ComplexCondition:RenderMode.kt$isVisible &amp;&amp; (!inputs.isSelf || visuallyMuted) &amp;&amp; !isUiAvatar &amp;&amp; (limit.second || visuallyMuted) &amp;&amp; !needsAnimUpdate</ID>
     <ID>ComplexCondition:Uuid.kt$Uuid.Companion$text[8] != '-' || text[13] != '-' || text[18] != '-' || text[23] != '-'</ID>
@@ -49,7 +48,6 @@
     <ID>CyclomaticComplexMethod:AppearanceTextureEntry.kt$AppearanceTextureEntry$fun parse(data: ByteArray): AppearanceTextures</ID>
     <ID>CyclomaticComplexMethod:AreaSearch.kt$fun searchArea( objects: List&lt;SimObject&gt;, properties: ObjectPropertiesStore, selfPosition: Vec3?, query: AreaQuery, worldPositionOf: (SimObject) -&gt; Vec3? = { it.position }, ownerNameOf: (Uuid) -&gt; String? = { null }, isAttachment: (SimObject) -&gt; Boolean = { false }, ): List&lt;AreaHit&gt;</ID>
     <ID>CyclomaticComplexMethod:AssetFetchPipelineTest.kt$AssetFetchPipelineTest$@Test fun allSixFetchersRunDecodeOnDecodeDispatcherAndSkipDecodeOnHttpError()</ID>
-    <ID>CyclomaticComplexMethod:Attachments.kt$AttachmentStore$fun applyAppearance(agentId: Uuid, worn: List&lt;Pair&lt;Uuid, Int&gt;&gt;): Boolean</ID>
     <ID>CyclomaticComplexMethod:Attachments.kt$AttachmentStore$fun applyObject(obj: SimObject, parentAgentId: Uuid?): Boolean</ID>
     <ID>CyclomaticComplexMethod:AvatarAppearanceStore.kt$AvatarAppearanceStore$fun apply(message: Incoming.AvatarAppearance): Boolean</ID>
     <ID>CyclomaticComplexMethod:AvatarComplexity.kt$fun volumeRenderCost(inputs: VolumeCostInputs, textures: MutableSet&lt;Uuid&gt;): Int</ID>
@@ -59,7 +57,7 @@
     <ID>CyclomaticComplexMethod:BakeCompositor.kt$BakeCompositor$private fun renderLayer( inst: BakeLayerInstance, buf: FloatArray, w: Int, h: Int, avatarSex: AvatarSex, global: (String) -&gt; BakeColor4, wornWearableTypes: Set&lt;Int&gt;, )</ID>
     <ID>CyclomaticComplexMethod:Base64.kt$Base64$fun decode(text: String): ByteArray</ID>
     <ID>CyclomaticComplexMethod:Camera.kt$CameraPresetSettings.Companion$fun parse(text: String): CameraPresetSettings</ID>
-    <ID>CyclomaticComplexMethod:Caps.kt$EventQueue$suspend fun run( scope: CoroutineScope, onEvent: suspend (SimEvent) -&gt; Unit, onError: (String) -&gt; Unit = {}, onHealthy: () -&gt; Unit = {}, ): EventQueueExit</ID>
+    <ID>CyclomaticComplexMethod:Caps.kt$EventQueue$suspend fun runWithError( scope: CoroutineScope, onEvent: suspend (SimEvent) -&gt; Unit, onError: (EventQueueError) -&gt; Unit = {}, onHealthy: () -&gt; Unit = {}, ): EventQueueExit</ID>
     <ID>CyclomaticComplexMethod:CentralBake.kt$CentralBake$suspend fun requestBake(capUrl: String, cofVersion: Int): BakeReply</ID>
     <ID>CyclomaticComplexMethod:ChatHistory.kt$ChatHistoryCsv$public fun parseCsvRecords(text: String): CsvParseResult</ID>
     <ID>CyclomaticComplexMethod:ChatHistory.kt$ChatHistoryProtocol$public fun parseConversationList(body: ByteArray, agentId: Uuid): List&lt;ConversationListEntry&gt;?</ID>
@@ -87,6 +85,7 @@
     <ID>CyclomaticComplexMethod:GltfMaterial.kt$ResolvedPbr.Companion$fun resolve(base: GltfMaterial?, override: MaterialOverride?): ResolvedPbr</ID>
     <ID>CyclomaticComplexMethod:Http.kt$HttpValidation$fun resolveSafeRedirectUrl(currentUrl: String, location: String): String?</ID>
     <ID>CyclomaticComplexMethod:Http.kt$HttpValidation$private fun isHttpTokenChar(c: Char): Boolean</ID>
+    <ID>CyclomaticComplexMethod:Http.kt$UrlConnectionHttp$override suspend fun execute( method: String, url: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, timeoutMs: Int, maxResponseBytes: Int, ): HttpResponse</ID>
     <ID>CyclomaticComplexMethod:HttpCFNetwork.kt$CFNetworkHttp$private fun executeSingleRequest( url: String, method: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, maxResponseBytes: Int, ): Pair&lt;HttpResponse, String?&gt;</ID>
     <ID>CyclomaticComplexMethod:HttpCurl.kt$CurlHttp$override suspend fun execute( method: String, url: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, timeoutMs: Int, maxResponseBytes: Int, ): HttpResponse</ID>
     <ID>CyclomaticComplexMethod:HttpWinHttp.kt$WinHttpClient$override suspend fun execute( method: String, url: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, timeoutMs: Int, maxResponseBytes: Int, ): HttpResponse</ID>
@@ -96,7 +95,7 @@
     <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun packetOrder(tile: Tile): Sequence&lt;Packet&gt;</ID>
     <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun parseMarkers(start: Int, end: Int)</ID>
     <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun parsePackets(tile: Tile, body: ByteArray)</ID>
-    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun writeTile(tile: Tile, planes: Array&lt;Plane&gt;, d: Int, out: ByteArray, outW: Int, ox0: Int, oy0: Int)</ID>
+    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun writeTile(tile: Tile, planes: Array&lt;Plane&gt;, out: ByteArray, outW: Int, ox0: Int, oy0: Int)</ID>
     <ID>CyclomaticComplexMethod:J2kEntropy.kt$BlockDecoder$fun cleanup()</ID>
     <ID>CyclomaticComplexMethod:J2kEntropy.kt$BlockDecoder$private fun zcContext(i: Int, y: Int): Int</ID>
     <ID>CyclomaticComplexMethod:JoinFlow.kt$JoinFlow$fun parse(url: String): JoinAction?</ID>
@@ -110,7 +109,7 @@
     <ID>CyclomaticComplexMethod:Llsd.kt$Llsd$private fun parseElement(e: XmlLite.Element): Any?</ID>
     <ID>CyclomaticComplexMethod:Llsd.kt$Llsd$private fun write(sb: StringBuilder, v: Any?)</ID>
     <ID>CyclomaticComplexMethod:LlsdBinary.kt$LlsdNotation$private fun value(): Any?</ID>
-    <ID>CyclomaticComplexMethod:Login.kt$LoginClient$fun parseResult(m: Map&lt;String, Any?&gt;): LoginResult</ID>
+    <ID>CyclomaticComplexMethod:Login.kt$LoginClient$fun parseResult(m: Map&lt;String, Any?&gt;, language: String = "en"): LoginResult</ID>
     <ID>CyclomaticComplexMethod:Login.kt$LoginClient$private fun parseHttpUrl(url: String): ParsedHttpUrl?</ID>
     <ID>CyclomaticComplexMethod:MacroDsl.kt$MacroParser$private fun parseCommand(tokens: List&lt;Token&gt;, lineNo: Int, errors: MutableList&lt;MacroError&gt;): MacroCommand?</ID>
     <ID>CyclomaticComplexMethod:MacroDsl.kt$MacroParser$private fun tokenize(line: String, lineNo: Int, errors: MutableList&lt;MacroError&gt;): List&lt;Token&gt;?</ID>
@@ -143,10 +142,12 @@
     <ID>CyclomaticComplexMethod:SlData.kt$SlData$fun parseInbound(text: String): List&lt;Inbound&gt;</ID>
     <ID>CyclomaticComplexMethod:SoundFetcher.kt$SoundFetcher$override fun request(soundId: Uuid)</ID>
     <ID>CyclomaticComplexMethod:SoundScene.kt$SoundScene$fun tick(listener: Listener, scene: SceneStore)</ID>
+    <ID>CyclomaticComplexMethod:TaskInventoryParser.kt$TaskInventoryParser$private fun parseItemBlock(lines: List&lt;String&gt;, startIndex: Int): Pair&lt;TaskInventoryItem?, Int&gt;</ID>
     <ID>CyclomaticComplexMethod:TextureData.kt$J2kHeader$fun size(b: ByteArray): Pair&lt;Int, Int&gt;?</ID>
     <ID>CyclomaticComplexMethod:TextureEntry.kt$TextureEntry.Companion$fun parse(data: ByteArray, start: Int = 0, length: Int = data.size - start): TextureEntry?</ID>
     <ID>CyclomaticComplexMethod:UrlConnectionHttpKeepAliveTest.kt$UrlConnectionHttpKeepAliveTest.KeepAliveLoopbackServer$private fun serve(socket: Socket)</ID>
     <ID>CyclomaticComplexMethod:ViewerSession.kt$ViewerSession$private fun applyFetchReply(groups: List&lt;FetchedFolderGroup&gt;, lostOnly: Boolean)</ID>
+    <ID>CyclomaticComplexMethod:ViewerSession.kt$ViewerSession$private fun mergeLiveInventoryUpdate(folders: List&lt;InventoryFolder&gt;, items: List&lt;InventoryItem&gt;)</ID>
     <ID>CyclomaticComplexMethod:ViewerSession.kt$ViewerSession$private fun onInstantMessage(m: Incoming.InstantMessage)</ID>
     <ID>CyclomaticComplexMethod:ViewerSession.kt$ViewerSession$private fun onMessage(rx: Received)</ID>
     <ID>CyclomaticComplexMethod:ViewerSession.kt$ViewerSession$private fun parseFetchedItem(im: Map&lt;String, Any?&gt;, fallbackParent: Uuid): InventoryItem?</ID>
@@ -155,6 +156,7 @@
     <ID>CyclomaticComplexMethod:ViewerSession.kt$ViewerSession$private suspend fun syncChatHistoryResident(residentId: Uuid)</ID>
     <ID>CyclomaticComplexMethod:ViewerSession.kt$ViewerSession$suspend fun fetchLostItems(): Int</ID>
     <ID>CyclomaticComplexMethod:ViewerSession.kt$ViewerSession$suspend fun runChatCommand(line: String): CmdLineResult</ID>
+    <ID>CyclomaticComplexMethod:ViewerSession.kt$ViewerSession$suspend fun saveNotecardText(itemId: Uuid, bodyText: String): Uuid</ID>
     <ID>CyclomaticComplexMethod:VoiceSession.kt$VoiceChannelSession$suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true, availability: VoiceAvailability)</ID>
     <ID>CyclomaticComplexMethod:WebAddress.kt$WebAddress.Companion$fun parse(input: String): WebAddress?</ID>
     <ID>CyclomaticComplexMethod:WebAddress.kt$WebAddress.Companion$private fun parseHost(hostPort: String): String?</ID>
@@ -199,6 +201,8 @@
     <ID>LongMethod:ComplexityDebounceAndIndexTest.kt$ComplexityDebounceAndIndexTest$@Test fun burstOfAttachmentAndAppearancePacketsCoalescesAndMatchesSyncRecompute()</ID>
     <ID>LongMethod:ComplexityDebounceAndIndexTest.kt$ComplexityDebounceAndIndexTest$@Test fun regionEntryBenchmark2000Objects20Avatars10AttachmentsEach()</ID>
     <ID>LongMethod:ConversationSessionTest.kt$ConversationSessionTest$@Test fun unreadTypingAndReadStateAcrossConversations()</ID>
+    <ID>LongMethod:CoreLocalizationTest.kt$CoreLocalizationTest$@Test fun viewerSessionLocalizesOffersNoticesAndCmdLineInFrAndJa()</ID>
+    <ID>LongMethod:CoreLocalizationTest.kt$CoreLocalizationTest$@Test fun voiceControllerAndSessionEmitLocalizedPlainLanguageErrors()</ID>
     <ID>LongMethod:DirectorPlayback.kt$DirectorPlaybackMachine$fun tick(currentCamera: CameraState): CameraState?</ID>
     <ID>LongMethod:ErrorRecoveryManager.kt$ErrorRecoveryManager$private suspend fun executeTask(task: RetryTask)</ID>
     <ID>LongMethod:FriendSessionTest.kt$FriendSessionTest$@Test fun friendRemovalAndRightsEndToEnd()</ID>
@@ -209,6 +213,7 @@
     <ID>LongMethod:HttpCurl.kt$CurlHttp$override suspend fun execute( method: String, url: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, timeoutMs: Int, maxResponseBytes: Int, ): HttpResponse</ID>
     <ID>LongMethod:HttpWinHttp.kt$WinHttpClient$override suspend fun execute( method: String, url: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, timeoutMs: Int, maxResponseBytes: Int, ): HttpResponse</ID>
     <ID>LongMethod:InventorySessionTest.kt$InventorySessionTest$@Test fun largeFolderFetchAndChildrenLookupBenchmark()</ID>
+    <ID>LongMethod:InventoryVerbsTest.kt$InventoryVerbsTest$@Test fun taskInventoryParserExtractsItemsPermissionsAndPipes()</ID>
     <ID>LongMethod:J2kDecoder.kt$Codestream$private fun packetOrder(tile: Tile): Sequence&lt;Packet&gt;</ID>
     <ID>LongMethod:J2kDecoder.kt$Codestream$private fun parseMarkers(start: Int, end: Int)</ID>
     <ID>LongMethod:LlmMesh.kt$LlmMesh$fun parse(bytes: ByteArray): AvatarBaseMesh?</ID>
@@ -225,23 +230,25 @@
     <ID>LongMethod:StartupParallelismSessionTest.kt$StartupParallelismSessionTest$@Test fun fetchDisplayNamesPartialFailureAppliesValidChunksAndFallsBackToUdp()</ID>
     <ID>LongMethod:StartupParallelismSessionTest.kt$StartupParallelismSessionTest$@Test fun syncChatHistoryAtLoginCancelsCleanlyOnDisconnect()</ID>
     <ID>LongMethod:StartupParallelismSessionTest.kt$StartupParallelismSessionTest$@Test fun syncChatHistoryAtLoginRunsBoundedConcurrentResidentsWithSequentialPaging()</ID>
+    <ID>LongMethod:TaskInventoryParser.kt$TaskInventoryParser$private fun parseItemBlock(lines: List&lt;String&gt;, startIndex: Int): Pair&lt;TaskInventoryItem?, Int&gt;</ID>
     <ID>LongMethod:ToolsCommonTest.kt$ToolsCommonTest$@Test fun storedContactsAreSanitised()</ID>
     <ID>LongMethod:UdpSocketWinSock.kt$WinSockUdpSocket$override fun connect(host: String, port: Int)</ID>
     <ID>LongMethod:ViewerSession.kt$ViewerSession$private fun applyFetchReply(groups: List&lt;FetchedFolderGroup&gt;, lostOnly: Boolean)</ID>
     <ID>LongMethod:ViewerSession.kt$ViewerSession$private fun onInstantMessage(m: Incoming.InstantMessage)</ID>
     <ID>LongMethod:ViewerSession.kt$ViewerSession$private fun onMessage(rx: Received)</ID>
     <ID>LongMethod:ViewerSession.kt$ViewerSession$private suspend fun onEvent(e: SimEvent)</ID>
+    <ID>LongMethod:ViewerSession.kt$ViewerSession$suspend fun connect(result: LoginResult)</ID>
     <ID>LongMethod:ViewerSession.kt$ViewerSession$suspend fun runChatCommand(line: String): CmdLineResult</ID>
     <ID>LongMethod:VoiceSession.kt$VoiceChannelSession$suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true, availability: VoiceAvailability)</ID>
     <ID>LongMethod:Wire.kt$PacketCodec$fun decode(data: ByteArray, length: Int = data.size): Packet</ID>
     <ID>LongMethod:Wire.kt$PacketCodec$fun encodeZeroCoded(sequence: Int, flags: Int, messageId: Int, body: ByteArray): ByteArray</ID>
     <ID>LongParameterList:AisClient.kt$AisOperations$(destFolderId: String, linkedId: String, type: Int, invType: Int, name: String, desc: String)</ID>
-    <ID>LongParameterList:AnimationFetcher.kt$AnimationFetcher$( private val http: Http, private val scope: CoroutineScope, private val capability: () -&gt; String?, private val enabled: () -&gt; Boolean = { true }, maxConcurrent: Int = 4, maxIoConcurrent: Int = maxConcurrent, maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
+    <ID>LongParameterList:AnimationFetcher.kt$AnimationFetcher$( http: Http, scope: CoroutineScope, capability: () -&gt; String?, enabled: () -&gt; Boolean = { true }, maxConcurrent: Int = 4, maxIoConcurrent: Int = maxConcurrent, maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
     <ID>LongParameterList:AnimationOverrideTest.kt$AnimationOverrideTest$( state: AoState, steps: List&lt;AoStep&gt; = emptyList(), cycle: Boolean = false, random: Boolean = false, cycleTime: Float = 0f, tracks: List&lt;AoTrack&gt; = emptyList(), )</ID>
     <ID>LongParameterList:AreaSearch.kt$( objects: List&lt;SimObject&gt;, properties: ObjectPropertiesStore, selfPosition: Vec3?, query: AreaQuery, worldPositionOf: (SimObject) -&gt; Vec3? = { it.position }, ownerNameOf: (Uuid) -&gt; String? = { null }, isAttachment: (SimObject) -&gt; Boolean = { false }, )</ID>
-    <ID>LongParameterList:AssetFetcher.kt$MaterialFetcher$( private val http: Http, private val scope: CoroutineScope, private val capability: () -&gt; String?, private val enabled: () -&gt; Boolean = { true }, maxConcurrent: Int = 4, maxIoConcurrent: Int = maxConcurrent, maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
-    <ID>LongParameterList:AssetFetcher.kt$MeshFetcher$( private val http: Http, private val scope: CoroutineScope, private val capability: () -&gt; String?, private val enabled: () -&gt; Boolean = { true }, maxConcurrent: Int = 4, maxIoConcurrent: Int = maxConcurrent, maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
-    <ID>LongParameterList:AssetFetcher.kt$SculptFetcher$( private val http: Http, private val scope: CoroutineScope, private val capability: () -&gt; String?, private val enabled: () -&gt; Boolean = { true }, private val maxDimension: Int = 64, maxIoConcurrent: Int = 4, maxDecodeConcurrent: Int = 2, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
+    <ID>LongParameterList:AssetFetcher.kt$MaterialFetcher$( http: Http, scope: CoroutineScope, capability: () -&gt; String?, enabled: () -&gt; Boolean = { true }, maxConcurrent: Int = 4, maxIoConcurrent: Int = maxConcurrent, maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
+    <ID>LongParameterList:AssetFetcher.kt$MeshFetcher$( http: Http, scope: CoroutineScope, capability: () -&gt; String?, enabled: () -&gt; Boolean = { true }, maxConcurrent: Int = 4, maxIoConcurrent: Int = maxConcurrent, maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
+    <ID>LongParameterList:AssetFetcher.kt$SculptFetcher$( http: Http, scope: CoroutineScope, capability: () -&gt; String?, enabled: () -&gt; Boolean = { true }, private val maxDimension: Int = 64, maxIoConcurrent: Int = 4, maxDecodeConcurrent: Int = 2, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
     <ID>LongParameterList:AvatarComplexityTest.kt$AvatarComplexityTest$( burstPartCount: Int, partMaxAge: Float, burstRate: Float, startScaleX: Float = 0.5f, startScaleY: Float = 0.5f, endScaleX: Float = 0.5f, endScaleY: Float = 0.5f, )</ID>
     <ID>LongParameterList:AvatarComplexityTest.kt$AvatarComplexityTest$( scale: Vec3 = Vec3(1f, 1f, 1f), faces: List&lt;VolumeFace&gt; = emptyList(), sculptKind: SculptKind = SculptKind.NONE, meshCostData: MeshCostData? = null, meshKnown: Boolean = true, isRiggedMesh: Boolean = false, isAnimatedObject: Boolean = false, isAnimatedObjectRoot: Boolean = false, isFlexible: Boolean = false, particles: ParticleParams? = null, producesLight: Boolean = false, )</ID>
     <ID>LongParameterList:BakeCompositor.kt$BakeCompositor$( buf: FloatArray, w: Int, h: Int, img: BakeImage, tint: BakeColor4, blend: Blend, minAlpha: Float, )</ID>
@@ -253,6 +260,7 @@
     <ID>LongParameterList:BakeModel.kt$BakeLayerSetDef$( val channel: Int, val bodyRegion: String, val width: Int, val height: Int, val clearAlpha: Boolean = true, val staticAlphaFile: String? = null, val layers: List&lt;BakeLayerDef&gt; = emptyList(), )</ID>
     <ID>LongParameterList:BakeModel.kt$BakeParamAlphaDef$( val paramId: Int, val staticImageFile: String?, val multiplyBlend: Boolean, val skipIfZeroWeight: Boolean, val domain: Float, val sex: AvatarSex, val defaultWeight: Float, val wearableType: Int, )</ID>
     <ID>LongParameterList:BakedTextures.kt$BakedTexture$( val index: Int, val textureIndex: TextureIndex, val localTextures: List&lt;TextureIndex&gt;, val width: Int, val height: Int, val dictionaryUsed: Boolean, val magicId: Uuid, )</ID>
+    <ID>LongParameterList:CapabilityAssetCache.kt$CapabilityAssetCache$( private val http: Http, private val scope: CoroutineScope, private val capability: () -&gt; String?, private val enabled: () -&gt; Boolean = { true }, maxIoConcurrent: Int = 4, maxDecodeConcurrent: Int = 4, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, private val queryParam: String, private val headers: Map&lt;String, String&gt; = emptyMap(), private val timeoutMs: Int = 60_000, private val errorLabel: String, private val decode: (Uuid, ByteArray) -&gt; T, )</ID>
     <ID>LongParameterList:ChatHistorySessionTest.kt$ChatHistorySessionTest$(seq: Int, from: Uuid, fromName: String, offline: Int, timestamp: Long, text: String)</ID>
     <ID>LongParameterList:ChatHistoryTest.kt$ChatHistoryTest$( msgId: String = newestId, fromId: Uuid = friend, fromName: String = "Buddy Friend", message: String = "hello", dialog: Any? = 0, createdAt: String = "2026-11-30T11:00:00Z", )</ID>
     <ID>LongParameterList:ChatHistoryTest.kt$ChatHistoryTest$( msgId: String = newestId, fromId: Uuid = friend, fromName: String = "Buddy Friend", message: String = "hello", dialog: Int = 0, createdAt: String = "2026-11-30T11:00:00Z", conversationId: String = conversation, )</ID>
@@ -267,7 +275,7 @@
     <ID>LongParameterList:Environment.kt$SkyState$( val sunDirection: DoubleArray, val moonDirection: DoubleArray, val sunUp: Boolean, val moonUp: Boolean, /** Towards whichever of sun / moon is up (the sun when both are). */ val lightDirection: DoubleArray, val sunMoonGlowFactor: Double, val sunDiffuse: DoubleArray, val sunAmbient: DoubleArray, val moonDiffuse: DoubleArray, val moonAmbient: DoubleArray, )</ID>
     <ID>LongParameterList:Environment.kt$Water$( val fogColor: DoubleArray, val fogDensity: Double, val fogMod: Double, val fresnelOffset: Double, val fresnelScale: Double, val blurMultiplier: Double, val normalScale: DoubleArray, val scaleAbove: Double, val scaleBelow: Double, val wave1Direction: DoubleArray, val wave2Direction: DoubleArray, )</ID>
     <ID>LongParameterList:ErrorRecoveryManager.kt$ErrorRecoveryManager$( category: String, code: String, description: String, maxRetries: Int = 3, onAttempt: ((Int, Int) -&gt; Unit)? = null, onSuccess: (suspend () -&gt; Unit)? = null, onExhausted: (suspend (DiagnosticError) -&gt; Unit)? = null, action: suspend () -&gt; Unit, )</ID>
-    <ID>LongParameterList:GestureFetcher.kt$GestureFetcher$( private val http: Http, private val scope: CoroutineScope, private val capability: () -&gt; String?, private val enabled: () -&gt; Boolean = { true }, maxConcurrent: Int = 4, maxIoConcurrent: Int = maxConcurrent, maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
+    <ID>LongParameterList:GestureFetcher.kt$GestureFetcher$( http: Http, scope: CoroutineScope, capability: () -&gt; String?, enabled: () -&gt; Boolean = { true }, maxConcurrent: Int = 4, maxIoConcurrent: Int = maxConcurrent, maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
     <ID>LongParameterList:Http.kt$BaseHttp$( method: String, url: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, timeoutMs: Int, maxResponseBytes: Int, )</ID>
     <ID>LongParameterList:Http.kt$Http$( method: String, url: String, body: ByteArray? = null, contentType: String? = null, headers: Map&lt;String, String&gt; = emptyMap(), timeoutMs: Int = 30_000, )</ID>
     <ID>LongParameterList:Http.kt$Http$( method: String, url: String, body: ByteArray? = null, contentType: String? = null, headers: Map&lt;String, String&gt; = emptyMap(), timeoutMs: Int = 30_000, maxResponseBytes: Int, )</ID>
@@ -280,12 +288,13 @@
     <ID>LongParameterList:J2kDecoder.kt$Codestream$(a: FloatArray, w: Int, h: Int, u0: Int, v0: Int, reversible: Boolean)</ID>
     <ID>LongParameterList:J2kDecoder.kt$Codestream$(p: Int, end: Int, precincts: Boolean, sop: Boolean, eph: Boolean, prog: Int, layers: Int, mct: Int)</ID>
     <ID>LongParameterList:J2kDecoder.kt$Codestream$(tc: TileComponent, band: Band, res: Resolution, body: ByteArray, precision: Int, out: FloatArray, stride: Int, xo: Int, yo: Int, interleaveX0: Int = 0, interleaveY0: Int = 0)</ID>
-    <ID>LongParameterList:J2kDecoder.kt$Codestream$(tile: Tile, planes: Array&lt;Plane&gt;, d: Int, out: ByteArray, outW: Int, ox0: Int, oy0: Int)</ID>
+    <ID>LongParameterList:J2kDecoder.kt$Codestream$(tile: Tile, planes: Array&lt;Plane&gt;, out: ByteArray, outW: Int, ox0: Int, oy0: Int)</ID>
     <ID>LongParameterList:J2kDecoder.kt$Resolution$(val level: Int, val x0: Int, val y0: Int, val x1: Int, val y1: Int, val ppx: Int, val ppy: Int)</ID>
     <ID>LongParameterList:J2kDecoder.kt$Siz$( val xsiz: Int, val ysiz: Int, val xosiz: Int, val yosiz: Int, val xtsiz: Int, val ytsiz: Int, val xtosiz: Int, val ytosiz: Int, val precision: IntArray, val signed: BooleanArray, val xr: IntArray, val yr: IntArray, )</ID>
     <ID>LongParameterList:J2kDecoderTest.kt$J2kDecoderTest$( w: Int, h: Int, precincts: Boolean = false, levels: Int = 0, ppx: Int = 15, ppy: Int = 15, psot: Int = 0, includeCodQcd: Boolean = true, includeSodEoc: Boolean = true, )</ID>
     <ID>LongParameterList:J2kEntropy.kt$BlockDecoder$(w: Int, h: Int, orient: Int, vsc: Boolean, reset: Boolean, segSym: Boolean)</ID>
     <ID>LongParameterList:KeyframeMotionTest.kt$KeyframeMotionTest$( version: Int = 1, subVersion: Int = 0, basePriority: Int = 3, duration: Float = 2f, emote: String = "", loopIn: Float = 0f, loopOut: Float = 2f, loop: Int = 1, easeIn: Float = 0.25f, easeOut: Float = 0.25f, handPose: Int = 0, joints: List&lt;JointInput&gt; = listOf(JointInput("mPelvis")), jointCountOverride: Int? = null, constraintCount: Int = 0, tail: (B) -&gt; Unit = {}, )</ID>
+    <ID>LongParameterList:Login.kt$LoginFailure$( val reason: String, val code: String, val mfaRequired: Boolean, override val message: String, val gridMessage: String? = null, val localized: LocalizedMessage = LocalizedMessage(StringKeys.LOGIN_ERROR_FAILED), val diagnostic: String? = gridMessage, )</ID>
     <ID>LongParameterList:MeshFace.kt$MeshFace$( val faceIndex: Int, val positions: FloatArray, val normals: FloatArray, val uvs: FloatArray, val indices: IntArray, /** Rigged meshes only: four joint indices per vertex (into [MeshSkin.jointNames]); unused slots are 0 with weight 0. */ val skinJoints: IntArray? = null, /** Rigged meshes only: four weights per vertex, normalised to sum to 1 (all zero for a vertex with no influence). */ val skinWeights: FloatArray? = null, )</ID>
     <ID>LongParameterList:Messages.kt$Messages$( agentId: Uuid, isTrial: Boolean, textureEntry: ByteArray, visualParams: List&lt;Int&gt;, appearanceVersion: Int, cofVersion: Int, hover: FloatArray?, attachments: List&lt;Pair&lt;Uuid, Int&gt;&gt;, )</ID>
     <ID>LongParameterList:Messages.kt$Messages$( agentId: Uuid, sessionId: Uuid, compoundId: Uuid, totalObjects: Int, firstDetachAll: Boolean, items: List&lt;RezAttachment&gt;, )</ID>
@@ -328,7 +337,7 @@
     <ID>LongParameterList:SoundSceneTest.kt$SoundSceneTest$(local: Long, x: Float, y: Float, sound: ObjectSound, parent: Long = 0, z: Float = 30f)</ID>
     <ID>LongParameterList:SpatialAudioTest.kt$SpatialAudioTest$(x: Float, y: Float, z: Float = 0f, gain: Float = 1f, radius: Float = 0f, who: Listener = east)</ID>
     <ID>LongParameterList:TerrainComposition.kt$TerrainComposition$(sw: Double, se: Double, nw: Double, ne: Double, fx: Double, fy: Double)</ID>
-    <ID>LongParameterList:TextureData.kt$TextureFetcher$( private val http: Http, private val scope: CoroutineScope, private val capability: () -&gt; String?, private val enabled: () -&gt; Boolean = { true }, private val maxDimension: Int = 512, maxConcurrent: Int = 2, maxIoConcurrent: Int = maxOf(maxConcurrent, 6), maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
+    <ID>LongParameterList:TextureData.kt$TextureFetcher$( http: Http, scope: CoroutineScope, capability: () -&gt; String?, enabled: () -&gt; Boolean = { true }, private val maxDimension: Int = 512, maxConcurrent: Int = 2, maxIoConcurrent: Int = maxOf(maxConcurrent, 6), maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
     <ID>LongParameterList:TransactionHistorySessionTest.kt$TransactionHistorySessionTest$( seq: Int, success: Boolean, balance: Int, description: String = "", txnType: Int = -1, src: Uuid = Uuid.ZERO, dst: Uuid = Uuid.ZERO, amount: Int = 0, item: String = "", )</ID>
     <ID>LongParameterList:TransactionHistoryStoreTest.kt$TransactionHistoryStoreTest$( type: Int, src: Uuid, srcGroup: Boolean = false, dst: Uuid, dstGroup: Boolean = false, amount: Int, item: String = "", success: Boolean = true, )</ID>
     <ID>LongParameterList:UdpInventoryDataSource.kt$UdpInventoryDataSource$( folderId: Uuid, name: String, description: String, assetType: Int, invType: Int, nextOwnerMask: Int, wearableType: Int = 0, )</ID>
@@ -341,7 +350,7 @@
     <ID>LongParameterList:ViewerSession.kt$ViewerSession$( private val http: Http, private val scope: CoroutineScope, private val circuitFactory: (CoroutineScope, String, Int) -&gt; Circuit = { s, h, p -&gt; Circuit.to(s, h, p) }, private val clock: () -&gt; Long = { Clock.System.now().toEpochMilliseconds() }, private val handshakeTimeoutMs: Long = 30_000, private val silenceTimeoutMs: Long = 60_000, private val watchdogIntervalMs: Long = 5_000, private val complexityDebounceMs: Long = 250L, private val complexityMaxWaitMs: Long = 1_000L, private val complexityDispatcher: CoroutineDispatcher = Dispatchers.Default, val networkMonitor: NetworkMonitor = BasicNetworkMonitor(), val errorRecoveryManager: ErrorRecoveryManager = ErrorRecoveryManager(networkMonitor, scope), )</ID>
     <ID>LongParameterList:ViewerSession.kt$ViewerSession$(forward: Int, strafe: Int, up: Int = 0, yaw: Float = bodyYaw, fly: Boolean = false, fast: Boolean = true)</ID>
     <ID>LongParameterList:VoiceModerationTest.kt$VoiceModerationTest$( webRtc: Boolean = true, spatial: Boolean = true, connected: Boolean = true, parcel: VoiceModeration.ParcelView? = estateParcel(), godlike: Boolean = false, estateManager: Boolean = false, owner: Uuid? = regionOwner, powers: (Uuid, Long) -&gt; Boolean = { _, _ -&gt; false }, )</ID>
-    <ID>LongParameterList:VoiceSession.kt$VoiceChannelSession$( private val signaling: VoiceSignaling, private val caps: () -&gt; Map&lt;String, String&gt;, private val engine: VoiceEngine, parentScope: CoroutineScope, private val gridKey: () -&gt; String?, private val trickleFlushIntervalMs: Long = TRICKLE_FLUSH_INTERVAL_MS, private val spatialIntervalMs: Long = SlData.POSITION_UPDATE_INTERVAL_MS, /** * The local user's id (U-62): needed to recognise a moderator-mute * aimed at us (self-muted event + mic cut). Null when the caller * does not know it — self-mute handling is then disabled and * `"m"` frames only fold into the participants map. */ private val localAgentId: Uuid? = null, /** The voice-processing settings to hand the engine at join time (U-62). */ private val voiceProcessingSettings: () -&gt; VoiceProcessingSettings = { VoiceProcessingSettings.DEFAULT }, )</ID>
+    <ID>LongParameterList:VoiceSession.kt$VoiceChannelSession$( private val signaling: VoiceSignaling, private val caps: () -&gt; Map&lt;String, String&gt;, private val engine: VoiceEngine, parentScope: CoroutineScope, private val gridKey: () -&gt; String?, private val trickleFlushIntervalMs: Long = TRICKLE_FLUSH_INTERVAL_MS, private val spatialIntervalMs: Long = SlData.POSITION_UPDATE_INTERVAL_MS, /** * The local user's id (U-62): needed to recognise a moderator-mute * aimed at us (self-muted event + mic cut). Null when the caller * does not know it — self-mute handling is then disabled and * `"m"` frames only fold into the participants map. */ private val localAgentId: Uuid? = null, /** The voice-processing settings to hand the engine at join time (U-62). */ private val voiceProcessingSettings: () -&gt; VoiceProcessingSettings = { VoiceProcessingSettings.DEFAULT }, /** Active UI language supplier for resolving plain-language voice failure messages. */ private val language: () -&gt; String = { "en" }, )</ID>
     <ID>LongParameterList:Windlight.kt$Windlight.Preset$( val ambient: DoubleArray, val sunlight: DoubleArray, val blueDensity: DoubleArray, val blueHorizon: DoubleArray, val hazeDensity: Double, val hazeHorizon: Double, val cloudColor: DoubleArray, val starBrightness: Double, val sunAngle: Double, val eastAngle: Double, )</ID>
     <ID>LoopWithTooManyJumpStatements:AnimationOverride.kt$AoEngine$for</ID>
     <ID>LoopWithTooManyJumpStatements:AnimationOverride.kt$AoSetSerial$for</ID>
@@ -383,6 +392,7 @@
     <ID>LoopWithTooManyJumpStatements:SoundFetcher.kt$SoundFetcher$while</ID>
     <ID>LoopWithTooManyJumpStatements:SoundScene.kt$SoundScene$for</ID>
     <ID>LoopWithTooManyJumpStatements:SoundScene.kt$SoundScene$while</ID>
+    <ID>LoopWithTooManyJumpStatements:TaskInventoryParser.kt$TaskInventoryParser$while</ID>
     <ID>LoopWithTooManyJumpStatements:UdpSocketNative.kt$while</ID>
     <ID>LoopWithTooManyJumpStatements:UrlConnectionHttpKeepAliveTest.kt$UrlConnectionHttpKeepAliveTest.KeepAliveLoopbackServer$while</ID>
     <ID>LoopWithTooManyJumpStatements:ViewerSession.kt$ViewerSession$for</ID>
@@ -402,7 +412,6 @@
     <ID>MagicNumber:AisClient.kt$OkHttpAisTransport$299</ID>
     <ID>MagicNumber:AisClient.kt$OkHttpAisTransport$405</ID>
     <ID>MagicNumber:AisClient.kt$OkHttpAisTransport$501</ID>
-    <ID>MagicNumber:AnimationFetcher.kt$AnimationFetcher$30_000</ID>
     <ID>MagicNumber:AnimationOverride.kt$AoEngine$0.1</ID>
     <ID>MagicNumber:AnimationOverride.kt$AoEngine$10</ID>
     <ID>MagicNumber:AnimationOverride.kt$AoInventoryLayout$10</ID>
@@ -418,9 +427,6 @@
     <ID>MagicNumber:AppearanceTextureEntry.kt$AppearanceTextureEntry$63</ID>
     <ID>MagicNumber:AppearanceTextureEntry.kt$AppearanceTextureEntry$7</ID>
     <ID>MagicNumber:AppearanceTextureEntry.kt$AppearanceTextureEntry$8</ID>
-    <ID>MagicNumber:AssetFetcher.kt$MaterialFetcher$60_000</ID>
-    <ID>MagicNumber:AssetFetcher.kt$MeshFetcher$60_000</ID>
-    <ID>MagicNumber:AssetFetcher.kt$SculptFetcher$60_000</ID>
     <ID>MagicNumber:Attachments.kt$AttachmentPoint.AltLeftEar$48</ID>
     <ID>MagicNumber:Attachments.kt$AttachmentPoint.AltLeftEar$8</ID>
     <ID>MagicNumber:Attachments.kt$AttachmentPoint.AltLeftEye$50</ID>
@@ -1495,7 +1501,6 @@
     <ID>MagicNumber:GameControl.kt$GameControlModeMapping$0.5f</ID>
     <ID>MagicNumber:Gesture.kt$Gesture.Companion$3</ID>
     <ID>MagicNumber:Gesture.kt$Gesture.Companion$4</ID>
-    <ID>MagicNumber:GestureFetcher.kt$GestureFetcher$30_000</ID>
     <ID>MagicNumber:GesturePlayer.kt$GesturePlayer$1000f</ID>
     <ID>MagicNumber:GltfMaterial.kt$0xFF</ID>
     <ID>MagicNumber:GltfMaterial.kt$17</ID>
@@ -1684,9 +1689,11 @@
     <ID>MagicNumber:LlmMesh.kt$LlmMesh.Reader$4</ID>
     <ID>MagicNumber:LlmMesh.kt$LlmMesh.Reader$64</ID>
     <ID>MagicNumber:LlmMesh.kt$LlmMesh.Reader$8</ID>
+    <ID>MagicNumber:LlsdBinary.kt$LlsdBinary$0xFFFF</ID>
     <ID>MagicNumber:LlsdBinary.kt$LlsdBinary$1024</ID>
     <ID>MagicNumber:LlsdBinary.kt$LlsdBinary$1_000_000</ID>
     <ID>MagicNumber:LlsdBinary.kt$LlsdBinary$4</ID>
+    <ID>MagicNumber:LlsdBinary.kt$LlsdNotation$0xFFFF</ID>
     <ID>MagicNumber:LlsdBinary.kt$LlsdNotation$36</ID>
     <ID>MagicNumber:Login.kt$LoginClient$0x20</ID>
     <ID>MagicNumber:Login.kt$LoginClient$0x7f</ID>
@@ -1746,9 +1753,15 @@
     <ID>MagicNumber:Messages.kt$Messages$6</ID>
     <ID>MagicNumber:Messages.kt$Messages$65534</ID>
     <ID>MagicNumber:Messages.kt$Messages.GrabSurfaceInfo$3</ID>
+    <ID>MagicNumber:Models.kt$InventoryItem$24</ID>
+    <ID>MagicNumber:Models.kt$InventoryItem$25</ID>
+    <ID>MagicNumber:Models.kt$InventoryState$14</ID>
     <ID>MagicNumber:Models.kt$RegionInfo$0xFFFFFFFFL</ID>
     <ID>MagicNumber:Models.kt$RegionInfo$256</ID>
     <ID>MagicNumber:Models.kt$RegionInfo$32</ID>
+    <ID>MagicNumber:Models.kt$TaskInventoryItem$0x8000</ID>
+    <ID>MagicNumber:Models.kt$TaskInventoryItem$10</ID>
+    <ID>MagicNumber:Models.kt$TaskInventoryItem$11</ID>
     <ID>MagicNumber:Money.kt$MoneyTransactionType.CLASSIFIED_CHARGE$1103</ID>
     <ID>MagicNumber:Money.kt$MoneyTransactionType.CLASSIFIED_RENEW$2005</ID>
     <ID>MagicNumber:Money.kt$MoneyTransactionType.DWELL_BONUS$5007</ID>
@@ -2791,6 +2804,31 @@
     <ID>MagicNumber:SpatialAudio.kt$SpatialAudio$1e-4f</ID>
     <ID>MagicNumber:SpatialAudio.kt$SpatialAudio$1e-9f</ID>
     <ID>MagicNumber:SpatialAudio.kt$SpatialAudio$4f</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$10</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$11</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$12</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$13</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$15</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$16</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$17</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$18</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$19</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$20</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$21</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$22</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$24</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$25</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$26</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$3</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$4</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$49</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$5</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$56</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$57</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$6</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$7</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$8</ID>
+    <ID>MagicNumber:TaskInventoryParser.kt$TaskInventoryParser$9</ID>
     <ID>MagicNumber:TerrainComposition.kt$TerrainComposition$0.001</ID>
     <ID>MagicNumber:TerrainComposition.kt$TerrainComposition$0.2222222222</ID>
     <ID>MagicNumber:TerrainComposition.kt$TerrainComposition$0.22f</ID>
@@ -3087,7 +3125,6 @@
     <ID>MagicNumber:TextureData.kt$J2kHeader$40</ID>
     <ID>MagicNumber:TextureData.kt$J2kHeader$8</ID>
     <ID>MagicNumber:TextureData.kt$TextureFetcher$6</ID>
-    <ID>MagicNumber:TextureData.kt$TextureFetcher$60_000</ID>
     <ID>MagicNumber:TextureData.kt$TextureOps$0xFF</ID>
     <ID>MagicNumber:TextureData.kt$TextureOps$3</ID>
     <ID>MagicNumber:TextureData.kt$TextureOps$4</ID>
@@ -3168,8 +3205,10 @@
     <ID>MagicNumber:ViewerMode.kt$ViewerMode$2.0f</ID>
     <ID>MagicNumber:ViewerMode.kt$ViewerMode$3.0f</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$0.01f</ID>
+    <ID>MagicNumber:ViewerSession.kt$ViewerSession$0x2000</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$0x4175</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$0x7FFFFFFF</ID>
+    <ID>MagicNumber:ViewerSession.kt$ViewerSession$0x8000</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$0xFF</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$100</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$1000</ID>
@@ -3179,6 +3218,7 @@
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$13L</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$15</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$15_000</ID>
+    <ID>MagicNumber:ViewerSession.kt$ViewerSession$15_000L</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$16</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$16f</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$17</ID>
@@ -3215,6 +3255,7 @@
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$500L</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$5_000</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$60_000</ID>
+    <ID>MagicNumber:ViewerSession.kt$ViewerSession$63</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$65</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$65534</ID>
     <ID>MagicNumber:ViewerSession.kt$ViewerSession$6L</ID>
@@ -3778,6 +3819,7 @@
     <ID>MagicNumber:Wire.kt$Msg$263</ID>
     <ID>MagicNumber:Wire.kt$Msg$264</ID>
     <ID>MagicNumber:Wire.kt$Msg$266</ID>
+    <ID>MagicNumber:Wire.kt$Msg$267</ID>
     <ID>MagicNumber:Wire.kt$Msg$268</ID>
     <ID>MagicNumber:Wire.kt$Msg$269</ID>
     <ID>MagicNumber:Wire.kt$Msg$270</ID>
@@ -3785,8 +3827,12 @@
     <ID>MagicNumber:Wire.kt$Msg$274</ID>
     <ID>MagicNumber:Wire.kt$Msg$275</ID>
     <ID>MagicNumber:Wire.kt$Msg$276</ID>
+    <ID>MagicNumber:Wire.kt$Msg$281</ID>
     <ID>MagicNumber:Wire.kt$Msg$284</ID>
+    <ID>MagicNumber:Wire.kt$Msg$288</ID>
+    <ID>MagicNumber:Wire.kt$Msg$289</ID>
     <ID>MagicNumber:Wire.kt$Msg$29</ID>
+    <ID>MagicNumber:Wire.kt$Msg$290</ID>
     <ID>MagicNumber:Wire.kt$Msg$291</ID>
     <ID>MagicNumber:Wire.kt$Msg$297</ID>
     <ID>MagicNumber:Wire.kt$Msg$298</ID>
@@ -4386,6 +4432,18 @@
     <ID>MaxLineLength:ConversationSessionTest.kt$ConversationSessionTest$r.uuid()</ID>
     <ID>MaxLineLength:ConversationSessionTest.kt$ConversationSessionTest$socket.enqueue(imPacket(++seq, friend, "Buddy Friend", ImDialog.SESSION_SEND, group, "group hi", fromGroup = true))</ID>
     <ID>MaxLineLength:ConversationSessionTest.kt$ConversationSessionTest$val session = ViewerSession(FakeHttp { _, _ -&gt; HttpResponse(200, ByteArray(0)) }, scope, circuitFactory = { _, _, _ -&gt; circuit })</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$"http://test/seed" -&gt; HttpResponse(200, Llsd.toXml(mapOf("EventQueueGet" to "http://test/eq")).encodeToByteArray())</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$LoginClient.login(FakeHttp { _, _ -&gt; HttpResponse(200, badCredsXml.toByteArray()) }, req, language = lang)</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$assertEquals(StringsTable.text(StringKeys.LOGIN_ERROR_SERVER_HTTP, lang, mapOf("status" to "503")), httpErr.message)</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$notices.any { it is ViewerNotice.Error &amp;&amp; it.text == StringsTable.text(StringKeys.SESSION_EVENT_QUEUE_GONE, lang) }</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$s.join(VoiceChannelSpec.Multiagent("ch", "cred"), primary = true, availability = VoiceAvailability.WebRtc)</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$session.chat.value.any { it.kind == ChatKind.SYSTEM &amp;&amp; it.text == "$expectedTpPrefix: Come see this" }</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$val collector = scope.launch(start = CoroutineStart.UNDISPATCHED) { session.notices.collect { notices += it } }</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$val expectedInvPrefix = StringsTable.text(StringKeys.INVENTORY_OFFER_RECEIVED, lang, mapOf("name" to "Alice Resident"))</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$val expectedTpPrefix = StringsTable.text(StringKeys.TELEPORT_OFFER_RECEIVED, lang, mapOf("name" to "Bob Resident"))</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$val pwErr = runCatching { LoginClient.buildParams(req.copy(password = ""), language = lang) }.exceptionOrNull()</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest$while (events.none { it is VoiceEvent.TrickleFailed } &amp;&amp; System.currentTimeMillis() &lt; deadline) delay(20)</ID>
+    <ID>MaxLineLength:CoreLocalizationTest.kt$CoreLocalizationTest.MinimalPeer$return "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/1\r\n"</ID>
     <ID>MaxLineLength:Director.kt$DirectorKeyframe.Companion$fun</ID>
     <ID>MaxLineLength:Director.kt$DirectorTrack$if (i &lt; keyframes.size - 1 &amp;&amp; kf.durationSeconds &lt;= 0.0) errors += "keyframe $i duration ${kf.durationSeconds} must be &gt; 0"</ID>
     <ID>MaxLineLength:Director.kt$DirectorTrack$if (i &gt; 0 &amp;&amp; kf.timeSeconds &lt;= keyframes[i - 1].timeSeconds) errors += "keyframe $i time ${kf.timeSeconds} is not after ${keyframes[i - 1].timeSeconds}"</ID>
@@ -4574,8 +4632,9 @@
     <ID>MaxLineLength:InventorySessionTest.kt$InventorySessionTest$mapOf("category_id" to carriedOrphan, "parent_id" to missingParent, "name" to "CarriedOrphan", "type_default" to -1, "version" to 1)</ID>
     <ID>MaxLineLength:InventorySessionTest.kt$InventorySessionTest$mapOf("category_id" to sub, "parent_id" to root, "name" to "Subfolder", "type_default" to -1, "version" to 1)</ID>
     <ID>MaxLineLength:InventorySessionTest.kt$InventorySessionTest$mapOf("category_id" to sub2, "parent_id" to root, "name" to "Other", "type_default" to -1, "version" to 1)</ID>
+    <ID>MaxLineLength:InventoryVerbsTest.kt$InventoryVerbsTest$val parsedUpdate = Messages.parse(Msg.UpdateCreateInventoryItem, updateBody) as Incoming.UpdateCreateInventoryItem</ID>
     <ID>MaxLineLength:J2kDecoder.kt$Codestream$0xFF52 -&gt; { val len = readMarkerLength(p, end); val c = parseCod(p + 2, p + len); if (inMain) mainCod = c else { current!!.header.cod = c; current.header.coc.clear() }; p += len }</ID>
-    <ID>MaxLineLength:J2kDecoder.kt$Codestream$0xFF53 -&gt; { var q = p + 2; val comp = if (siz.csiz &lt; 257) u8(q++) else { val v = u16(q); q += 2; v }; tile.header.coc[comp] = parseCoc(q, p + l, comp, tile.header.cod!!) }</ID>
+    <ID>MaxLineLength:J2kDecoder.kt$Codestream$0xFF53 -&gt; { var q = p + 2; val comp = if (siz.csiz &lt; 257) u8(q++) else { val v = u16(q); q += 2; v }; tile.header.coc[comp] = parseCoc(q, p + l, tile.header.cod!!) }</ID>
     <ID>MaxLineLength:J2kDecoder.kt$Codestream$0xFF5C -&gt; { val len = readMarkerLength(p, end); val q = parseQcd(p + 2, p + len); if (inMain) mainQcd = q else { current!!.header.qcd = q; current.header.qcc.clear() }; p += len }</ID>
     <ID>MaxLineLength:J2kDecoder.kt$Codestream$0xFF5D -&gt; { var q = p + 2; val comp = if (siz.csiz &lt; 257) u8(q++) else { val v = u16(q); q += 2; v }; tile.header.qcc[comp] = parseQcd(q, p + l) }</ID>
     <ID>MaxLineLength:J2kDecoder.kt$Codestream$decodeBand(tc, band, res, body, siz.precision[c], cur, w, xo, yo, interleaveX0 = res.x0, interleaveY0 = res.y0)</ID>
@@ -4627,7 +4686,9 @@
     <ID>MaxLineLength:LanguagePreference.kt$LanguagePreference.Companion$"purge_cache_on_next_startup" -&gt; purgeCacheOnNextStartup = KeyValueSettingsParser.parseBooleanOrNull(value) ?: false</ID>
     <ID>MaxLineLength:LanguagePreferenceTest.kt$LanguagePreferenceTest$val p = LanguagePreference.parse("# linkpoint-language-preference v1\nlanguage=fr\nbogus_key=x\nlanguage_is_public=nope\n")</ID>
     <ID>MaxLineLength:LanguageResolver.kt$LanguageResolver$/** Community catalogue codes Aurora ships at release (known, unshipped here — the resolver knows them, coverage() reports them absent). */</ID>
+    <ID>MaxLineLength:LanguageSessionTest.kt$LanguageSessionTest$assertFalse("languageIsPublic toggle alone must not set purge flag", h.session.languagePreference.value.purgeCacheOnNextStartup)</ID>
     <ID>MaxLineLength:LanguageSessionTest.kt$LanguageSessionTest$assertTrue("purge flag set on language change (EXT-8308)", h.session.languagePreference.value.purgeCacheOnNextStartup)</ID>
+    <ID>MaxLineLength:LanguageSessionTest.kt$LanguageSessionTest$assertTrue("re-post carries false boolean", body.contains("&lt;boolean&gt;0&lt;/boolean&gt;") || body.contains("&lt;boolean&gt;false&lt;/boolean&gt;"))</ID>
     <ID>MaxLineLength:LanguageSessionTest.kt$LanguageSessionTest$val err = seen.first { it is ViewerNotice.Error &amp;&amp; it.text == "No camera preset named \"No Such Preset\"" } as ViewerNotice.Error</ID>
     <ID>MaxLineLength:LlMesh.kt$LlMesh$*</ID>
     <ID>MaxLineLength:LlMesh.kt$LlMesh$MeshSkin(names, matrix(m["bind_shape_matrix"]) ?: IDENTITY, inverse, alt, (m["pelvis_offset"] as? Number)?.toFloat())</ID>
@@ -4647,22 +4708,28 @@
     <ID>MaxLineLength:LlmMesh.kt$LlmMesh$val coords = Array(src.numIndices) { i -&gt; scaleVec(src.coords[i], if (src.coords[i].y &lt; 0f) negScale else posScale) }</ID>
     <ID>MaxLineLength:LlmMesh.kt$LlmMesh$val normals = Array(src.numIndices) { i -&gt; scaleVec(src.normals[i], if (src.coords[i].y &lt; 0f) negScale else posScale) }</ID>
     <ID>MaxLineLength:LlsdBinary.kt$LlsdBinary$val nl = (pos until data.size).firstOrNull { data[it].toInt() == '\n'.code } ?: throw IllegalArgumentException("Unterminated LLSD header")</ID>
-    <ID>MaxLineLength:LlsdBinary.kt$LlsdBinary$val notation = data[pos].toInt() == '{'.code &amp;&amp; pos + 1 &lt; data.size &amp;&amp; data[pos + 1].toInt().toChar() in "'\" \n\r\t}"</ID>
+    <ID>MaxLineLength:LlsdBinary.kt$LlsdBinary$val notation = data[pos].toInt() == '{'.code &amp;&amp; pos + 1 &lt; data.size &amp;&amp; Char(data[pos + 1].toInt() and 0xFFFF) in "'\" \n\r\t}"</ID>
+    <ID>MaxLineLength:LlsdBinaryCommonTest.kt$LlsdBinaryCommonTest$// High byte in word(): 0xFF ('\uFFFF', non-letter) stops word(), while 0x80 ('\uFF80', Unicode Lo) is consumed just like Int.toChar().</ID>
+    <ID>MaxLineLength:LlsdBinaryCommonTest.kt$LlsdBinaryCommonTest$LlsdBinary.parse("{'b':[true".encodeToByteArray() + byteArrayOf(0xFF.toByte(), ']'.code.toByte(), '}'.code.toByte()))</ID>
+    <ID>MaxLineLength:LlsdBinaryCommonTest.kt$LlsdBinaryCommonTest$LlsdBinary.parse("{'n':[i42".encodeToByteArray() + byteArrayOf(0x80.toByte(), ']'.code.toByte(), '}'.code.toByte()))</ID>
+    <ID>MaxLineLength:LlsdBinaryCommonTest.kt$LlsdBinaryCommonTest$LlsdBinary.parse(byteArrayOf('{'.code.toByte(), '\''.code.toByte(), 'a'.code.toByte(), '\''.code.toByte(), ':'.code.toByte(), 0x80.toByte(), '}'.code.toByte()))</ID>
+    <ID>MaxLineLength:LlsdBinaryCommonTest.kt$LlsdBinaryCommonTest$LlsdBinary.parse(byteArrayOf('{'.code.toByte(), '\''.code.toByte(), 'a'.code.toByte(), '\''.code.toByte(), ':'.code.toByte(), 0xFF.toByte(), '}'.code.toByte()))</ID>
+    <ID>MaxLineLength:LlsdBinaryCommonTest.kt$LlsdBinaryCommonTest$val wordFollowedBy80 = LlsdBinary.parse("{'b':[true".encodeToByteArray() + byteArrayOf(0x80.toByte(), ']'.code.toByte(), '}'.code.toByte()))</ID>
     <ID>MaxLineLength:LlsdXmlTest.kt$LlsdXmlTest$assertEquals("x&amp;y", list[0])</ID>
     <ID>MaxLineLength:LlsdXmlTest.kt$LlsdXmlTest$assertFailsWith&lt;IllegalArgumentException&gt; { Llsd.parseXml("""&lt;!DOCTYPE llsd [&lt;!ENTITY x "y"&gt;]&gt;&lt;llsd&gt;&lt;string&gt;&amp;x;&lt;/string&gt;&lt;/llsd&gt;""") }</ID>
     <ID>MaxLineLength:LlsdXmlTest.kt$LlsdXmlTest$val ampXml = "&lt;llsd&gt;" + "&lt;array&gt;".repeat(32) + "&lt;string&gt;" + payload + "&lt;/string&gt;" + "&lt;/array&gt;".repeat(32) + "&lt;/llsd&gt;"</ID>
     <ID>MaxLineLength:LlsdXmlTest.kt$LlsdXmlTest$val xml = """&lt;methodResponse&gt;&lt;fault&gt;&lt;value&gt;&lt;struct&gt;&lt;member&gt;&lt;name&gt;faultCode&lt;/name&gt;&lt;value&gt;&lt;int&gt;4&lt;/int&gt;&lt;/value&gt;&lt;/member&gt;&lt;member&gt;&lt;name&gt;faultString&lt;/name&gt;&lt;value&gt;&lt;string&gt;boom&lt;/string&gt;&lt;/value&gt;&lt;/member&gt;&lt;/struct&gt;&lt;/value&gt;&lt;/fault&gt;&lt;/methodResponse&gt;"""</ID>
     <ID>MaxLineLength:LlsdXmlTest.kt$LlsdXmlTest$val xml = "\uFEFF&lt;?xml version=\"1.0\"?&gt;&lt;!-- comment --&gt;&lt;llsd&gt;&lt;string&gt;a&amp;amp;b&amp;#65;&amp;#x42;&lt;![CDATA[&lt;c&gt;\r\nd\re]]&gt;&lt;/string&gt;&lt;/llsd&gt;"</ID>
     <ID>MaxLineLength:Login.kt$Grid.Companion$/** Development-only local grid over cleartext HTTP: run `./gradlew :mockgrid:run --args=10.0.2.2`, point an emulator at it, and pass `allowCleartextHttp = true` on [LoginRequest]. */</ID>
-    <ID>MaxLineLength:Login.kt$LoginClient$"mfa_challenge" to ("mfa_required" to "This account uses multi-factor authentication. Enter the code from your authenticator app.")</ID>
-    <ID>MaxLineLength:Login.kt$LoginClient$"presence" to ("already_logged_in" to "This account is already logged in. Wait a minute and try again, or log out of the other session.")</ID>
+    <ID>MaxLineLength:Login.kt$LoginClient$!gridMessage.isNullOrBlank() -&gt; LocalizedMessage.of(StringKeys.LOGIN_ERROR_FAILED_REASON, "reason" to gridMessage)</ID>
+    <ID>MaxLineLength:Login.kt$LoginClient$?:</ID>
     <ID>MaxLineLength:Login.kt$LoginClient$Buddy(id, (bm["buddy_rights_given"] as? Number)?.toInt() ?: 0, (bm["buddy_rights_has"] as? Number)?.toInt() ?: 0)</ID>
     <ID>MaxLineLength:Login.kt$LoginClient$InventoryFolder(id, parent, fm["name"]?.toString() ?: "", (fm["type_default"] as? Number)?.toInt() ?: -1, (fm["version"] as? Number)?.toInt() ?: 0)</ID>
-    <ID>MaxLineLength:Login.kt$LoginClient$coords.all { Regex("""-?\d{1,4}""").matches(it) }</ID>
-    <ID>MaxLineLength:Login.kt$LoginClient$require((first + last).none { it.code &lt; 0x20 || it in "&lt;&gt;&amp;\"'" }) { "The avatar name contains characters that are not allowed" }</ID>
-    <ID>MaxLineLength:Login.kt$LoginClient$require(str("agent_id").isNotEmpty() &amp;&amp; str("session_id").isNotEmpty()) { "The login response is missing the agent or session id" }</ID>
+    <ID>MaxLineLength:Login.kt$LoginClient$require(first.isNotEmpty()) { LocalizedMessage(StringKeys.LOGIN_VALIDATION_AVATAR_NAME_REQUIRED).resolve(language) }</ID>
+    <ID>MaxLineLength:Login.kt$LoginClient$require(req.password.isNotEmpty()) { LocalizedMessage(StringKeys.LOGIN_VALIDATION_PASSWORD_REQUIRED).resolve(language) }</ID>
     <ID>MaxLineLength:Login.kt$LoginClient$return "$1$" + md5Hex(if (truncate &amp;&amp; password.length &gt; MAX_PASSWORD_LENGTH) password.take(MAX_PASSWORD_LENGTH) else password)</ID>
     <ID>MaxLineLength:Login.kt$LoginClient$return "uri:" + (listOf(region) + (if (coords.size == 3) coords else listOf("128", "128", "30"))).joinToString("&amp;")</ID>
+    <ID>MaxLineLength:Login.kt$LoginClient$val localized = LocalizedMessage.of(StringKeys.LOGIN_ERROR_SERVER_HTTP, "status" to response.status.toString())</ID>
     <ID>MaxLineLength:LoginTest.kt$LoginTest$ &lt;member&gt;&lt;name&gt;message&lt;/name&gt;&lt;value&gt;&lt;string&gt;</ID>
     <ID>MaxLineLength:LoginTest.kt$LoginTest$LoginClient.parseResult(mapOf("agent_id" to "a", "session_id" to "s", "first_login" to firstLogin)).firstLogin</ID>
     <ID>MaxLineLength:LoginTest.kt$LoginTest$LoginRequest(Grid("bad", "Bad", "ftp://example.com/login"), "Test Resident", "secret", deviceId = "dev-1", allowCleartextHttp = true)</ID>
@@ -4720,8 +4787,10 @@
     <ID>MaxLineLength:Messages.kt$Incoming$CrossedRegion : Incoming</ID>
     <ID>MaxLineLength:Messages.kt$Incoming.AttachedSound$/** A sound attached to an object (llPlaySound / llLoopSound); [flags] are the [app.linkpoint.core.scene.SoundFlags] bits. */</ID>
     <ID>MaxLineLength:Messages.kt$Incoming.AttachedSound$data</ID>
+    <ID>MaxLineLength:Messages.kt$Incoming.BulkUpdateInventory$/** BulkUpdateInventory (Low 281): simulator push of newly delivered folders and items (e.g. from MoveTaskInventory or offers). */</ID>
     <ID>MaxLineLength:Messages.kt$Incoming.GenericMessage$/** A GenericMessage (Low 261): a method name and opaque parameter blobs. OpenSim answers an empty mute list this way ("emptymutelist"). */</ID>
     <ID>MaxLineLength:Messages.kt$Incoming.MuteListUpdate$/** The grid has a mute list for us (MuteListUpdate, Low 318): the list itself is the named file, fetched over Xfer. */</ID>
+    <ID>MaxLineLength:Messages.kt$Incoming.ReplyTaskInventory$/** ReplyTaskInventory (Low 290): names the Xfer file carrying an object's task inventory (empty filename = empty task inventory). */</ID>
     <ID>MaxLineLength:Messages.kt$Incoming.SoundTrigger$data</ID>
     <ID>MaxLineLength:Messages.kt$Incoming.XferPacket$/** One packet of an Xfer download (SendXferPacket, High 18); [packet] is the raw U32 — its top bit marks the last packet. */</ID>
     <ID>MaxLineLength:Messages.kt$InvFolderRecord$/** One folder record of an UpdateInventoryFolder message: the folder's full identity (id, parent, preferred type, name). */</ID>
@@ -5515,6 +5584,7 @@
     <ID>MaxLineLength:SoundScene.kt$SoundScene$/** Play-once object sounds that have already played: object -&gt; sound. Cleared when the object stops carrying that sound. */</ID>
     <ID>MaxLineLength:SoundScene.kt$SoundScene$channels.clear()</ID>
     <ID>MaxLineLength:SoundScene.kt$SoundScene$consider(o, a.soundId, a.flags and SoundFlags.LOOP != 0, gainChanges[objId] ?: a.gain, o.sound?.radius ?: 0f)</ID>
+    <ID>MaxLineLength:SoundScene.kt$SoundScene$if (!p.audible) { shotIter.remove(); continue }</ID>
     <ID>MaxLineLength:SoundScene.kt$SoundScene$if (e.flags and SoundFlags.STOP != 0) { attached.remove(e.objectId); playedOnce.remove(e.objectId) } else { attached[e.objectId] = e; assets.request(e.soundId) }</ID>
     <ID>MaxLineLength:SoundScene.kt$SoundScene$if (existing != null &amp;&amp; existing.soundId == cand.soundId) { backend.setVolume(existing.id, cand.params.left, cand.params.right); continue }</ID>
     <ID>MaxLineLength:SoundScene.kt$SoundScene$if (existing != null) { backend.stop(existing.id); channels.remove(cand.key); channelKeys.remove(existing.id) }</ID>
@@ -5537,9 +5607,18 @@
     <ID>MaxLineLength:StartupParallelismSessionTest.kt$StartupParallelismSessionTest$assertTrue("Expected UDP fallback UUIDNameRequest packets", sentPackets(socket, Msg.UUIDNameRequest).isNotEmpty())</ID>
     <ID>MaxLineLength:StartupParallelismSessionTest.kt$StartupParallelismSessionTest$mapOf("conversation_id" to convId, "limit" to 100, "before_msg_id" to before, "messages" to rows)</ID>
     <ID>MaxLineLength:StringKeys.kt$StringKeys$StringKey(CAMERA_PRESET_BUILTIN_LOCKED, "Built-in camera presets can't be deleted — reset restores the defaults")</ID>
+    <ID>MaxLineLength:StringKeys.kt$StringKeys$StringKey(LOGIN_ERROR_ALREADY_LOGGED_IN, "This account is already logged in. Wait a minute and try again, or log out of the other session.")</ID>
+    <ID>MaxLineLength:StringKeys.kt$StringKeys$StringKey(LOGIN_ERROR_MFA_REQUIRED, "This account uses multi-factor authentication. Enter the code from your authenticator app.")</ID>
     <ID>MaxLineLength:StringsTable.kt$StringsTable$StringKeys.CAMERA_PRESET_BUILTIN_LOCKED to "Les préréglages intégrés ne peuvent pas être supprimés — la réinitialisation restaure les valeurs par défaut"</ID>
     <ID>MaxLineLength:StringsTable.kt$StringsTable$StringKeys.CHROME_SECTIONS_HINT to "Sections Linkpoint. Utilisez les flèches gauche et droite pour passer d'une section à l'autre."</ID>
     <ID>MaxLineLength:StringsTable.kt$StringsTable$StringKeys.INVENTORY_LANDMARKS_UNKNOWN to "Le dossier Repères n'est pas encore connu — récupérez d'abord l'inventaire"</ID>
+    <ID>MaxLineLength:StringsTable.kt$StringsTable$StringKeys.LOGIN_ERROR_ALREADY_LOGGED_IN to "Ce compte est déjà connecté. Patientez une minute et réessayez, ou déconnectez l'autre session."</ID>
+    <ID>MaxLineLength:StringsTable.kt$StringsTable$StringKeys.LOGIN_ERROR_MFA_FAILED to "Le code d'authentification multifacteur n'a pas été accepté. Essayez le code suivant."</ID>
+    <ID>MaxLineLength:StringsTable.kt$StringsTable$StringKeys.LOGIN_ERROR_MFA_REQUIRED to "Ce compte utilise l'authentification multifacteur. Saisissez le code de votre application d'authentification."</ID>
+    <ID>MaxLineLength:StringsTable.kt$StringsTable$StringKeys.LOGIN_ERROR_MISSING_SESSION to "La réponse de connexion ne contient pas les informations de compte requises."</ID>
+    <ID>MaxLineLength:StringsTable.kt$StringsTable$StringKeys.LOGIN_ERROR_TERMS to "La grille exige que vous acceptiez ses conditions d'utilisation avant de vous connecter."</ID>
+    <ID>MaxLineLength:StringsTable.kt$StringsTable$StringKeys.LOGIN_VALIDATION_START_LOCATION_INVALID to "Le lieu de départ n'est pas une région et une position valides"</ID>
+    <ID>MaxLineLength:StringsTable.kt$StringsTable$StringKeys.VOICE_ERROR_SIGNALING_INTERRUPTED to "La configuration de la connexion vocale a rencontré un problème réseau"</ID>
     <ID>MaxLineLength:TerrainComposition.kt$TerrainComposition$105</ID>
     <ID>MaxLineLength:TerrainComposition.kt$TerrainComposition$125</ID>
     <ID>MaxLineLength:TerrainComposition.kt$TerrainComposition$135</ID>
@@ -5638,11 +5717,13 @@
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$// Warm the owner names of the candidates that answered, so the owner-name filter and the hits' ownerName resolve.</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$// With a retry available, do not wait the full handshake budget on a connection that is not going to work.</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$// teleport's agent update (it throws and the teleport fails); we will be told about the neighbours again on arrival.</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$CmdLineResult.Consumed(t(StringKeys.CMD_CALC_RESULT, mapOf("expr" to args, "value" to CmdLine.formatNumber(value))))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$CmdLineResult.Consumed(t(StringKeys.CMD_DRAW_DISTANCE, mapOf("meters" to setDrawDistance(target).toString())))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$InventoryFolder(cm["category_id"] as? Uuid ?: return@mapNotNull null, (cm["parent_id"] as? Uuid) ?: fid, cm["name"]?.toString() ?: "", (cm["type_default"] as? Number)?.toInt() ?: -1, (cm["version"] as? Number)?.toInt() ?: 0)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$InventoryFolder(id, (cm["parent_id"] as? Uuid) ?: Uuid.ZERO, cm["name"]?.toString() ?: "", (cm["type_default"] as? Number)?.toInt() ?: -1, (cm["version"] as? Number)?.toInt() ?: 0)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$PendingOffer.Inventory(m.sessionId, from, m.fromName, text, parseTaskOfferBucket(m.binaryBucket), null, fromTask = true)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$PendingOffer.Inventory(m.sessionId, from, m.fromName, text, parsed.assetType, parsed.objectId, fromTask = false)</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$RegionInfo(m.regionName, m.simAccess, it?.handle ?: 0, it?.position, m.waterHeight, t, m.simOwner, m.isEstateManager ?: false)</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$RegionInfo(m.regionName, m.simAccess, it?.handle ?: 0, it?.position, m.waterHeight, t, m.simOwner, m.isEstateManager)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_avatarComplexity.value = emptyMap()</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_chat.value = emptyList()</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_groups.update { list -&gt; list.map { if (it.id == groupId) it.copy(acceptNotices = acceptNotices, listInProfile = listInProfile) else it } }</ID>
@@ -5654,8 +5735,7 @@
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_notices.tryEmit(ViewerNotice.Error(t(StringKeys.GESTURE_PLAY_FAILED, mapOf("reason" to (e.message ?: "")))))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_notices.tryEmit(ViewerNotice.Error(t(StringKeys.GROUP_INVITE_FAILED, mapOf("reason" to (e.message ?: "")))))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_notices.tryEmit(ViewerNotice.Error(t(StringKeys.GROUP_INVITE_REFUSED, mapOf("status" to r.status.toString()))))</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CAPS_UNREACHABLE, mapOf("reason" to (e.message ?: "")))))</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (ex.message ?: "")))))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (reason ?: "")))))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_TELEPORT_REGION_CROSS_FAILED, mapOf("reason" to (ex.message ?: "")))))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_notices.tryEmit(ViewerNotice.Teleport(m.message.ifBlank { t(StringKeys.SESSION_TELEPORT_TELEPORTING) }))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$_parcel.value = null</ID>
@@ -5699,6 +5779,9 @@
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$groupId = (d["GroupID"] as? Uuid)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L }</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$if</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$if (!r.ok) _notices.tryEmit(ViewerNotice.Error(t(StringKeys.CHAT_INVITE_REFUSED, mapOf("status" to r.status.toString()))))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$if (args.isBlank()) return CmdLineResult.Consumed(t(StringKeys.CMD_BANDWIDTH, mapOf("kbps" to bandwidthKbps().toString())))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$if (args.isBlank()) return CmdLineResult.Consumed(t(StringKeys.CMD_DRAW_DISTANCE, mapOf("meters" to drawDistanceMeters().toString())))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$if (args.isBlank()) return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_TP_REGION, mapOf("word" to word)))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$if (f.id == from) f.copy(name = m.fromName, online = true, rightsGiven = FriendRights.SEE_ONLINE, rightsHas = FriendRights.SEE_ONLINE) else f</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT || _state.value == ConnectionState.DISCONNECTED) return</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$if (next.activeName == name) next.copy(activeName = app.linkpoint.core.scene.CameraPreset.DEFAULT_ACTIVE_NAME) else next</ID>
@@ -5707,12 +5790,19 @@
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$int("MaxPrims")</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$is Incoming.AttachedSound -&gt; if (!soundMuted(m.objectId, m.ownerId)) _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Attached(m.soundId, m.objectId, m.gain.coerceIn(0f, 1f), m.flags))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$is Incoming.AttachedSoundGainChange -&gt; if (!muteStore.isMuted(m.objectId, null, app.linkpoint.core.mute.MuteFlags.OBJECT_SOUNDS)) _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.GainChange(m.objectId, m.gain.coerceIn(0f, 1f)))</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$is Incoming.GroupMemberEjected -&gt; system(if (m.success) "Group member ejected" else "The ejection was refused")</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$is Incoming.GroupMemberEjected -&gt; system(t(if (m.success) StringKeys.GROUPS_MEMBER_EJECTED else StringKeys.GROUPS_EJECT_REFUSED))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$is Incoming.PreloadSound -&gt; _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Preload(m.entries.filterNot { soundMuted(it.first, it.second) }.map { it.third }.distinct()))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$is Incoming.SoundTrigger -&gt; if (!soundMuted(m.objectId, m.ownerId)) _soundEvents.tryEmit(app.linkpoint.core.audio.SoundEvent.Trigger(m.soundId, m.objectId, m.ownerId, app.linkpoint.core.scene.Vec3(m.position[0], m.position[1], m.position[2]), m.gain.coerceIn(0f, 1f)))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$membershipFee: Int = 0</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$message = if (online) t(StringKeys.SESSION_RECONNECTING) else t(StringKeys.SESSION_RECOVERY_WAITING_NETWORK)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$message = t(StringKeys.SESSION_RECONNECTING_ATTEMPT, mapOf("attempt" to attempt.toString(), "max" to max.toString()))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_SIT_FAILED, mapOf("reason" to (it.message ?: "")))) }</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_STAND_FAILED, mapOf("reason" to (it.message ?: "")))) }</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORT_OFFER_FAILED, mapOf("reason" to (it.message ?: "")))) }</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$onFailure = { CmdLineResult.Consumed(t(StringKeys.CMD_TOUCH_FAILED, mapOf("reason" to (it.message ?: "")))) }</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$onFailure = { CmdLineResult.Consumed(t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to (it.message ?: "")))) }</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORTING_TO_REGION, mapOf("region" to args))) }</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORT_OFFER_SENT_TO, mapOf("target" to (target.name ?: target.id.toString())))) }</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$private</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$private fun system(text: String)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$private val _soundEvents = MutableSharedFlow&lt;app.linkpoint.core.audio.SoundEvent&gt;(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)</ID>
@@ -5727,9 +5817,9 @@
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$st.copy(items = st.items + (destFolderId to (st.items[destFolderId].orEmpty() + link).sortedBy { it.name.lowercase() }))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$suspend</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$system(if (reason.isBlank()) t(StringKeys.CHAT_SESSION_CLOSED) else t(StringKeys.CHAT_SESSION_CLOSED_REASON, mapOf("reason" to reason)))</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$teleportHere(parsed.first, parsed.second, z, "Teleporting to ${currentRegionName()} (${parsed.first}, ${parsed.second}, $z)")</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$teleportHere(target.x.toFloat(), target.y.toFloat(), target.z.toFloat(), "Teleporting to ${target.name ?: target.id}")</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$throw HttpException("The simulator did not complete the handshake in ${timeoutMs / 1000.0} seconds".replace(".0 ", " "))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$system(t(StringKeys.FRIENDS_REMOVED_YOU, mapOf("name" to (ex.name ?: t(StringKeys.FRIENDS_UNKNOWN_FRIEND)))))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$system(t(StringKeys.NOTICES_WEB_PAGE_OFFER_RECEIVED, mapOf("name" to m.fromName, "message" to text)))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$teleportHere(pos.x, pos.y, ground, t(StringKeys.CMD_TELEPORTING_TO_GROUND, mapOf("z" to ground.toString())))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$throw IllegalArgumentException("Folder $folderId is not in the local inventory model — fetch its parent before renaming it")</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$throw IllegalArgumentException("Folder $folderId is not in the local inventory model — fetch its parent before updating it")</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$throw IllegalArgumentException("Item $itemId is not in the local inventory model — fetch its folder before renaming it")</ID>
@@ -5738,14 +5828,14 @@
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$toSend.forEach { id -&gt; circuit!!.send(Messages.requestObjectPropertiesFamily(agentId, sessionId, requestFlags, id)) }</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$try</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val (dice, faces) = CmdLine.parseDice(args) ?: return CmdLineResult.Consumed("Usage: $word [dice] [faces] (default 1d6)")</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val (dice, faces) = CmdLine.parseDice(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_DICE, mapOf("word" to word)))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val body = Llsd.toXml(app.linkpoint.core.groups.GroupCapsProtocol.acceptInvitationBody(invite.sessionId))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val cap = _capabilities.value["FetchInventoryDescendents2"] ?: throw HttpException("This region does not offer inventory fetching")</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val dist = me?.let { sqrt((loc[0] - it[0]).toDouble().pow(2.0) + (loc[1] - it[1]).toDouble().pow(2.0) + (z - it[2] * 4).toDouble().pow(2.0)) }</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val entry = ChatEntry(nextId(), ChatKind.IM, from, m.fromName, text, 1, m.sessionId, false, imTimestampMs(m), offline = m.offline != 0)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val entry = ChatEntry(nextId(), ChatKind.OBJECT_IM, m.fromAgentId, m.fromName, text, 1, null, false, imTimestampMs(m), offline = m.offline != 0)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val entry = ChatEntry(nextId(), kind, m.sourceId, m.fromName, m.message, m.chatType, null, false, clock())</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val ground = heightmap.at(pos.x, pos.y) ?: return CmdLineResult.Consumed("Ground height unknown here — the terrain has not arrived yet")</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val ground = heightmap.at(pos.x, pos.y) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_GROUND_HEIGHT_UNKNOWN))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val haystack = MessageHaystack(m.fromName, text, MessageHaystack.parseOfferRegion(text), from, MessageSourceType.OFFER)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.FRIENDSHIP)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val haystack = MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.INVITE)</ID>
@@ -5753,16 +5843,20 @@
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val haystack = MessageHaystack(senderName, notice.subject, _region.value?.name, notice.groupId, MessageSourceType.NOTICE)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val haystack = MessageHaystack.forDialog(offer.fromName, offer.text, offer.buttons, _region.value?.name, offer.ownerId)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val info = (e.body["Info"] as? List&lt;*&gt;)?.firstOrNull() as? Map&lt;*, *&gt; ?: (e.body["Info"] as? Map&lt;*, *&gt;) ?: return</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val initResp = http.post(cap, initBody, "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val ip = (m["IP"] as? ByteArray)?.takeIf { it.size == 4 }?.joinToString(".") { (it.toInt() and 0xFF).toString() } ?: continue</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val kbps = args.toIntOrNull() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_BANDWIDTH, mapOf("word" to word)))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val keyframe = app.linkpoint.core.scene.DirectorKeyframe.fromCameraState(_cameraState.value, timeSeconds, durationSeconds)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val m = withTimeoutOrNull(15_000) { wait.await() } ?: run { classifiedInfoWaits.remove(classifiedId); return null }</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val meshId = rootObj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return false</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val meshId = rootObj.sculpt?.takeIf { it.kind == app.linkpoint.core.scene.SculptKind.MESH }?.assetId ?: return null</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val moving = f and (AgentControl.AT_POS or AgentControl.AT_NEG or AgentControl.LEFT_POS or AgentControl.LEFT_NEG) != 0L</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val needsProperties = query.name != null || query.ownerId != null || query.ownerName != null || query.description != null</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val obj = scene.findByFullId(id) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_NO_OBJECT_IN_VIEW, mapOf("id" to id.toString())))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val parent = st.items.entries.firstOrNull { (_, list) -&gt; list.any { it.id == item.id } }?.key ?: return@update st</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val parent = st.items.entries.firstOrNull { (_, list) -&gt; list.any { it.id == itemId } }?.key ?: return@update st</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val parentAgent = if (obj.parentId != 0L) scene.get(obj.parentId)?.takeIf { it.isAvatar }?.fullId else null</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val parsed = CmdLine.parsePosition(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_TP_POS, mapOf("word" to word)))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val parsed = app.linkpoint.core.profile.ProfileProtocol.parseAgentProfile(Llsd.parseXml(r.body), avatarId) ?: return null</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val r = http.post(cap, body.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val r = http.post(cap, body.encodeToByteArray(), "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 60_000)</ID>
@@ -5770,9 +5864,12 @@
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val rd = (e.body["RegionData"] as? List&lt;*&gt;)?.firstOrNull() as? Map&lt;*, *&gt; ?: (e.body["RegionData"] as? Map&lt;*, *&gt;) ?: return</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val request = Llsd.toXml(mapOf("folders" to listOf(mapOf("folder_id" to Uuid.ZERO, "owner_id" to agentId, "fetch_folders" to false, "fetch_items" to true, "sort_order" to 1))))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val request = Llsd.toXml(mapOf("folders" to listOf(mapOf("folder_id" to folderId, "owner_id" to agentId, "fetch_folders" to true, "fetch_items" to true, "sort_order" to 1))))</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val spec = CmdLine.parseCameraSpec(args) ?: return CmdLineResult.Consumed("Usage: $word &lt;x,y,z|x,y,z|roll&gt;")</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val spec = CmdLine.parseCameraSpec(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_CAMERA_PASTE, mapOf("word" to word)))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val t = if (m.terrainStartHeights != null &amp;&amp; m.terrainHeightRanges != null &amp;&amp; m.terrainDetail.size == 4) TerrainInfo(m.terrainDetail, m.terrainStartHeights, m.terrainHeightRanges) else null</ID>
-    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val value = args.toFloatOrNull() ?: return CmdLineResult.Consumed("Usage: $word [metres] (or +n / -n for relative)")</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val uploadResp = http.post(uploaderUrl, encoded, "application/octet-stream", mapOf("Accept" to "application/llsd+xml"), 60_000)</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val value = CmdLine.evaluateCalc(args) ?: return CmdLineResult.Consumed(t(StringKeys.CMD_CANNOT_CALCULATE, mapOf("expr" to args)))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val value = args.toFloatOrNull() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_DRAW_DISTANCE, mapOf("word" to word)))</ID>
+    <ID>MaxLineLength:ViewerSession.kt$ViewerSession$val z = args.toFloatOrNull() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_USAGE_TP_HEIGHT, mapOf("word" to word)))</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$while (clock() &lt; end &amp;&amp; children.valuesSnapshot().any { !it.heard &amp;&amp; clock() - it.openedAt &lt; maxWaitMs }) delay(50)</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession$withTimeoutOrNull(15_000) { wait.await() } ?: throw HttpException("The grid did not answer the region lookup")</ID>
     <ID>MaxLineLength:ViewerSession.kt$ViewerSession.&lt;no name provided&gt;$override</ID>
@@ -5783,6 +5880,7 @@
     <ID>MaxLineLength:VoiceProcessingSettingsTest.kt$VoiceProcessingSettingsTest$assertEquals(VoiceProcessingSettings.DEFAULT, VoiceProcessingSettings.parse(VoiceProcessingSettings.DEFAULT.serialize()))</ID>
     <ID>MaxLineLength:VoiceProcessingSettingsTest.kt$VoiceProcessingSettingsTest$val s = VoiceProcessingSettings(echoCancellation = false, automaticGainControl = false, noiseSuppressionLevel = 2)</ID>
     <ID>MaxLineLength:VoiceSession.kt$VoiceChannelSession$/** ICE servers from the provision answer; they configure reconnects (they arrive too late for the peer connection that made the offer). */</ID>
+    <ID>MaxLineLength:VoiceSession.kt$VoiceChannelSession$?:</ID>
     <ID>MaxLineLength:VoiceSessionTest.kt$VoiceSessionTest$disabled["voice_credentials"] = mapOf("channel_uri" to "", "channel_credentials" to "", "voice_server_type" to "webrtc")</ID>
     <ID>MaxLineLength:VoiceSessionTest.kt$VoiceSessionTest$listOf("createDataChannel:SLData", "addMicrophoneTrack", "createOffer", "setLocalDescription", "setRemoteDescription")</ID>
     <ID>MaxLineLength:VoiceSessionTest.kt$VoiceSessionTest$s.join(VoiceChannelSpec.Local(), primary = true, availability = VoiceAvailability.Unavailable("vivox region"))</ID>
@@ -5855,11 +5953,11 @@
     <ID>NestedBlockDepth:GesturePlayer.kt$GesturePlayer$suspend fun play(gesture: Gesture)</ID>
     <ID>NestedBlockDepth:HttpCFNetwork.kt$CFNetworkHttp$private fun executeSingleRequest( url: String, method: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, maxResponseBytes: Int, ): Pair&lt;HttpResponse, String?&gt;</ID>
     <ID>NestedBlockDepth:InventoryOrphans.kt$InventoryOrphans$private fun isInCycleMemoized( startId: Uuid, folders: Map&lt;Uuid, InventoryFolder&gt;, state: HashMap&lt;Uuid, Int&gt;, ): Boolean</ID>
-    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun buildComponent(tc: TileComponent, c: Int)</ID>
+    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun buildComponent(tc: TileComponent)</ID>
     <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun parseMarkers(start: Int, end: Int)</ID>
     <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun parsePackets(tile: Tile, body: ByteArray)</ID>
     <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun reconstructComponent(tile: Tile, c: Int, body: ByteArray, discard: Int): Plane</ID>
-    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun writeTile(tile: Tile, planes: Array&lt;Plane&gt;, d: Int, out: ByteArray, outW: Int, ox0: Int, oy0: Int)</ID>
+    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun writeTile(tile: Tile, planes: Array&lt;Plane&gt;, out: ByteArray, outW: Int, ox0: Int, oy0: Int)</ID>
     <ID>NestedBlockDepth:J2kEntropy.kt$BlockDecoder$fun cleanup()</ID>
     <ID>NestedBlockDepth:J2kEntropy.kt$BlockDecoder$fun magnitudeRefinement()</ID>
     <ID>NestedBlockDepth:J2kEntropy.kt$BlockDecoder$fun significancePropagation()</ID>
@@ -5882,6 +5980,7 @@
     <ID>NestedBlockDepth:ViewerSession.kt$ViewerSession$private fun applyFetchReply(groups: List&lt;FetchedFolderGroup&gt;, lostOnly: Boolean)</ID>
     <ID>NestedBlockDepth:ViewerSession.kt$ViewerSession$private fun onInstantMessage(m: Incoming.InstantMessage)</ID>
     <ID>NestedBlockDepth:ViewerSession.kt$ViewerSession$private suspend fun complexityRecomputeLoop()</ID>
+    <ID>NestedBlockDepth:ViewerSession.kt$ViewerSession$private suspend fun onEvent(e: SimEvent)</ID>
     <ID>NestedBlockDepth:ViewerSession.kt$ViewerSession$private suspend fun syncChatHistoryAtLogin(maxConcurrent: Int = 4)</ID>
     <ID>NestedBlockDepth:ViewerSession.kt$ViewerSession$private suspend fun syncChatHistoryResident(residentId: Uuid)</ID>
     <ID>NestedBlockDepth:VoiceSession.kt$VoiceChannelSession$suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true, availability: VoiceAvailability)</ID>
@@ -5890,8 +5989,6 @@
     <ID>RethrowCaughtException:VoiceController.kt$VoiceController$throw e</ID>
     <ID>ReturnCount:AisClient.kt$AisClient$private fun extractIdFromResponse(responseBody: String, fallbackId: String): String</ID>
     <ID>ReturnCount:AisClient.kt$AisClient$private fun extractLlsdCreatedId(responseBody: String, metaKey: String): String?</ID>
-    <ID>ReturnCount:AnimationFetcher.kt$AnimationFetcher$fun peek(id: Uuid): KeyframeAnimation?</ID>
-    <ID>ReturnCount:AnimationFetcher.kt$AnimationFetcher$fun request(id: Uuid): Deferred&lt;Result&lt;KeyframeAnimation&gt;&gt;?</ID>
     <ID>ReturnCount:AnimationOverride.kt$AoEngine$fun checkSitCancel(): List&lt;AoToggle&gt;</ID>
     <ID>ReturnCount:AnimationOverride.kt$AoEngine$fun cycle(mode: CycleMode): List&lt;AoToggle&gt;</ID>
     <ID>ReturnCount:AnimationOverride.kt$AoEngine$fun disable(): List&lt;AoToggle&gt;</ID>
@@ -5912,11 +6009,6 @@
     <ID>ReturnCount:AnimeshSessionTest.kt$AnimeshSessionTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
     <ID>ReturnCount:AppearanceTextureEntry.kt$AppearanceTextureEntry$fun parse(data: ByteArray): AppearanceTextures</ID>
     <ID>ReturnCount:AreaSearch.kt$fun isAreaCandidate(obj: SimObject, query: AreaQuery, isAttachment: (SimObject) -&gt; Boolean = { false }): Boolean</ID>
-    <ID>ReturnCount:AssetFetcher.kt$MaterialFetcher$fun peek(id: Uuid): GltfMaterial?</ID>
-    <ID>ReturnCount:AssetFetcher.kt$MaterialFetcher$fun request(id: Uuid): Deferred&lt;Result&lt;GltfMaterial&gt;&gt;?</ID>
-    <ID>ReturnCount:AssetFetcher.kt$MeshFetcher$fun peek(id: Uuid): LlMesh.Decoded?</ID>
-    <ID>ReturnCount:AssetFetcher.kt$MeshFetcher$fun request(id: Uuid): Deferred&lt;Result&lt;LlMesh.Decoded&gt;&gt;?</ID>
-    <ID>ReturnCount:AssetFetcher.kt$SculptFetcher$fun request(id: Uuid): Boolean</ID>
     <ID>ReturnCount:AttachmentSessionTest.kt$AttachmentSessionTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
     <ID>ReturnCount:Attachments.kt$AttachmentStore$fun applyObject(obj: SimObject, parentAgentId: Uuid?): Boolean</ID>
     <ID>ReturnCount:Attachments.kt$AttachmentStore$fun removeObject(localId: Long)</ID>
@@ -5935,9 +6027,10 @@
     <ID>ReturnCount:BundledResourceNative.kt$internal fun readFileBytes(filePath: String): ByteArray?</ID>
     <ID>ReturnCount:Camera.kt$CameraPresetSettings.Companion$private fun parseVec3(value: String): CameraOffset?</ID>
     <ID>ReturnCount:CameraSessionTest.kt$CameraSessionTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
+    <ID>ReturnCount:CapabilityAssetCache.kt$CapabilityAssetCache$fun request(id: Uuid): Deferred&lt;Result&lt;T&gt;&gt;?</ID>
     <ID>ReturnCount:Caps.kt$Caps$suspend fun fetchSimulatorFeatures(http: Http, featuresUrl: String): Map&lt;String, Any?&gt;?</ID>
     <ID>ReturnCount:Caps.kt$Caps$suspend fun fetchSimulatorFeatures(http: Http, seedResult: SeedResult): Map&lt;String, Any?&gt;?</ID>
-    <ID>ReturnCount:Caps.kt$EventQueue$suspend fun run( scope: CoroutineScope, onEvent: suspend (SimEvent) -&gt; Unit, onError: (String) -&gt; Unit = {}, onHealthy: () -&gt; Unit = {}, ): EventQueueExit</ID>
+    <ID>ReturnCount:Caps.kt$EventQueue$suspend fun runWithError( scope: CoroutineScope, onEvent: suspend (SimEvent) -&gt; Unit, onError: (EventQueueError) -&gt; Unit = {}, onHealthy: () -&gt; Unit = {}, ): EventQueueExit</ID>
     <ID>ReturnCount:CentralBake.kt$CentralBake$suspend fun requestBake(capUrl: String, cofVersion: Int): BakeReply</ID>
     <ID>ReturnCount:ChatHistory.kt$ChatHistoryCsv$public fun rowFromFields(fields: List&lt;String&gt;, agentId: Uuid, residentId: Uuid): ServiceChatRow?</ID>
     <ID>ReturnCount:ChatHistory.kt$ChatHistoryProtocol$public fun parseConversationList(body: ByteArray, agentId: Uuid): List&lt;ConversationListEntry&gt;?</ID>
@@ -5968,6 +6061,7 @@
     <ID>ReturnCount:Contacts.kt$Contacts$fun normalizeLink(service: LinkService, input: String): LinkResult</ID>
     <ID>ReturnCount:ConversationSessionTest.kt$ConversationSessionTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
     <ID>ReturnCount:ConversationStore.kt$ConversationStore$fun typingIn(key: Uuid, nowMs: Long): Set&lt;Uuid&gt;</ID>
+    <ID>ReturnCount:CoreLocalizationTest.kt$CoreLocalizationTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
     <ID>ReturnCount:Director.kt$DirectorTrack$fun withEvenSpeed(enabled: Boolean): DirectorTrack</ID>
     <ID>ReturnCount:Director.kt$DirectorTrack$fun withKeyframeTime(index: Int, seconds: Double): DirectorTrack</ID>
     <ID>ReturnCount:Director.kt$DirectorTrack$fun withSegmentDuration(index: Int, seconds: Double): DirectorTrack</ID>
@@ -5994,8 +6088,6 @@
     <ID>ReturnCount:GameControl.kt$fun computeActions( mode: GameControlMode, mapping: GameControlModeMapping, input: GameControlInputState, prevButtons: Long, runState: RunState, ): GameControlActions</ID>
     <ID>ReturnCount:GameControlSessionTest.kt$GameControlSessionTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
     <ID>ReturnCount:Gesture.kt$Gesture.Companion$fun parse(bytes: ByteArray): Gesture?</ID>
-    <ID>ReturnCount:GestureFetcher.kt$GestureFetcher$fun peek(id: Uuid): Gesture?</ID>
-    <ID>ReturnCount:GestureFetcher.kt$GestureFetcher$fun request(id: Uuid): Deferred&lt;Result&lt;Gesture&gt;&gt;?</ID>
     <ID>ReturnCount:GltfMaterial.kt$GltfMaterial.Companion$fun imageUuid(texInfo: JsonObject?): Uuid?</ID>
     <ID>ReturnCount:GltfMaterial.kt$GltfMaterial.Companion$private fun JsonElement?.floats(n: Int): FloatArray?</ID>
     <ID>ReturnCount:GltfMaterial.kt$MaterialOverride.Companion$private fun asFloats(v: Any?): FloatArray?</ID>
@@ -6030,7 +6122,7 @@
     <ID>ReturnCount:LlmMesh.kt$LlmMesh.Reader$fun vec3(): Vec3?</ID>
     <ID>ReturnCount:LocaleApple.kt$public actual fun systemLanguage(): String</ID>
     <ID>ReturnCount:LocaleNative.kt$@OptIn(ExperimentalForeignApi::class) internal fun systemLanguageFromPosixEnv(): String</ID>
-    <ID>ReturnCount:Login.kt$LoginClient$fun normalizeStart(start: String): String</ID>
+    <ID>ReturnCount:Login.kt$LoginClient$fun normalizeStart(start: String, language: String = "en"): String</ID>
     <ID>ReturnCount:Login.kt$LoginClient$private fun hostOf(url: String): String?</ID>
     <ID>ReturnCount:Login.kt$LoginClient$private fun parseHttpUrl(url: String): ParsedHttpUrl?</ID>
     <ID>ReturnCount:MacroDsl.kt$MacroParser$private fun parseCallback(tokens: List&lt;Token&gt;, lineNo: Int, errors: MutableList&lt;MacroError&gt;, source: MacroSource): MacroCallback?</ID>
@@ -6101,9 +6193,9 @@
     <ID>ReturnCount:SoundScene.kt$SoundScene$fun consider(o: SimObject, soundId: Uuid, loops: Boolean, baseGain: Float, radius: Float)</ID>
     <ID>ReturnCount:SpatialAudio.kt$SpatialAudio$fun spatialize(listener: Listener, source: Vec3, gain: Float, radius: Float = 0f, maxDistance: Float = DEFAULT_MAX_DISTANCE): SpatialParams</ID>
     <ID>ReturnCount:StartupParallelismSessionTest.kt$StartupParallelismSessionTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
+    <ID>ReturnCount:TaskInventoryParser.kt$TaskInventoryParser$private fun parseItemBlock(lines: List&lt;String&gt;, startIndex: Int): Pair&lt;TaskInventoryItem?, Int&gt;</ID>
     <ID>ReturnCount:TextModeSessionTest.kt$TextModeSessionTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
     <ID>ReturnCount:TextureData.kt$J2kHeader$fun size(b: ByteArray): Pair&lt;Int, Int&gt;?</ID>
-    <ID>ReturnCount:TextureData.kt$TextureFetcher$fun request(id: Uuid): Boolean</ID>
     <ID>ReturnCount:TransactionHistorySessionTest.kt$TransactionHistorySessionTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
     <ID>ReturnCount:TrustRank.kt$TrustRank.Companion$fun forAvatar( ageDays: Long?, isFriend: Boolean, sharedGroupCount: Int, locallyBlockedOrMuted: Boolean, ): TrustRank</ID>
     <ID>ReturnCount:UdpSocketTest.kt$FakeUdpSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
@@ -6113,16 +6205,21 @@
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun animeshBounds(rootId: Uuid, now: Double = animationNow()): app.linkpoint.core.scene.Aabb?</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun captureDirectorKeyframe(timeSeconds: Double, durationSeconds: Double = app.linkpoint.core.scene.DirectorKeyframe.DEFAULT_SEGMENT_SECONDS): Boolean</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun chatHistoryEntries(residentId: Uuid, limit: Int = 200): List&lt;ChatEntry&gt;</ID>
+    <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun copyTaskInventoryToFolder(localId: Long, itemId: Uuid, folderId: Uuid): Boolean</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun createLandmark(name: String, description: String = ""): Boolean</ID>
+    <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun deleteObject(localId: Long, force: Boolean = false): Boolean</ID>
+    <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun giveInventoryItem(itemId: Uuid, recipientId: Uuid): Boolean</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun importOmnifilterRuleSet(name: String, body: String): OmnifilterImportResult</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun playDirectorTrack(loop: Boolean = false, startDelayMs: Long = app.linkpoint.core.scene.DirectorPlaybackMachine.DEFAULT_START_DELAY_MS): Boolean</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun playGesture(itemId: Uuid): Boolean</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun requestAnimeshRig(localId: Long): Boolean</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun requestAttachmentRig(localId: Long): Boolean</ID>
+    <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun requestTaskInventory(localId: Long): Boolean</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun riggedAttachmentBounds( agentId: Uuid, point: app.linkpoint.core.scene.AttachmentPoint, now: Double = animationNow(), ): app.linkpoint.core.scene.Aabb?</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun scrubDirectorTo(timeSeconds: Double): Boolean</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$fun startPoseAnimations(subjectId: Uuid = agentId)</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$private fun avatarRootPosition(id: Uuid): app.linkpoint.core.scene.Vec3?</ID>
+    <ID>ReturnCount:ViewerSession.kt$ViewerSession$private fun computeSkinnedBounds( subjectId: Uuid, meshId: Uuid, rig: app.linkpoint.core.scene.RigBinding, now: Double, ): app.linkpoint.core.scene.Aabb?</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$private fun enableChild(ip: String, port: Int, circuitCode: Int = login!!.circuitCode)</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$private fun foreignAnimationsFor(signaled: List&lt;AoSignaled&gt;): Pair&lt;Boolean, Boolean&gt;</ID>
     <ID>ReturnCount:ViewerSession.kt$ViewerSession$private fun isNearbyAvatar(id: Uuid, rangeMeters: Float): Boolean</ID>
@@ -6187,11 +6284,12 @@
     <ID>ThrowsCount:HttpCFNetwork.kt$CFNetworkHttp$private fun executeSingleRequest( url: String, method: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, maxResponseBytes: Int, ): Pair&lt;HttpResponse, String?&gt;</ID>
     <ID>ThrowsCount:J2kDecoder.kt$Codestream$private fun locateCodestream(): Pair&lt;Int, Int&gt;</ID>
     <ID>ThrowsCount:J2kDecoder.kt$Codestream$private fun parseMarkers(start: Int, end: Int)</ID>
-    <ID>ThrowsCount:J2kDecoder.kt$Codestream$private fun parseSiz(p: Int, len: Int)</ID>
+    <ID>ThrowsCount:J2kDecoder.kt$Codestream$private fun parseSiz(p: Int)</ID>
     <ID>ThrowsCount:J2kDecoder.kt$Codestream$private fun render(discard: Int): J2kImage</ID>
     <ID>ThrowsCount:KeyframeMotion.kt$KeyframeMotion.Reader$private fun readJoint(duration: Float, oldVersion: Boolean, allowInvalidJoints: Boolean): JointMotion</ID>
     <ID>ThrowsCount:LlMesh.kt$LlMesh$fun decode(asset: ByteArray, preferred: String? = null): Decoded</ID>
-    <ID>ThrowsCount:Login.kt$LoginClient$suspend fun login(http: Http, req: LoginRequest): LoginResult</ID>
+    <ID>ThrowsCount:Login.kt$LoginClient$suspend fun login(http: Http, req: LoginRequest, language: String = "en"): LoginResult</ID>
+    <ID>ThrowsCount:ViewerSession.kt$ViewerSession$suspend fun saveNotecardText(itemId: Uuid, bodyText: String): Uuid</ID>
     <ID>ThrowsCount:ViewerSession.kt$ViewerSession$suspend fun teleport(regionName: String, x: Float = 128f, y: Float = 128f, z: Float = 30f)</ID>
     <ID>ThrowsCount:VoiceSession.kt$VoiceChannelSession$suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true, availability: VoiceAvailability)</ID>
     <ID>ThrowsCount:XmlRpc.kt$XmlRpc$fun parseResponse(xml: String): Any?</ID>
@@ -6232,6 +6330,7 @@
     <ID>TooManyFunctions:AisClient.kt$AisClient : AisOperations</ID>
     <ID>TooManyFunctions:AnimationOverride.kt$AoEngine</ID>
     <ID>TooManyFunctions:AnimationPlayer.kt$AnimationPlayer</ID>
+    <ID>TooManyFunctions:Animesh.kt$AnimeshStore</ID>
     <ID>TooManyFunctions:Attachments.kt$AttachmentStore</ID>
     <ID>TooManyFunctions:BakeCompositor.kt$BakeCompositor</ID>
     <ID>TooManyFunctions:ByteCursor.kt$ByteCursor</ID>
@@ -6267,16 +6366,13 @@
     <ID>TooManyFunctions:XmlLite.kt$XmlLite$Parser</ID>
     <ID>TooManyFunctions:ZlibInflater.kt$ZlibInflater</ID>
     <ID>UnusedParameter:DirectorPlayback.kt$DirectorPlaybackMachine$currentCamera: CameraState</ID>
-    <ID>UnusedParameter:J2kDecoder.kt$Codestream$c: Int</ID>
-    <ID>UnusedParameter:J2kDecoder.kt$Codestream$comp: Int</ID>
-    <ID>UnusedParameter:J2kDecoder.kt$Codestream$d: Int</ID>
-    <ID>UnusedParameter:J2kDecoder.kt$Codestream$len: Int</ID>
-    <ID>UnusedParameter:J2kEntropy.kt$BlockDecoder$y: Int</ID>
     <ID>UnusedParameter:MacroEngine.kt$MacroEngine$settings: MacroSettings</ID>
     <ID>UnusedParameter:PrimVolume.kt$PrimVolume$kind: Int</ID>
     <ID>UnusedParameter:ViewerSession.kt$ViewerSession$offer: PendingOffer.LoadUrl</ID>
     <ID>UnusedPrivateProperty:AvatarComplexityTest.kt$AvatarComplexityTest$private val texB = Uuid(2L, 2L)</ID>
     <ID>UnusedPrivateProperty:ComplexityDebounceAndIndexTest.kt$ComplexityDebounceAndIndexTest$c</ID>
+    <ID>UnusedPrivateProperty:InventoryVerbsTest.kt$InventoryVerbsTest$private val rootId = Uuid(1000L, 1L)</ID>
+    <ID>UnusedPrivateProperty:InventoryVerbsTest.kt$InventoryVerbsTest$private val trashId = Uuid(1000L, 14L)</ID>
     <ID>UnusedPrivateProperty:JoinFlow.kt$JoinFlow$val action = segments[2]</ID>
     <ID>UnusedPrivateProperty:KeyframeMotion.kt$KeyframeMotion.Reader$j</ID>
     <ID>UnusedPrivateProperty:KeyframeMotion.kt$KeyframeMotion.Reader$k</ID>
@@ -6294,6 +6390,13 @@
     <ID>UseCheckOrError:UdpSocketWinSock.kt$WinSockUdpSocket$throw IllegalStateException("getaddrinfo($host) failed: $rc")</ID>
     <ID>UseCheckOrError:UdpSocketWinSock.kt$WinSockUdpSocket$throw IllegalStateException("socket() failed")</ID>
     <ID>UseCheckOrError:UdpSocketWinSock.kt$throw IllegalStateException("WSAStartup failed: $rc")</ID>
+    <ID>UseCheckOrError:ViewerSession.kt$ViewerSession$throw IllegalStateException("Not connected to a simulator.")</ID>
+    <ID>UseCheckOrError:ViewerSession.kt$ViewerSession$throw IllegalStateException("Notecard upload failed (HTTP ${uploadResp.status}).")</ID>
+    <ID>UseCheckOrError:ViewerSession.kt$ViewerSession$throw IllegalStateException("Notecard upload returned an unreadable response.")</ID>
+    <ID>UseCheckOrError:ViewerSession.kt$ViewerSession$throw IllegalStateException("Simulator did not confirm creation of \"$cleanedName\".")</ID>
+    <ID>UseCheckOrError:ViewerSession.kt$ViewerSession$throw IllegalStateException("This region does not offer the UpdateNotecardAgentInventory capability.")</ID>
+    <ID>UseCheckOrError:ViewerSession.kt$ViewerSession$throw IllegalStateException("UpdateNotecardAgentInventory request failed (HTTP ${initResp.status}).")</ID>
+    <ID>UseCheckOrError:ViewerSession.kt$ViewerSession$throw IllegalStateException("UpdateNotecardAgentInventory returned an unreadable response.")</ID>
     <ID>UseRequire:Base64.kt$Base64$throw IllegalArgumentException("Data after a padded ending unit")</ID>
     <ID>UseRequire:Base64.kt$Base64$throw IllegalArgumentException("Wrong 4-byte ending unit")</ID>
     <ID>UseRequire:LlsdBinary.kt$LlsdNotation$throw IllegalArgumentException("Unsupported base-encoded binary in notation")</ID>
@@ -6342,6 +6445,8 @@
     <ID>WildcardImport:EnvTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:GltfMaterialTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:GrassTest.kt$import org.junit.Assert.*</ID>
+    <ID>WildcardImport:InventoryVerbsTest.kt$import app.linkpoint.core.net.*</ID>
+    <ID>WildcardImport:InventoryVerbsTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:J2kDecoderTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:KeyframeMotionTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:LoginTest.kt$import app.linkpoint.core.login.*</ID>
