@@ -21,6 +21,8 @@ import platform.CFNetwork.CFReadStreamCreateForHTTPRequest
 import platform.CFNetwork.kCFStreamPropertyHTTPResponseHeader
 import platform.CFNetwork.kCFStreamPropertyHTTPShouldAutoredirect
 import platform.CoreFoundation.CFDataCreate
+import platform.CoreFoundation.CFDataRef
+import platform.CoreFoundation.CFErrorCopyDescription
 import platform.CoreFoundation.CFReadStreamClose
 import platform.CoreFoundation.CFReadStreamCopyError
 import platform.CoreFoundation.CFReadStreamCopyProperty
@@ -28,8 +30,6 @@ import platform.CoreFoundation.CFReadStreamOpen
 import platform.CoreFoundation.CFReadStreamRead
 import platform.CoreFoundation.CFReadStreamRef
 import platform.CoreFoundation.CFReadStreamSetProperty
-import platform.CoreFoundation.CFDataRef
-import platform.CoreFoundation.CFErrorCopyDescription
 import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFStringCreateWithCString
 import platform.CoreFoundation.CFStringGetCString
@@ -110,41 +110,60 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
  */
 class CFNetworkHttp : BaseHttp() {
     override suspend fun execute(
-        method: String, url: String, body: ByteArray?, contentType: String?,
-        headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int,
-    ): HttpResponse = withContext(Dispatchers.IO) {
-        var currentUrl = url
-        var currentMethod = method
-        var currentBody = body
-        var currentContentType = contentType
-        var currentHeaders = headers
-        var redirects = 0
-        while (true) {
-            val (response, location) = executeSingleRequest(
-                currentUrl, currentMethod, currentBody, currentContentType, currentHeaders, maxResponseBytes,
-            )
-            if (!HttpValidation.isRedirectStatus(response.status) || location.isNullOrBlank()) {
-                return@withContext response
+        method: String,
+        url: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+        maxResponseBytes: Int,
+    ): HttpResponse =
+        withContext(Dispatchers.IO) {
+            var currentUrl = url
+            var currentMethod = method
+            var currentBody = body
+            var currentContentType = contentType
+            var currentHeaders = headers
+            var redirects = 0
+            while (true) {
+                val (response, location) =
+                    executeSingleRequest(
+                        currentUrl,
+                        currentMethod,
+                        currentBody,
+                        currentContentType,
+                        currentHeaders,
+                        maxResponseBytes,
+                    )
+                if (!HttpValidation.isRedirectStatus(response.status) || location.isNullOrBlank()) {
+                    return@withContext response
+                }
+                val nextUrl =
+                    HttpValidation.resolveSafeRedirectUrl(currentUrl, location)
+                        ?: return@withContext response
+                if (redirects >= MAX_REDIRECTS) {
+                    throw HttpException("Too many redirects (exceeded $MAX_REDIRECTS)")
+                }
+                redirects++
+                if (response.status == 303 ||
+                    ((response.status == 301 || response.status == 302) && currentMethod == "POST")
+                ) {
+                    if (currentMethod != "HEAD") currentMethod = "GET"
+                    currentBody = null
+                    currentContentType = null
+                    currentHeaders = currentHeaders.filterKeys { !it.equals("Content-Type", ignoreCase = true) }
+                }
+                currentUrl = nextUrl
             }
-            val nextUrl = HttpValidation.resolveSafeRedirectUrl(currentUrl, location)
-                ?: return@withContext response
-            if (redirects >= MAX_REDIRECTS) {
-                throw HttpException("Too many redirects (exceeded $MAX_REDIRECTS)")
-            }
-            redirects++
-            if (response.status == 303 || ((response.status == 301 || response.status == 302) && currentMethod == "POST")) {
-                if (currentMethod != "HEAD") currentMethod = "GET"
-                currentBody = null
-                currentContentType = null
-                currentHeaders = currentHeaders.filterKeys { !it.equals("Content-Type", ignoreCase = true) }
-            }
-            currentUrl = nextUrl
         }
-    }
 
     private fun executeSingleRequest(
-        url: String, method: String, body: ByteArray?, contentType: String?,
-        headers: Map<String, String>, maxResponseBytes: Int,
+        url: String,
+        method: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+        maxResponseBytes: Int,
     ): Pair<HttpResponse, String?> {
         // Every CF object created here is +1 (Create/Copy rule); all of
         // them are released in the finally, in reverse creation order.
@@ -161,12 +180,13 @@ class CFNetworkHttp : BaseHttp() {
             } ?: throw HttpException("Malformed URL: $url")
 
             val cfMethod = cfString(method) ?: throw HttpException("Unsupported method: $method")
-            request = try {
-                CFHTTPMessageCreateRequest(kCFAllocatorDefault, cfMethod, cfUrl, null)
-                    ?: throw HttpException("Could not create the request")
-            } finally {
-                CFRelease(cfMethod)
-            }
+            request =
+                try {
+                    CFHTTPMessageCreateRequest(kCFAllocatorDefault, cfMethod, cfUrl, null)
+                        ?: throw HttpException("Could not create the request")
+                } finally {
+                    CFRelease(cfMethod)
+                }
             val req: CFHTTPMessageRef = request
 
             for ((name, value) in headers) {
@@ -174,10 +194,11 @@ class CFNetworkHttp : BaseHttp() {
             }
             if (body != null) {
                 setHeader(req, "Content-Type", contentType ?: "application/octet-stream")
-                val cfData: CFDataRef = body.usePinned { pinned ->
-                    CFDataCreate(kCFAllocatorDefault, pinned.addressOf(0).reinterpret(), body.size.convert())
-                        ?: throw HttpException("Could not create the request body")
-                }
+                val cfData: CFDataRef =
+                    body.usePinned { pinned ->
+                        CFDataCreate(kCFAllocatorDefault, pinned.addressOf(0).reinterpret(), body.size.convert())
+                            ?: throw HttpException("Could not create the request body")
+                    }
                 try {
                     CFHTTPMessageSetBody(req, cfData)
                 } finally {
@@ -199,19 +220,21 @@ class CFNetworkHttp : BaseHttp() {
                 val buffer = ByteArray(READ_CHUNK)
                 var failure: HttpException? = null
                 readLoop@ while (true) {
-                    val read = buffer.usePinned { pinned ->
-                        CFReadStreamRead(strm, pinned.addressOf(0).reinterpret(), READ_CHUNK.convert())
-                    }
+                    val read =
+                        buffer.usePinned { pinned ->
+                            CFReadStreamRead(strm, pinned.addressOf(0).reinterpret(), READ_CHUNK.convert())
+                        }
                     when {
                         read > 0 -> {
                             val count = read.toInt()
                             total += count.toLong()
                             if (total > maxResponseBytes.toLong()) {
                                 val status = responseStatusAndLocation(strm).first.takeIf { it > 0 }
-                                failure = HttpException(
-                                    "HTTP response exceeded limit of $maxResponseBytes bytes",
-                                    status,
-                                )
+                                failure =
+                                    HttpException(
+                                        "HTTP response exceeded limit of $maxResponseBytes bytes",
+                                        status,
+                                    )
                                 break@readLoop
                             }
                             chunks.add(buffer.copyOf(count))
@@ -243,7 +266,11 @@ class CFNetworkHttp : BaseHttp() {
     }
 
     /** Sets (replacing) one header field on the request message. */
-    private fun setHeader(request: CFHTTPMessageRef, name: String, value: String) {
+    private fun setHeader(
+        request: CFHTTPMessageRef,
+        name: String,
+        value: String,
+    ) {
         val cfName = cfString(name) ?: return
         try {
             val cfValue = cfString(value) ?: return
@@ -259,8 +286,9 @@ class CFNetworkHttp : BaseHttp() {
 
     /** The response status code (or 0) and Location header value (when present). */
     private fun responseStatusAndLocation(stream: CFReadStreamRef): Pair<Int, String?> {
-        val header = CFReadStreamCopyProperty(stream, kCFStreamPropertyHTTPResponseHeader)
-            ?: return 0 to null
+        val header =
+            CFReadStreamCopyProperty(stream, kCFStreamPropertyHTTPResponseHeader)
+                ?: return 0 to null
         return try {
             val message = header as CFHTTPMessageRef
             val status = CFHTTPMessageGetResponseStatusCode(message).toInt()
@@ -271,13 +299,17 @@ class CFNetworkHttp : BaseHttp() {
         }
     }
 
-    private fun copyHeaderValue(message: CFHTTPMessageRef, name: String): String? {
+    private fun copyHeaderValue(
+        message: CFHTTPMessageRef,
+        name: String,
+    ): String? {
         val cfName = cfString(name) ?: return null
-        val cfValue = try {
-            CFHTTPMessageCopyHeaderFieldValue(message, cfName)
-        } finally {
-            CFRelease(cfName)
-        } ?: return null
+        val cfValue =
+            try {
+                CFHTTPMessageCopyHeaderFieldValue(message, cfName)
+            } finally {
+                CFRelease(cfName)
+            } ?: return null
         return try {
             cfStringToKotlin(cfValue)
         } finally {
@@ -303,17 +335,21 @@ class CFNetworkHttp : BaseHttp() {
     }
 
     /** An [HttpException] carrying the stream's CFError description when there is one. */
-    private fun streamError(stream: CFReadStreamRef, fallback: String): HttpException {
+    private fun streamError(
+        stream: CFReadStreamRef,
+        fallback: String,
+    ): HttpException {
         val error = CFReadStreamCopyError(stream) ?: return HttpException(fallback)
         return try {
             val description = CFErrorCopyDescription(error)
-            val message = description?.let { cf ->
-                try {
-                    cfStringToKotlin(cf)
-                } finally {
-                    CFRelease(cf)
+            val message =
+                description?.let { cf ->
+                    try {
+                        cfStringToKotlin(cf)
+                    } finally {
+                        CFRelease(cf)
+                    }
                 }
-            }
             HttpException(message?.takeIf { it.isNotBlank() } ?: fallback)
         } finally {
             CFRelease(error)
@@ -331,4 +367,3 @@ class CFNetworkHttp : BaseHttp() {
 
 /** The appleMain actual: the system CFNetwork stack via [CFNetworkHttp]. */
 actual fun createHttp(): Http = CFNetworkHttp()
-

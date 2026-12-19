@@ -32,7 +32,6 @@ import org.junit.Test
  * distance runs min/max, and the blacklist is keyed by asset.
  */
 class AreaSearchTest {
-
     private val ownerA = Uuid(11L, 22L)
     private val ownerB = Uuid(33L, 44L)
     private val boxId = Uuid(55L, 66L)
@@ -44,12 +43,26 @@ class AreaSearchTest {
     private val matId = Uuid(181L, 191L)
 
     private fun props(
-        fullId: Uuid, ownerId: Uuid, name: String, description: String,
+        fullId: Uuid,
+        ownerId: Uuid,
+        name: String,
+        description: String,
     ) = ObjectProperties(
-        fullId = fullId, ownerId = ownerId, groupId = Uuid.ZERO,
-        baseMask = 0x7FFFFFFFL, ownerMask = 0x7FFFFFFFL, groupMask = 0, everyoneMask = 0, nextOwnerMask = 0,
-        ownershipCost = 0, saleType = 0, salePrice = 0, category = 0,
-        lastOwnerId = Uuid.ZERO, name = name, description = description,
+        fullId = fullId,
+        ownerId = ownerId,
+        groupId = Uuid.ZERO,
+        baseMask = 0x7FFFFFFFL,
+        ownerMask = 0x7FFFFFFFL,
+        groupMask = 0,
+        everyoneMask = 0,
+        nextOwnerMask = 0,
+        ownershipCost = 0,
+        saleType = 0,
+        salePrice = 0,
+        category = 0,
+        lastOwnerId = Uuid.ZERO,
+        name = name,
+        description = description,
     )
 
     private fun store(vararg p: ObjectProperties): ObjectPropertiesStore {
@@ -59,7 +72,10 @@ class AreaSearchTest {
     }
 
     private fun obj(
-        localId: Long, fullId: Uuid, position: Vec3 = Vec3.ZERO, parentId: Long = 0,
+        localId: Long,
+        fullId: Uuid,
+        position: Vec3 = Vec3.ZERO,
+        parentId: Long = 0,
         pcode: Int = PCode.PRIM,
     ) = SimObject(localId = localId, fullId = fullId, parentId = parentId, pcode = pcode, position = position)
 
@@ -69,17 +85,19 @@ class AreaSearchTest {
     private val avatar = obj(4, avatarId, Vec3(0f, 0f, 0f), pcode = PCode.AVATAR)
     private val all = listOf(box, child, sign, avatar)
 
-    private val properties = store(
-        props(boxId, ownerA, "Wooden Box", "A plain box"),
-        props(childId, ownerA, "Box Lid", "The lid"),
-        props(signId, ownerB, "Grief Sign", "A sign worth hiding"),
-    )
+    private val properties =
+        store(
+            props(boxId, ownerA, "Wooden Box", "A plain box"),
+            props(childId, ownerA, "Box Lid", "The lid"),
+            props(signId, ownerB, "Grief Sign", "A sign worth hiding"),
+        )
 
-    private fun names(id: Uuid): String? = when (id) {
-        ownerA -> "Alice Resident"
-        ownerB -> "Bob Resident"
-        else -> null
-    }
+    private fun names(id: Uuid): String? =
+        when (id) {
+            ownerA -> "Alice Resident"
+            ownerB -> "Bob Resident"
+            else -> null
+        }
 
     @Test fun nameSubstringMatchesCaseInsensitively() {
         val hits = searchArea(all, properties, Vec3.ZERO, AreaQuery(name = "BOX"), ownerNameOf = ::names)
@@ -109,11 +127,19 @@ class AreaSearchTest {
         )
         assertEquals(
             listOf(signId),
-            searchArea(all, properties, Vec3.ZERO, AreaQuery(ownerName = "bob"), ownerNameOf = ::names).map { it.obj.fullId },
+            searchArea(
+                all,
+                properties,
+                Vec3.ZERO,
+                AreaQuery(ownerName = "bob"),
+                ownerNameOf = ::names,
+            ).map { it.obj.fullId },
         )
         assertEquals(
             emptyList<Uuid>(),
-            searchArea(all, properties, Vec3.ZERO, AreaQuery(ownerName = "carol"), ownerNameOf = ::names).mapNotNull { it.obj.fullId },
+            searchArea(all, properties, Vec3.ZERO, AreaQuery(ownerName = "carol"), ownerNameOf = ::names).mapNotNull {
+                it.obj.fullId
+            },
         )
     }
 
@@ -126,10 +152,24 @@ class AreaSearchTest {
         // The child sits 1 m from its parent at (10,0,0): its
         // world position is (11,0,0), not its local (1,0,0).
         val worldOf: (SimObject) -> Vec3? = { o -> if (o == child) Vec3(11f, 0f, 0f) else o.position }
-        val hits = searchArea(all, properties, Vec3.ZERO, AreaQuery(maxDistance = 10.5f, rootOnly = false), worldPositionOf = worldOf)
+        val hits =
+            searchArea(
+                all,
+                properties,
+                Vec3.ZERO,
+                AreaQuery(maxDistance = 10.5f, rootOnly = false),
+                worldPositionOf = worldOf,
+            )
         assertEquals(listOf(boxId), hits.map { it.obj.fullId })
         assertEquals(10f, hits[0].distance!!, 1e-6f)
-        val near = searchArea(all, properties, Vec3.ZERO, AreaQuery(minDistance = 10.5f, rootOnly = false), worldPositionOf = worldOf)
+        val near =
+            searchArea(
+                all,
+                properties,
+                Vec3.ZERO,
+                AreaQuery(minDistance = 10.5f, rootOnly = false),
+                worldPositionOf = worldOf,
+            )
         assertEquals(listOf(childId, signId), near.map { it.obj.fullId })
     }
 
@@ -150,14 +190,20 @@ class AreaSearchTest {
         val attached = obj(7, Uuid(241L, 251L), Vec3.ZERO, parentId = 4)
         assertTrue(
             searchArea(
-                listOf(attached), properties, Vec3.ZERO, AreaQuery(rootOnly = false),
+                listOf(attached),
+                properties,
+                Vec3.ZERO,
+                AreaQuery(rootOnly = false),
                 isAttachment = { it == attached },
             ).isEmpty(),
         )
         assertEquals(
             listOf(attached.fullId),
             searchArea(
-                listOf(attached), properties, Vec3.ZERO, AreaQuery(rootOnly = false, includeAttachments = true),
+                listOf(attached),
+                properties,
+                Vec3.ZERO,
+                AreaQuery(rootOnly = false, includeAttachments = true),
                 isAttachment = { it == attached },
             ).map { it.obj.fullId },
         )
@@ -207,14 +253,15 @@ class AreaSearchTest {
     }
 
     @Test fun blacklistDeserializeIsTolerant() {
-        val text = """
+        val text =
+            """
             # linkpoint-asset-blacklist v1
 
             # a comment
-            ${meshId}
+            $meshId
             not-a-uuid
-            ${texId}  
-        """.trimIndent()
+            $texId
+            """.trimIndent()
         val back = AssetBlacklist.deserialize(text)
         assertEquals(setOf(meshId, texId), back.snapshot().toSet())
         // A foreign file (Firestorm's LLSD-XML, whose lines are not
@@ -225,14 +272,23 @@ class AreaSearchTest {
 
     @Test fun candidateAssetsAreSculptThenTexturesThenMaterials() {
         val texFace = FaceAppearance(texId, floatArrayOf(1f, 1f, 1f, 1f), 1f, 1f, 0f)
-        val blankFace = FaceAppearance(
-            FaceAppearance.BLANK_ID, floatArrayOf(1f, 1f, 1f, 1f), 1f, 1f, 0f,
-        )
+        val blankFace =
+            FaceAppearance(
+                FaceAppearance.BLANK_ID,
+                floatArrayOf(1f, 1f, 1f, 1f),
+                1f,
+                1f,
+                0f,
+            )
         val entry = TextureEntry(texFace, mapOf(1 to texFace, 2 to blankFace))
-        val o = SimObject(
-            localId = 9, fullId = boxId, sculpt = SculptInfo(meshId, 5),
-            textures = entry, materialIds = mapOf(0 to matId, 1 to texId),
-        )
+        val o =
+            SimObject(
+                localId = 9,
+                fullId = boxId,
+                sculpt = SculptInfo(meshId, 5),
+                textures = entry,
+                materialIds = mapOf(0 to matId, 1 to texId),
+            )
         // Sculpt first, then the texture (deduped across default +
         // face 1 + the material map), then the material; the blank
         // white texture never appears.

@@ -5,10 +5,13 @@ plugins {
     kotlin("multiplatform") version "2.4.21"
     kotlin("plugin.serialization") version "2.4.21"
     id("com.android.library") version "8.5.2"
+    id("com.diffplug.spotless") version "7.2.1"
+    id("io.gitlab.arturbosch.detekt") version "1.23.8"
 }
 
 group = "app.linkpoint"
-version = providers.gradleProperty("releaseVersion")
+version = providers
+    .gradleProperty("releaseVersion")
     .map { it.trim().removePrefix("v") }
     .orNull
     ?.takeIf { it.isNotEmpty() }
@@ -36,8 +39,18 @@ kotlin {
 
     // Desktop native — Kotlin/Native shared libraries with a C ABI.
     // Consumed by linkpoint-pc (Windows) and linkpoint-linux.
-    val libcurlIncludeDir = providers.gradleProperty("libcurlIncludeDir").orNull?.trim()?.takeIf { it.isNotEmpty() }
-    val libcurlLibDir = providers.gradleProperty("libcurlLibDir").orNull?.trim()?.takeIf { it.isNotEmpty() }
+    val libcurlIncludeDir =
+        providers
+            .gradleProperty("libcurlIncludeDir")
+            .orNull
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    val libcurlLibDir =
+        providers
+            .gradleProperty("libcurlLibDir")
+            .orNull
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
     mingwX64 {
         binaries.sharedLib {
@@ -45,11 +58,12 @@ kotlin {
         }
     }
     listOf(linuxX64(), linuxArm64()).forEach { target ->
-        val multiarchInclude = when (target.name) {
-            "linuxX64" -> "/usr/include/x86_64-linux-gnu"
-            "linuxArm64" -> "/usr/include/aarch64-linux-gnu"
-            else -> null
-        }
+        val multiarchInclude =
+            when (target.name) {
+                "linuxX64" -> "/usr/include/x86_64-linux-gnu"
+                "linuxArm64" -> "/usr/include/aarch64-linux-gnu"
+                else -> null
+            }
         target.compilations.getByName("main") {
             cinterops {
                 val libcurl by creating {
@@ -264,13 +278,14 @@ tasks.named("check") {
     dependsOn(verifyCommonTestImports)
 }
 
-tasks.matching {
-    it.name.startsWith("compileTestKotlin") ||
-        it.name == "compileDebugUnitTestKotlinAndroid" ||
-        it.name == "compileReleaseUnitTestKotlinAndroid"
-}.configureEach {
-    dependsOn(verifyCommonTestImports)
-}
+tasks
+    .matching {
+        it.name.startsWith("compileTestKotlin") ||
+            it.name == "compileDebugUnitTestKotlinAndroid" ||
+            it.name == "compileReleaseUnitTestKotlinAndroid"
+    }.configureEach {
+        dependsOn(verifyCommonTestImports)
+    }
 
 // Stage commonMain/resources beside native test executables inside <target>Test
 // doFirst (rather than a separate Copy task writing into linkDebugTest*'s output
@@ -284,11 +299,13 @@ listOf(
     "macosX64" to "",
 ).forEach { (targetName, subDir) ->
     val testTaskName = "${targetName}Test"
-    val destDir = layout.buildDirectory.dir(
-        if (subDir.isEmpty()) "bin/$targetName/debugTest" else "bin/$targetName/debugTest/$subDir",
-    )
+    val destDir =
+        layout.buildDirectory.dir(
+            if (subDir.isEmpty()) "bin/$targetName/debugTest" else "bin/$targetName/debugTest/$subDir",
+        )
     tasks.matching { it.name == testTaskName }.configureEach {
-        inputs.dir(commonMainResourcesDir)
+        inputs
+            .dir(commonMainResourcesDir)
             .withPropertyName("bundledTestResources")
             .withPathSensitivity(PathSensitivity.RELATIVE)
         doFirst {
@@ -307,4 +324,40 @@ listOf(
 tasks.named<Test>("jvmTest") {
     useJUnit()
     maxHeapSize = "4g"
+}
+
+spotless {
+    ratchetFrom("16628d9192163567cd9d6fc5efda913d3f51b78c")
+    kotlin {
+        target("src/**/*.kt")
+        ktlint("1.5.0")
+    }
+    kotlinGradle {
+        target("*.gradle.kts")
+        ktlint("1.5.0")
+    }
+}
+
+detekt {
+    buildUponDefaultConfig = true
+    allRules = false
+    config.setFrom(files("config/detekt/detekt.yml"))
+    baseline = file("config/detekt/baseline.xml")
+    ignoreFailures = false
+    source.setFrom(
+        files(
+            "src/androidMain/kotlin",
+            "src/appleMain/kotlin",
+            "src/commonMain/kotlin",
+            "src/commonTest/kotlin",
+            "src/javaMain/kotlin",
+            "src/jvmMain/kotlin",
+            "src/jvmTest/kotlin",
+            "src/linuxMain/kotlin",
+            "src/linuxX64Test/kotlin",
+            "src/mingwMain/kotlin",
+            "src/nativeMain/kotlin",
+            "src/posixMain/kotlin",
+        ),
+    )
 }

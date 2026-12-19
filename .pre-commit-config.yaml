@@ -1,0 +1,26 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: \.pgm$
+      - id: end-of-file-fixer
+        exclude: \.pgm$
+      - id: check-yaml
+      - id: check-json
+      - id: check-added-large-files
+
+  - repo: local
+    hooks:
+      - id: spotless-check
+        name: Spotless Kotlin format check
+        entry: ./gradlew spotlessCheck
+        language: system
+        files: \.(kt|kts)$
+        pass_filenames: false
+      - id: detekt
+        name: Detekt static analysis
+        entry: ./gradlew detekt
+        language: system
+        files: \.(kt|kts)$
+        pass_filenames: false
