@@ -44,13 +44,13 @@ kotlin {
             baseName = "linkpointbase"
         }
     }
-    listOf(linuxX64(), linuxArm64()).forEach {
-        val multiarchInclude = when (it.name) {
+    listOf(linuxX64(), linuxArm64()).forEach { target ->
+        val multiarchInclude = when (target.name) {
             "linuxX64" -> "/usr/include/x86_64-linux-gnu"
             "linuxArm64" -> "/usr/include/aarch64-linux-gnu"
             else -> null
         }
-        it.compilations.getByName("main") {
+        target.compilations.getByName("main") {
             cinterops {
                 val libcurl by creating {
                     defFile(project.file("src/linuxMain/nativeInterop/cinterop/libcurl.def"))
@@ -64,12 +64,16 @@ kotlin {
                 }
             }
         }
-        it.binaries.sharedLib {
+        target.binaries.sharedLib {
             baseName = "linkpointbase"
         }
         if (libcurlLibDir != null) {
-            it.binaries.all {
+            target.binaries.all {
                 linkerOpts("-L$libcurlLibDir")
+            }
+        } else if (target.name == "linuxX64" && file("/usr/lib/x86_64-linux-gnu").isDirectory) {
+            target.binaries.all {
+                linkerOpts("-L/usr/lib/x86_64-linux-gnu")
             }
         }
     }
@@ -266,6 +270,36 @@ tasks.matching {
         it.name == "compileReleaseUnitTestKotlinAndroid"
 }.configureEach {
     dependsOn(verifyCommonTestImports)
+}
+
+// Stage commonMain/resources beside native test executables inside <target>Test
+// doFirst (rather than a separate Copy task writing into linkDebugTest*'s output
+// directory) so Gradle 8.14.3 with caching/parallelism passes implicit-dependency
+// validation while native readBundledResource actuals resolve bundled presets.
+val commonMainResourcesDir = layout.projectDirectory.dir("src/commonMain/resources")
+listOf(
+    "linuxX64" to "resources",
+    "mingwX64" to "resources",
+    "macosArm64" to "",
+    "macosX64" to "",
+).forEach { (targetName, subDir) ->
+    val testTaskName = "${targetName}Test"
+    val destDir = layout.buildDirectory.dir(
+        if (subDir.isEmpty()) "bin/$targetName/debugTest" else "bin/$targetName/debugTest/$subDir",
+    )
+    tasks.matching { it.name == testTaskName }.configureEach {
+        inputs.dir(commonMainResourcesDir)
+            .withPropertyName("bundledTestResources")
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+        doFirst {
+            val srcDir = commonMainResourcesDir.asFile
+            if (srcDir.isDirectory) {
+                val targetDir = destDir.get().asFile
+                targetDir.mkdirs()
+                srcDir.copyRecursively(targetDir, overwrite = true)
+            }
+        }
+    }
 }
 
 // The migrated core suite is JUnit 4 (it ran under useJUnit() in
