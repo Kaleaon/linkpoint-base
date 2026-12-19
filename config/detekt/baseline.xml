@@ -5245,6 +5245,7 @@
     <ID>MaxLineLength:OmnifilterTest.kt$OmnifilterTest$assertEquals("Region Name", MessageHaystack.parseOfferRegion("'Vendor Box' ( http://slurl.com/secondlife/Region%20Name/128/128/30 )"))</ID>
     <ID>MaxLineLength:OmnifilterTest.kt$OmnifilterTest$assertEquals("UnknownRegion", MessageHaystack.parseOfferRegion("'Vendor Box' ( http://slurl.com/secondlife/Aditi/128 )"))</ID>
     <ID>MaxLineLength:OmnifilterTest.kt$OmnifilterTest$assertEquals(OmnifilterSettings.DEFAULT, OmnifilterSettings.parse("&lt;llsd&gt;&lt;map&gt;&lt;key&gt;header&lt;/key&gt;&lt;string&gt;other&lt;/string&gt;&lt;/map&gt;&lt;/llsd&gt;"))</ID>
+    <ID>MaxLineLength:OmnifilterTest.kt$OmnifilterTest$assertTrue(mark.elapsedNow() &lt; 2000.milliseconds, "Bounded regex step cutoff took too long: ${mark.elapsedNow()}")</ID>
     <ID>MaxLineLength:OmnifilterTest.kt$OmnifilterTest$listOf(rule(name = "redos", enabled = true, content = "(.*a){25}", contentMatch = FieldMatchKind.REGEX))</ID>
     <ID>MaxLineLength:OmnifilterTest.kt$OmnifilterTest$rule(name = "safe", order = 0, enabled = true, content = "spam\\d+", contentMatch = FieldMatchKind.REGEX)</ID>
     <ID>MaxLineLength:OmnifilterTest.kt$OmnifilterTest$rule(name = "unsafe", order = 1, enabled = true, content = "(.*a){25}", contentMatch = FieldMatchKind.REGEX)</ID>
