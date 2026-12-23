@@ -3154,3 +3154,4 @@ hidden_files (BC-1..BC-9). Claim BC items here before starting.
   InventoryItem.isLink (asset types 24/25). Shell follow-up:
   consume copyTaskInventoryToFolder/taskInventories in shells;
   XCFramework/Appetize pickup is the Apple shell's next step.
+- **ChatEntry ownerId provenance — IN PROGRESS (goal:linkpoint-viewer-for-apple-platforms-continual-development s1796, 2026-12-22).** Wire `ChatFromSimulator.OwnerID` is decoded and used for mute/omnifilter in `ViewerSession`, then dropped: `ChatEntry` has no owner field, so shells cannot purge overhead bubbles by object owner or anchor llSay-object chat (iOS c939/c941 shell hops landed, rows nil until this). Add defaulted `ChatEntry.ownerId`, feed it in `ViewerSession` (zero UUID = absent), tests. Shell bridge mapping follows per platform.
