@@ -1,0 +1,5 @@
+# Enforce LF line endings for byte-pinned bundled resources and test fixtures
+# so Windows checkouts do not convert LF to CRLF and break exact-length checks.
+src/commonMain/resources/windlight/*.xml text eol=lf
+src/jvmTest/resources/**/*.json text eol=lf
+test-vectors/**/*.json text eol=lf

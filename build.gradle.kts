@@ -327,7 +327,7 @@ tasks.named<Test>("jvmTest") {
 }
 
 spotless {
-    ratchetFrom("16628d9192163567cd9d6fc5efda913d3f51b78c")
+    ratchetFrom("4ff6978b2f7da90b791f98a0a2d1f98d33e697bd")
     kotlin {
         target("src/**/*.kt")
         ktlint("1.5.0")

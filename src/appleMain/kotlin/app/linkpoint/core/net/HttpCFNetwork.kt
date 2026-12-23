@@ -124,8 +124,7 @@ class CFNetworkHttp : BaseHttp() {
             var currentBody = body
             var currentContentType = contentType
             var currentHeaders = headers
-            var redirects = 0
-            while (true) {
+            for (redirects in 0..MAX_REDIRECTS) {
                 val (response, location) =
                     executeSingleRequest(
                         currentUrl,
@@ -141,10 +140,9 @@ class CFNetworkHttp : BaseHttp() {
                 val nextUrl =
                     HttpValidation.resolveSafeRedirectUrl(currentUrl, location)
                         ?: return@withContext response
-                if (redirects >= MAX_REDIRECTS) {
-                    throw HttpException("Too many redirects (exceeded $MAX_REDIRECTS)")
+                if (redirects == MAX_REDIRECTS) {
+                    break
                 }
-                redirects++
                 if (response.status == 303 ||
                     ((response.status == 301 || response.status == 302) && currentMethod == "POST")
                 ) {
@@ -155,6 +153,7 @@ class CFNetworkHttp : BaseHttp() {
                 }
                 currentUrl = nextUrl
             }
+            throw HttpException("Too many redirects (exceeded $MAX_REDIRECTS)")
         }
 
     private fun executeSingleRequest(

@@ -1,5 +1,4 @@
 package app.linkpoint.core.net
-import kotlin.concurrent.Volatile
 
 import app.linkpoint.core.concurrent.SynchronizedMap
 import kotlinx.atomicfu.atomic
@@ -7,9 +6,6 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-// Dispatchers.IO is an internal member on Native — the public
-// spelling is this extension property (it compiles on JVM too;
-// HTTP seam steps 5–7, 2026-11-28).
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
@@ -18,13 +14,23 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.concurrent.Volatile
 import kotlin.time.Clock
 
+// Note: kotlinx.coroutines.IO is imported explicitly because Dispatchers.IO is an internal
+// member on Native (the public spelling is the extension property; it compiles on JVM too).
+
 /** A raw received message, before it is decoded into an [Incoming]. */
-class Received(val id: Int, val body: ByteArray)
+class Received(
+    val id: Int,
+    val body: ByteArray,
+)
 
 /** A resolved peer endpoint: the host literal the socket connected to, and its port. */
-data class Endpoint(val host: String, val port: Int)
+data class Endpoint(
+    val host: String,
+    val port: Int,
+)
 
 /**
  * One UDP circuit to a simulator: sequence numbers, reliable delivery (acks and resends), ping
@@ -44,7 +50,14 @@ class Circuit(
     private val ackIntervalMs: Long = 200,
 ) {
     private val sequence = atomic(0)
-    private class Pending(var bytes: ByteArray, var sentAt: Long, var tries: Int, val id: Int)
+
+    private class Pending(
+        var bytes: ByteArray,
+        var sentAt: Long,
+        var tries: Int,
+        val id: Int,
+    )
+
     private val pending = SynchronizedMap<Int, Pending>()
     private var toAck = IntArray(64)
     private var toAckCount = 0
@@ -52,10 +65,17 @@ class Circuit(
     private val seen = SeenSequenceWindow()
     private val seenLock = SynchronizedObject()
     private val jobs = ArrayList<Job>()
-    @Volatile private var closed = false
-    @Volatile var lastReceivedAt: Long = Clock.System.now().toEpochMilliseconds(); private set
 
-    private val _messages = MutableSharedFlow<Received>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    @Volatile private var closed = false
+
+    @Volatile var lastReceivedAt: Long = Clock.System.now().toEpochMilliseconds()
+        private set
+
+    private val _messages =
+        MutableSharedFlow<Received>(
+            extraBufferCapacity = 512,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
     val messages: SharedFlow<Received> = _messages
 
     /** Reliable messages that never got an ack after all resends (their message numbers). */
@@ -85,16 +105,28 @@ class Circuit(
 
     private fun receiveLoop() {
         val buf = ByteArray(2048)
-        while (!closed) {
-            // Null on timeout or error — the loop continues unless closed.
-            val r = socket.receive(buf) ?: continue
-            // Only accept datagrams from the simulator this circuit talks to, compared
-            // against the *resolved* peer the socket is connected to (never the typed
-            // host string — a hostname resolves to an IP literal on the wire).
-            if (r.senderHost != socket.remoteHost || r.senderPort != socket.remotePort) continue
-            lastReceivedAt = Clock.System.now().toEpochMilliseconds()
-            val packet = try { PacketCodec.decode(buf, r.length) } catch (_: IllegalArgumentException) { continue }
-            handle(packet)
+        try {
+            while (scope.isActive && !closed) {
+                // Null on timeout or error — the loop continues unless closed.
+                val r = socket.receive(buf) ?: continue
+                // Only accept datagrams from the simulator this circuit talks to, compared
+                // against the *resolved* peer the socket is connected to (never the typed
+                // host string — a hostname resolves to an IP literal on the wire).
+                if (r.senderHost != socket.remoteHost || r.senderPort != socket.remotePort) continue
+                lastReceivedAt = Clock.System.now().toEpochMilliseconds()
+                val packet =
+                    try {
+                        PacketCodec.decode(buf, r.length)
+                    } catch (_: IllegalArgumentException) {
+                        continue
+                    }
+                handle(packet)
+            }
+        } finally {
+            if (!closed) {
+                closed = true
+                socket.close()
+            }
         }
     }
 
@@ -112,7 +144,11 @@ class Circuit(
         when (p.messageId) {
             Msg.PacketAck -> {
                 val r = WireReader(p.body)
-                try { repeat(r.u8()) { pending.remove(r.u32().toInt()) } } catch (_: IllegalArgumentException) { /* truncated ack list */ }
+                try {
+                    repeat(r.u8()) { pending.remove(r.u32().toInt()) }
+                } catch (_: IllegalArgumentException) {
+                    // truncated ack list
+                }
             }
             Msg.StartPingCheck -> if (p.body.isNotEmpty()) send(Messages.completePingCheck(p.body[0].toInt() and 0xFF))
             else -> _messages.tryEmit(Received(p.messageId, p.body))
@@ -125,17 +161,21 @@ class Circuit(
             delay(ackIntervalMs)
             flushAcks()
             sinceResend += ackIntervalMs
-            if (sinceResend >= resendIntervalMs / 2) { sinceResend = 0; resend() }
+            if (sinceResend >= resendIntervalMs / 2) {
+                sinceResend = 0
+                resend()
+            }
         }
     }
 
     private fun flushAcks() {
-        val batch: IntArray = synchronized(toAckLock) {
-            if (toAckCount == 0) return
-            val copy = toAck.copyOf(toAckCount)
-            toAckCount = 0
-            copy
-        }
+        val batch: IntArray =
+            synchronized(toAckLock) {
+                if (toAckCount == 0) return
+                val copy = toAck.copyOf(toAckCount)
+                toAckCount = 0
+                copy
+            }
         var offset = 0
         while (offset < batch.size) {
             val chunkLen = minOf(255, batch.size - offset)
@@ -144,7 +184,11 @@ class Circuit(
         }
     }
 
-    private fun packetAck(sequences: IntArray, offset: Int, count: Int): Outgoing {
+    private fun packetAck(
+        sequences: IntArray,
+        offset: Int,
+        count: Int,
+    ): Outgoing {
         val body = ByteArray(1 + count * 4)
         body[0] = count.toByte()
         var pos = 1
@@ -162,8 +206,13 @@ class Circuit(
         val now = Clock.System.now().toEpochMilliseconds()
         for ((seq, p) in pending.entriesSnapshot()) {
             if (now - p.sentAt < resendIntervalMs) continue
-            if (p.tries >= maxResends) { pending.remove(seq); _lost.tryEmit(p.id); continue }
-            p.tries++; p.sentAt = now
+            if (p.tries >= maxResends) {
+                pending.remove(seq)
+                _lost.tryEmit(p.id)
+                continue
+            }
+            p.tries++
+            p.sentAt = now
             p.bytes[0] = (p.bytes[0].toInt() or PacketFlags.RESENT).toByte()
             transmit(p.bytes)
         }
@@ -197,7 +246,14 @@ class Circuit(
                 socket.close()
                 throw e
             }
-            return Circuit(scope, Endpoint(socket.remoteHost, socket.remotePort), socket, resendIntervalMs, maxResends, ackIntervalMs)
+            return Circuit(
+                scope,
+                Endpoint(socket.remoteHost, socket.remotePort),
+                socket,
+                resendIntervalMs,
+                maxResends,
+                ackIntervalMs,
+            )
         }
     }
 }
@@ -259,9 +315,16 @@ private class SeenSequenceWindow {
     }
 
     private fun slot(seq: Int): Int = (seq * 0x9E3779B9.toInt()) ushr 20
+
     private fun isOccupied(idx: Int): Boolean = (occupied[idx ushr 6] and (1L shl (idx and 63))) != 0L
-    private fun setOccupied(idx: Int) { occupied[idx ushr 6] = occupied[idx ushr 6] or (1L shl (idx and 63)) }
-    private fun clearOccupied(idx: Int) { occupied[idx ushr 6] = occupied[idx ushr 6] and (1L shl (idx and 63)).inv() }
+
+    private fun setOccupied(idx: Int) {
+        occupied[idx ushr 6] = occupied[idx ushr 6] or (1L shl (idx and 63))
+    }
+
+    private fun clearOccupied(idx: Int) {
+        occupied[idx ushr 6] = occupied[idx ushr 6] and (1L shl (idx and 63)).inv()
+    }
 
     private companion object {
         const val WINDOW_SIZE = 2048
