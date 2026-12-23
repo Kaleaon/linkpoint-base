@@ -3,9 +3,9 @@ repos:
     rev: v4.6.0
     hooks:
       - id: trailing-whitespace
-        exclude: \.pgm$
+        exclude: (\.pgm$|^src/commonMain/resources/windlight/)
       - id: end-of-file-fixer
-        exclude: \.pgm$
+        exclude: (\.pgm$|^src/commonMain/resources/windlight/)
       - id: check-yaml
       - id: check-json
       - id: check-added-large-files

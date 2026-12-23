@@ -2,6 +2,8 @@ package app.linkpoint.core
 
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 /**
  * The one shared [Http] fake for tests (WORK-QUEUE item 3, step 1).
@@ -13,19 +15,43 @@ import app.linkpoint.core.net.HttpResponse
  * the request URL and the POST body decoded as UTF-8 text ("" for a
  * GET); every request is recorded in [requests] as URL to body text.
  *
- * One deliberate difference from the jvmTest original: [requests] is a
- * plain ArrayList, not a CopyOnWriteArrayList — commonTest code cannot
- * name java.util.concurrent. Tests drive the fake from a single
- * coroutine at a time and read [requests] after the calls complete.
+ * Guarded by [SynchronizedObject] so concurrent background session
+ * coroutines (e.g. event-queue polling) can record requests while
+ * tests inspect [requests] and [requestHeaders] safely across all KMP targets.
  */
-class FakeHttp(private val reply: (String, String) -> HttpResponse) : Http {
-    val requests = ArrayList<Pair<String, String>>()
-    val requestHeaders = ArrayList<Map<String, String>>()
-    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse { requests += url to ""; requestHeaders += headers; return reply(url, "") }
-    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+class FakeHttp(
+    private val reply: (String, String) -> HttpResponse,
+) : Http {
+    private val lock = SynchronizedObject()
+    private val _requests = ArrayList<Pair<String, String>>()
+    private val _requestHeaders = ArrayList<Map<String, String>>()
+    val requests: List<Pair<String, String>> get() = synchronized(lock) { _requests.toList() }
+    val requestHeaders: List<Map<String, String>> get() = synchronized(lock) { _requestHeaders.toList() }
+
+    override suspend fun get(
+        url: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): HttpResponse {
+        synchronized(lock) {
+            _requests += url to ""
+            _requestHeaders += headers
+        }
+        return reply(url, "")
+    }
+
+    override suspend fun post(
+        url: String,
+        body: ByteArray,
+        contentType: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+    ): HttpResponse {
         val text = body.decodeToString()
-        requests += url to text
-        requestHeaders += headers
+        synchronized(lock) {
+            _requests += url to text
+            _requestHeaders += headers
+        }
         return reply(url, text)
     }
 }

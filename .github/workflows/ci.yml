@@ -21,6 +21,7 @@ jobs:
   changes:
     name: Detect Native & Build Changes
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       run_native: ${{ steps.filter.outputs.run_native }}
     steps:
@@ -57,6 +58,7 @@ jobs:
   ubuntu:
     name: Ubuntu (JVM, Android, Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -93,6 +95,7 @@ jobs:
     needs: [changes]
     if: ${{ needs.changes.outputs.run_native == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
