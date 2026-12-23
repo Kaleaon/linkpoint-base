@@ -1619,7 +1619,10 @@ class ViewerSession(
                 // history, _chat, or macro callbacks (D65.3).
                 val kind = if (m.sourceType == 2) ChatKind.OBJECT_IM else ChatKind.LOCAL
                 val owner = if (m.sourceType == 2) m.ownerId else m.sourceId
-                val entry = ChatEntry(nextId(), kind, m.sourceId, m.fromName, m.message, m.chatType, null, false, clock())
+                val entry = ChatEntry(
+                    nextId(), kind, m.sourceId, m.fromName, m.message, m.chatType, null, false, clock(),
+                    ownerId = m.ownerId.takeIf { it != Uuid.ZERO },
+                )
                 val type = if (m.sourceType == 2) MessageSourceType.OBJECT_CHAT else MessageSourceType.LOCAL_CHAT
                 filterInboundChat(entry, MessageHaystack(m.fromName, m.message, _region.value?.name, owner, type))?.let { addChat(it) }
             }

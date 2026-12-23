@@ -36,6 +36,14 @@ data class ChatEntry(
      * they do not count as unread and never trigger a notification.
      */
     val history: Boolean = false,
+    /**
+     * Wire `ChatFromSimulator` OwnerID provenance: the resident who
+     * owns a speaking object, for object-owner mute purge and
+     * llSay-object anchoring in shells. Null when the feed carries
+     * none (IM, history, outbound, system, or a zero UUID on the
+     * wire) — never the speaker id substituted.
+     */
+    val ownerId: Uuid? = null,
 )
 
 data class Friend(val id: Uuid, val name: String?, val online: Boolean?, val rightsGiven: Int, val rightsHas: Int)
