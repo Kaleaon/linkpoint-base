@@ -24,3 +24,9 @@ repos:
         language: system
         files: \.(kt|kts)$
         pass_filenames: false
+      - id: kotlin-file-size
+        name: Kotlin file-size ceiling check
+        entry: python3 tools/ci/check_kotlin_file_size.py
+        language: system
+        files: ^(src/.*Main/kotlin/.*\.kt|tools/ci/kotlin_file_size_allowlist\.txt)$
+        pass_filenames: false

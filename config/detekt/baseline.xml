@@ -185,11 +185,9 @@
     <ID>FunctionOnlyReturningConstant:SlData.kt$SlData$fun leaveFrame(): String</ID>
     <ID>FunctionOnlyReturningConstant:SlData.kt$SlData$fun pingFrame(): String</ID>
     <ID>LargeClass:J2kDecoder.kt$Codestream</ID>
-    <ID>LargeClass:Messages.kt$Messages</ID>
     <ID>LargeClass:MorphTables.kt$MorphTables</ID>
     <ID>LargeClass:StringKeys.kt$StringKeys</ID>
     <ID>LargeClass:StringsTable.kt$StringsTable</ID>
-    <ID>LargeClass:ViewerSession.kt$ViewerSession</ID>
     <ID>LongMethod:AnimationOverrideTest.kt$AnimationOverrideTest$@Test fun builtInUuidTableMatchesOfficialViewer()</ID>
     <ID>LongMethod:AssetFetchPipelineTest.kt$AssetFetchPipelineTest$@Test fun allSixFetchersRunDecodeOnDecodeDispatcherAndSkipDecodeOnHttpError()</ID>
     <ID>LongMethod:AvatarComplexity.kt$fun volumeRenderCost(inputs: VolumeCostInputs, textures: MutableSet&lt;Uuid&gt;): Int</ID>
@@ -6352,14 +6350,12 @@
     <ID>TooManyFunctions:KeyframeMotion.kt$KeyframeMotion$Reader</ID>
     <ID>TooManyFunctions:LlmMesh.kt$LlmMesh$Reader</ID>
     <ID>TooManyFunctions:Login.kt$LoginClient</ID>
-    <ID>TooManyFunctions:Messages.kt$Messages</ID>
     <ID>TooManyFunctions:MorphEngine.kt$MorphEngine</ID>
     <ID>TooManyFunctions:ObjectDecoder.kt$ObjectDecoder$Bytes</ID>
     <ID>TooManyFunctions:Poser.kt$Poser</ID>
     <ID>TooManyFunctions:SceneStore.kt$SceneStore</ID>
     <ID>TooManyFunctions:SlData.kt$SlData</ID>
     <ID>TooManyFunctions:UdpInventoryDataSource.kt$UdpInventoryDataSource</ID>
-    <ID>TooManyFunctions:ViewerSession.kt$ViewerSession</ID>
     <ID>TooManyFunctions:VoiceController.kt$VoiceController</ID>
     <ID>TooManyFunctions:VoiceSession.kt$VoiceChannelSession</ID>
     <ID>TooManyFunctions:Wire.kt$WireReader</ID>
