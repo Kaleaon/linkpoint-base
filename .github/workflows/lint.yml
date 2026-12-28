@@ -41,6 +41,17 @@ jobs:
       - name: Run Pre-commit Hooks
         run: pre-commit run --all-files
 
+      - name: Run CI Guardrail Unit Tests
+        run: PYTHONPATH=tools/ci python3 -m unittest discover -s tools/ci
+
+      - name: Check Kotlin File-Size Ceiling
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.base_ref }}" ]; then
+            python3 tools/ci/check_kotlin_file_size.py --base-ref "origin/${{ github.base_ref }}"
+          else
+            python3 tools/ci/check_kotlin_file_size.py
+          fi
+
       - name: Run Spotless Check
         run: ./gradlew spotlessCheck
 

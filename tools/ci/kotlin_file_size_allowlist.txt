@@ -1,0 +1,7 @@
+# Shrinking ratchet allowlist of legacy production Kotlin source files exceeding
+# 2,000 lines.
+# Do NOT add new files or increase line budgets here; instead split new or
+# growing declarations into cohesive same-package domain files under 2,000
+# lines, and remove entries once a legacy file drops to <= 2,000 lines.
+#
+# Format: <repo-relative-path> <max_lines>
