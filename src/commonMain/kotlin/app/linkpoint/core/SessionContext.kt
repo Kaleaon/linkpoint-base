@@ -37,6 +37,7 @@ import app.linkpoint.core.mode.ViewerModeState
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.model.EstateCovenantInfo
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.GroupInfo
 import app.linkpoint.core.model.GroupProfile
@@ -248,6 +249,11 @@ internal class SessionContext(
     internal val classifiedInfoWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.ClassifiedInfo>>()
 
     internal val notesWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.AvatarNotes>>()
+
+    internal val estateCovenantWaits = SynchronizedMap<Int, CompletableDeferred<EstateCovenantInfo>>()
+
+    @Volatile
+    internal var estateCovenantSequence: Int = 1
 
     internal val _environment = MutableStateFlow(RegionEnvironment.FALLBACK)
 

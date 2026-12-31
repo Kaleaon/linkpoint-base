@@ -170,6 +170,8 @@ internal class SessionConnectionDelegate(
             for ((txId, _) in createItemWaiters.entriesSnapshot()) {
                 createItemWaiters.remove(txId)?.cancel()
             }
+            estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
+            estateCovenantWaits.clear()
             _orphanedItems.value = emptyList()
             _orphanedFolders.value = emptyList()
             _parcelMedia.value = null
@@ -348,6 +350,8 @@ internal class SessionConnectionDelegate(
             _parcel.value = null
             _parcelMedia.value = null
             _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
+            estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
+            estateCovenantWaits.clear()
         }
     }
 
@@ -895,6 +899,8 @@ internal class SessionConnectionDelegate(
             centralBake.onDisconnected()
             ownAppearance.onDisconnected()
             voice.onDisconnected()
+            estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
+            estateCovenantWaits.clear()
             gameControl.clear()
             _gameControlEnabled.value = false
             _gameControlActions.value = GameControlActions()

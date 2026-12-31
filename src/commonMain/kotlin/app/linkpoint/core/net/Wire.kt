@@ -160,9 +160,18 @@ object Msg {
     val ScriptDialogReply = low(191)
     val LoadURL = low(194)
     val ParcelPropertiesUpdate = low(198)
+    private const val ESTATE_COVENANT_REQUEST_LOW = 203
+    private const val ESTATE_COVENANT_REPLY_LOW = 204
+    private const val PARCEL_DEED_TO_GROUP_LOW = 207
+    private const val PARCEL_RELEASE_LOW = 212
+
+    val EstateCovenantRequest = low(ESTATE_COVENANT_REQUEST_LOW)
+    val EstateCovenantReply = low(ESTATE_COVENANT_REPLY_LOW)
     val ParcelBuyPass = low(206)
+    val ParcelDeedToGroup = low(PARCEL_DEED_TO_GROUP_LOW)
     val ParcelReclaim = low(208)
     val ParcelDivide = low(211)
+    val ParcelRelease = low(PARCEL_RELEASE_LOW)
     val ParcelBuy = low(213)
     val UUIDNameRequest = low(235)
     val UUIDNameReply = low(236)

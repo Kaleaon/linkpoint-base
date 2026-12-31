@@ -213,6 +213,14 @@ internal class SessionDispatchDelegate(
                                         it.leastSignificantBits != 0L
                                 },
                             isGroupOwned = bool("IsGroupOwned"),
+                            salePrice = (int("SalePrice") ?: 0).coerceAtLeast(0),
+                            authBuyerId =
+                                (d["AuthBuyerID"] as? Uuid)?.takeIf {
+                                    it.mostSignificantBits != 0L ||
+                                        it.leastSignificantBits != 0L
+                                },
+                            passPrice = (int("PassPrice") ?: 0).coerceAtLeast(0),
+                            passHours = ((d["PassHours"] as? Number)?.toFloat() ?: 0f).coerceAtLeast(0f),
                         ).also { info ->
                             val old = _parcelMedia.value
                             _parcelMedia.value = info.media
@@ -639,6 +647,7 @@ internal class SessionDispatchDelegate(
                     }
                 }
                 is Incoming.MapBlocks -> teleport.onMapBlocks(m.blocks)
+                is Incoming.EstateCovenantReply -> economyRender.onEstateCovenantReply(m)
                 is Incoming.KickUser -> {
                     _notices.tryEmit(
                         ViewerNotice.Disconnected(m.reason.ifBlank { t(StringKeys.SESSION_DISCONNECTED_BY_SIMULATOR) }),
