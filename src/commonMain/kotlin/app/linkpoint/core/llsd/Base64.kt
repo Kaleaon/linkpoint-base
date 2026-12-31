@@ -21,16 +21,24 @@ package app.linkpoint.core.llsd
  */
 object Base64 {
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    private val SEXTET = IntArray(128) { -1 }.apply {
-        for (i in ALPHABET.indices) this[ALPHABET[i].code] = i
-    }
+    private val SEXTET =
+        IntArray(128) { -1 }.apply {
+            for (i in ALPHABET.indices) this[ALPHABET[i].code] = i
+        }
 
     fun encode(data: ByteArray): String {
         val out = StringBuilder((data.size + 2) / 3 * 4)
         var i = 0
         while (i + 3 <= data.size) {
-            val n = (data[i].toInt() and 0xFF shl 16) or (data[i + 1].toInt() and 0xFF shl 8) or (data[i + 2].toInt() and 0xFF)
-            out.append(ALPHABET[n shr 18]).append(ALPHABET[n shr 12 and 63]).append(ALPHABET[n shr 6 and 63]).append(ALPHABET[n and 63])
+            val n =
+                (data[i].toInt() and 0xFF shl 16) or (data[i + 1].toInt() and 0xFF shl 8) or
+                    (data[i + 2].toInt() and 0xFF)
+            out.append(ALPHABET[n shr 18]).append(ALPHABET[n shr 12 and 63]).append(ALPHABET[n shr 6 and 63]).append(
+                ALPHABET[
+                    n and
+                        63,
+                ],
+            )
             i += 3
         }
         when (data.size - i) {
@@ -40,14 +48,20 @@ object Base64 {
             }
             2 -> {
                 val n = (data[i].toInt() and 0xFF shl 16) or (data[i + 1].toInt() and 0xFF shl 8)
-                out.append(ALPHABET[n shr 18]).append(ALPHABET[n shr 12 and 63]).append(ALPHABET[n shr 6 and 63]).append('=')
+                out
+                    .append(
+                        ALPHABET[n shr 18],
+                    ).append(ALPHABET[n shr 12 and 63])
+                    .append(ALPHABET[n shr 6 and 63])
+                    .append('=')
             }
         }
         return out.toString()
     }
 
     fun decode(text: String): ByteArray {
-        val out = ArrayList<Byte>(text.length * 3 / 4 + 3)
+        val out = ByteArray(text.length * 3 / 4 + 3)
+        var outPos = 0
         var pending = 0 // sextets accumulated for the current 4-unit
         var acc = 0
         var ended = false // a padded final unit has been consumed
@@ -55,12 +69,16 @@ object Base64 {
         for (c in text) {
             if (ended) {
                 if (c == '=') continue // trailing pads after a completed unit are ignored, as in the JDK
-                if (c.code < 128 && SEXTET[c.code] >= 0) throw IllegalArgumentException("Data after a padded ending unit")
+                if (c.code < 128 &&
+                    SEXTET[c.code] >= 0
+                ) {
+                    throw IllegalArgumentException("Data after a padded ending unit")
+                }
                 continue // non-alphabet characters are ignored everywhere
             }
             if (needSecondPad) {
                 if (c == '=') {
-                    out.add((acc shr 4).toByte())
+                    out[outPos++] = (acc shr 4).toByte()
                     pending = 0
                     acc = 0
                     needSecondPad = false
@@ -71,24 +89,25 @@ object Base64 {
                 continue
             }
             when {
-                c == '=' -> when (pending) {
-                    2 -> needSecondPad = true
-                    3 -> {
-                        out.add((acc shr 10).toByte())
-                        out.add((acc shr 2).toByte())
-                        pending = 0
-                        acc = 0
-                        ended = true
+                c == '=' ->
+                    when (pending) {
+                        2 -> needSecondPad = true
+                        3 -> {
+                            out[outPos++] = (acc shr 10).toByte()
+                            out[outPos++] = (acc shr 2).toByte()
+                            pending = 0
+                            acc = 0
+                            ended = true
+                        }
+                        else -> throw IllegalArgumentException("Wrong 4-byte ending unit")
                     }
-                    else -> throw IllegalArgumentException("Wrong 4-byte ending unit")
-                }
                 c.code < 128 && SEXTET[c.code] >= 0 -> {
                     acc = (acc shl 6) or SEXTET[c.code]
                     pending++
                     if (pending == 4) {
-                        out.add((acc shr 16).toByte())
-                        out.add((acc shr 8).toByte())
-                        out.add(acc.toByte())
+                        out[outPos++] = (acc shr 16).toByte()
+                        out[outPos++] = (acc shr 8).toByte()
+                        out[outPos++] = acc.toByte()
                         pending = 0
                         acc = 0
                     }
@@ -100,12 +119,12 @@ object Base64 {
         when (pending) {
             0 -> Unit
             1 -> throw IllegalArgumentException("Last unit does not have enough valid bits")
-            2 -> out.add((acc shr 4).toByte())
+            2 -> out[outPos++] = (acc shr 4).toByte()
             3 -> {
-                out.add((acc shr 10).toByte())
-                out.add((acc shr 2).toByte())
+                out[outPos++] = (acc shr 10).toByte()
+                out[outPos++] = (acc shr 2).toByte()
             }
         }
-        return ByteArray(out.size) { out[it] }
+        return if (outPos == out.size) out else out.copyOf(outPos)
     }
 }

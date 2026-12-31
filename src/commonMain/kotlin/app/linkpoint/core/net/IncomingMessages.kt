@@ -15,6 +15,7 @@ import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.names.PeopleHit
+import app.linkpoint.core.scene.ObjectProperties
 
 /** Messages the viewer receives, decoded. Anything not listed arrives as [Unhandled]. */
 sealed class Incoming {
@@ -502,33 +503,19 @@ sealed class Incoming {
     /**
      * One object's extended properties (ObjectPropertiesFamily,
      * Medium 10, zerocoded): the reply to a
-     * RequestObjectPropertiesFamily, field for field per
-     * message_template.msg. The [requestFlags] the request carried
-     * are echoed back (LibreMetaverse reads them as a ReportType —
-     * a plain request sends 0; non-zero is the bug-report echo).
-     * There is no CreatorID and no position in the reply: Area
-     * Search filters on name/owner/description from here and takes
-     * distance from the SceneStore object. Masks are the
-     * permission-mask U32s widened to Long unsigned; [saleType] is
-     * the template's SaleType U8 (0 = not for sale).
+     * RequestObjectPropertiesFamily, decoded directly into
+     * [ObjectProperties] per message_template.msg. The
+     * [ObjectProperties.requestFlags] the request carried are echoed
+     * back (LibreMetaverse reads them as a ReportType — a plain
+     * request sends 0; non-zero is the bug-report echo). There is no
+     * CreatorID and no position in the reply: Area Search filters on
+     * name/owner/description from here and takes distance from the
+     * SceneStore object. Masks are the permission-mask U32s widened
+     * to Long unsigned; [ObjectProperties.saleType] is the template's
+     * SaleType U8 (0 = not for sale).
      */
     data class ObjectPropertiesFamily(
-        val requestFlags: Long,
-        val objectId: Uuid,
-        val ownerId: Uuid,
-        val groupId: Uuid,
-        val baseMask: Long,
-        val ownerMask: Long,
-        val groupMask: Long,
-        val everyoneMask: Long,
-        val nextOwnerMask: Long,
-        val ownershipCost: Int,
-        val saleType: Int,
-        val salePrice: Int,
-        val category: Long,
-        val lastOwnerId: Uuid,
-        val name: String,
-        val description: String,
+        val properties: ObjectProperties,
     ) : Incoming()
 
     /**

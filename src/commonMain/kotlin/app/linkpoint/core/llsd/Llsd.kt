@@ -15,29 +15,34 @@ import app.linkpoint.base.Uuid
  * parse — see docs/UUID-DECISION.md; wire UUIDs are canonical by spec).
  * The writer below is the pre-seam string-building unchanged.
  */
-data class LlsdDate(val iso: String)
+data class LlsdDate(
+    val iso: String,
+)
 
 object Llsd {
-    fun parseXml(xml: String): Any? = parseXml(xml.encodeToByteArray())
-
-    fun parseXml(bytes: ByteArray): Any? {
+    fun parseXml(xml: String): Any? {
         // XmlLite is stronger than the DOM setup it replaces: it rejects any
         // DOCTYPE outright and never resolves external entities, so there is
-        // nothing to configure. (The DOM path decoded bytes per the XML
-        // declaration's encoding; LLSD is UTF-8 — the String overload always
-        // forced UTF-8 — so the bytes are decoded as UTF-8 here.)
-        val root = XmlLite.parse(bytes.decodeToString())
+        // nothing to configure.
+        val root = XmlLite.parse(xml)
         require(root.tag == "llsd") { "Not an LLSD document" }
         val first = root.children.firstOrNull() ?: return null
         return parseElement(first)
     }
+
+    fun parseXml(bytes: ByteArray): Any? = parseXml(bytes.decodeToString())
 
     private fun parseElement(e: XmlLite.Element): Any? {
         val text = e.text
         return when (e.tag) {
             "undef" -> null
             "boolean" -> text.trim().let { it == "1" || it.equals("true", true) }
-            "integer" -> text.trim().ifEmpty { "0" }.toLong().toInt()
+            "integer" ->
+                text
+                    .trim()
+                    .ifEmpty { "0" }
+                    .toLong()
+                    .toInt()
             "real" -> text.trim().ifEmpty { "0" }.toDouble()
             "string" -> text
             "uri" -> text
@@ -46,7 +51,7 @@ object Llsd {
             "binary" -> Base64.decode(text.trim())
             "map" -> {
                 val kids = e.children
-                val map = LinkedHashMap<String, Any?>()
+                val map = LinkedHashMap<String, Any?>(kids.size / 2)
                 var i = 0
                 while (i + 1 < kids.size) {
                     require(kids[i].tag == "key") { "Expected <key> in LLSD map" }
@@ -66,10 +71,13 @@ object Llsd {
         return sb.append("</llsd>").toString()
     }
 
-    private fun write(sb: StringBuilder, v: Any?) {
+    private fun write(
+        sb: StringBuilder,
+        v: Any?,
+    ) {
         when (v) {
             null -> sb.append("<undef />")
-            is Boolean -> sb.append("<boolean>").append(if (v) "1" else "0").append("</boolean>")
+            is Boolean -> writeBoolean(sb, v)
             is Int -> sb.append("<integer>").append(v).append("</integer>")
             is Long -> sb.append("<integer>").append(v.toInt()).append("</integer>")
             is Double -> sb.append("<real>").append(v).append("</real>")
@@ -78,29 +86,51 @@ object Llsd {
             is Uuid -> sb.append("<uuid>").append(v).append("</uuid>")
             is LlsdDate -> sb.append("<date>").append(escape(v.iso)).append("</date>")
             is ByteArray -> sb.append("<binary encoding=\"base64\">").append(Base64.encode(v)).append("</binary>")
-            is Map<*, *> -> {
-                sb.append("<map>")
-                for ((k, x) in v) {
-                    sb.append("<key>").append(escape(k.toString())).append("</key>")
-                    write(sb, x)
-                }
-                sb.append("</map>")
-            }
-            is Iterable<*> -> {
-                sb.append("<array>")
-                for (x in v) write(sb, x)
-                sb.append("</array>")
-            }
+            is Map<*, *> -> writeMap(sb, v)
+            is Iterable<*> -> writeArray(sb, v)
             else -> throw IllegalArgumentException("Cannot encode ${v::class.simpleName} as LLSD")
         }
     }
 
-    private fun escape(s: String) = buildString(s.length) {
-        for (c in s) when (c) {
-            '&' -> append("&amp;"); '<' -> append("&lt;"); '>' -> append("&gt;")
-            else -> append(c)
-        }
+    private fun writeBoolean(
+        sb: StringBuilder,
+        v: Boolean,
+    ) {
+        sb.append("<boolean>").append(if (v) "1" else "0").append("</boolean>")
     }
+
+    private fun writeMap(
+        sb: StringBuilder,
+        v: Map<*, *>,
+    ) {
+        sb.append("<map>")
+        for ((k, x) in v) {
+            sb.append("<key>").append(escape(k.toString())).append("</key>")
+            write(sb, x)
+        }
+        sb.append("</map>")
+    }
+
+    private fun writeArray(
+        sb: StringBuilder,
+        v: Iterable<*>,
+    ) {
+        sb.append("<array>")
+        for (x in v) write(sb, x)
+        sb.append("</array>")
+    }
+
+    private fun escape(s: String) =
+        buildString(s.length) {
+            for (c in s) {
+                when (c) {
+                    '&' -> append("&amp;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    else -> append(c)
+                }
+            }
+        }
 
     val NIL_UUID: Uuid = Uuid.ZERO
 }
