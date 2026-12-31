@@ -110,6 +110,8 @@ internal class SessionConnectionDelegate(
             materialFetcher.clear()
             meshFetcher.clear()
             gestureFetcher.clear()
+            _activeGestureIds.value = emptySet()
+            _activeGestureTriggers.value = emptyList()
             ownAnimations.clear()
             materialWriter.clear()
             _materialUpdatesPending.value =
@@ -171,6 +173,8 @@ internal class SessionConnectionDelegate(
             for ((txId, _) in createItemWaiters.entriesSnapshot()) {
                 createItemWaiters.remove(txId)?.cancel()
             }
+            estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
+            estateCovenantWaits.clear()
             _orphanedItems.value = emptyList()
             _orphanedFolders.value = emptyList()
             _parcelMedia.value = null
@@ -350,6 +354,8 @@ internal class SessionConnectionDelegate(
             _parcelMedia.value = null
             _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
             clearPayPriceState()
+            estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
+            estateCovenantWaits.clear()
         }
     }
 
@@ -894,10 +900,15 @@ internal class SessionConnectionDelegate(
             requestedNames.clear()
             animationPlayer.clear()
             animationAssets.clear()
+            gestureFetcher.clear()
+            _activeGestureIds.value = emptySet()
+            _activeGestureTriggers.value = emptyList()
             centralBake.onDisconnected()
             ownAppearance.onDisconnected()
             clearPayPriceState()
             voice.onDisconnected()
+            estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
+            estateCovenantWaits.clear()
             gameControl.clear()
             _gameControlEnabled.value = false
             _gameControlActions.value = GameControlActions()
@@ -932,6 +943,9 @@ internal class SessionConnectionDelegate(
             closeChildren()
             _nearby.value = emptyList()
             teleport.resetOnTeardown()
+            _presenceStatus.value = app.linkpoint.core.im.PresenceStatus.ONLINE
+            presenceAutoResponsePolicy.clearHistory()
+            recomputeControlFlags()
             _state.value = ConnectionState.DISCONNECTED
         }
     }
@@ -943,7 +957,26 @@ internal class SessionConnectionDelegate(
                 f and (AgentControl.AT_POS or AgentControl.AT_NEG or AgentControl.LEFT_POS or AgentControl.LEFT_NEG) !=
                     0L
             if (moving && (keyboardRunning || gameControl.lastActions.isRunning)) f = f or AgentControl.FAST_AT
+            if (_presenceStatus.value != app.linkpoint.core.im.PresenceStatus.ONLINE) {
+                f = f or AgentControl.AWAY
+            }
             controlFlags = f
+        }
+    }
+
+    fun setPresenceStatus(status: app.linkpoint.core.im.PresenceStatus) {
+        with(ctx) {
+            _presenceStatus.value = status
+            recomputeControlFlags()
+            if (_state.value == ConnectionState.CONNECTED) {
+                sendAgentUpdate()
+            }
+        }
+    }
+
+    fun updatePresenceAutoResponseConfig(config: app.linkpoint.core.im.PresenceAutoResponseConfig) {
+        with(ctx) {
+            _presenceAutoResponseConfig.value = config
         }
     }
 
@@ -1175,8 +1208,10 @@ internal class SessionConnectionDelegate(
         with(ctx) {
             while (currentCoroutineContext().isActive) {
                 delay(watchdogIntervalMs)
-                // Expire stale typing indications (U-18) even while idle.
-                conversationStore.sweepTyping(clock())
+                // Expire stale typing indications (U-18) and timed group snoozes even while idle.
+                val nowMs = clock()
+                conversationStore.sweepTyping(nowMs)
+                conversationStore.sweepSnoozes(nowMs)
                 val c = circuit ?: continue
                 if (_state.value == ConnectionState.CONNECTED && clock() - c.lastReceivedAt > silenceTimeoutMs) {
                     scheduleCircuitRecovery()

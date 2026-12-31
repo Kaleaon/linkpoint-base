@@ -37,6 +37,7 @@ import app.linkpoint.core.mode.ViewerModeState
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.model.EstateCovenantInfo
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.GroupInfo
 import app.linkpoint.core.model.GroupProfile
@@ -250,6 +251,11 @@ internal class SessionContext(
 
     internal val notesWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.AvatarNotes>>()
 
+    internal val estateCovenantWaits = SynchronizedMap<Int, CompletableDeferred<EstateCovenantInfo>>()
+
+    @Volatile
+    internal var estateCovenantSequence: Int = 1
+
     internal val _environment = MutableStateFlow(RegionEnvironment.FALLBACK)
 
     val environment: StateFlow<RegionEnvironment> = _environment
@@ -387,6 +393,24 @@ internal class SessionContext(
 
     val activeConversation: StateFlow<Uuid?> = _activeConversation
 
+    internal val _presenceStatus =
+        MutableStateFlow(app.linkpoint.core.im.PresenceStatus.ONLINE)
+
+    val presenceStatus: StateFlow<app.linkpoint.core.im.PresenceStatus> = _presenceStatus
+
+    internal val _presenceAutoResponseConfig =
+        MutableStateFlow(
+            app.linkpoint.core.im
+                .PresenceAutoResponseConfig(),
+        )
+
+    val presenceAutoResponseConfig: StateFlow<app.linkpoint.core.im.PresenceAutoResponseConfig> =
+        _presenceAutoResponseConfig
+
+    internal val presenceAutoResponsePolicy =
+        app.linkpoint.core.im
+            .PresenceAutoResponsePolicy()
+
     internal val xfer = XferDownloader(send = { circuit?.send(it) })
 
     internal var muteListLoadTimeoutMs: Long = 20_000L
@@ -434,6 +458,16 @@ internal class SessionContext(
         app.linkpoint.core.scene.GestureFetcher(http, scope, {
             _capabilities.value["ViewerAsset"]
         }, { !_textModeSettings.value.noAssetFetch })
+
+    /** Active inventory gesture item IDs tracked by this session. */
+    internal val _activeGestureIds = MutableStateFlow<Set<Uuid>>(emptySet())
+
+    val activeGestureIds: StateFlow<Set<Uuid>> get() = _activeGestureIds
+
+    /** Parsed trigger/replacement metadata for active or loaded inventory gestures. */
+    internal val _activeGestureTriggers = MutableStateFlow<List<ActiveGestureTrigger>>(emptyList())
+
+    val activeGestureTriggers: StateFlow<List<ActiveGestureTrigger>> get() = _activeGestureTriggers
 
     val materialWriter: app.linkpoint.core.scene.MaterialWriter =
         app.linkpoint.core.scene.MaterialWriter(http, {
@@ -713,6 +747,8 @@ internal class SessionContext(
 
     internal lateinit var sessionId: Uuid
 
+    internal val isSessionIdInitialized: Boolean get() = ::sessionId.isInitialized
+
     @Volatile internal var circuit: Circuit? = null
 
     internal var jobs = mutableListOf<Job>()
@@ -807,6 +843,7 @@ internal class SessionContext(
                             app.linkpoint.core.scene
                                 .Vec3(0f, 0f, 0f)
                         }
+                    areaSearch.sendSoundTrigger(id, position = p)
                     _soundEvents.tryEmit(
                         app.linkpoint.core.audio.SoundEvent
                             .Trigger(id, agentId, agentId, at, 1f),
@@ -875,3 +912,15 @@ internal class SessionContext(
         }
     }
 }
+
+/**
+ * Parsed chat-trigger metadata for an inventory gesture asset (asset type 21).
+ * Exposed via [ViewerSession.activeGestureTriggers] for shell-side composer
+ * expansion and playback.
+ */
+data class ActiveGestureTrigger(
+    val itemId: Uuid,
+    val assetId: Uuid,
+    val trigger: String,
+    val replaceWith: String,
+)

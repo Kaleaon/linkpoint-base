@@ -28,6 +28,7 @@ import app.linkpoint.core.mode.ViewerMode
 import app.linkpoint.core.model.AvatarProfile
 import app.linkpoint.core.model.BuyObjectResult
 import app.linkpoint.core.model.ChatEntry
+import app.linkpoint.core.model.EstateCovenantInfo
 import app.linkpoint.core.model.GroupChatInvite
 import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.GroupProfile
@@ -158,6 +159,8 @@ class ViewerSession(
     val conversationStore get() = ctx.conversationStore
     val chatHistoryStore get() = ctx.chatHistoryStore
     val activeConversation get() = ctx.activeConversation
+    val presenceStatus get() = ctx.presenceStatus
+    val presenceAutoResponseConfig get() = ctx.presenceAutoResponseConfig
     val centralBake get() = ctx.centralBake
     val ownAppearance get() = ctx.ownAppearance
 
@@ -177,6 +180,8 @@ class ViewerSession(
     val materialFetcher get() = ctx.materialFetcher
     val meshFetcher get() = ctx.meshFetcher
     val gestureFetcher get() = ctx.gestureFetcher
+    val activeGestureIds get() = ctx.activeGestureIds
+    val activeGestureTriggers get() = ctx.activeGestureTriggers
     val materialWriter get() = ctx.materialWriter
     val materialUpdatesPending get() = ctx.materialUpdatesPending
     val materialFlushNeeded get() = ctx.materialFlushNeeded
@@ -503,6 +508,21 @@ class ViewerSession(
     fun playGesture(itemId: Uuid): Boolean = areaSearch.playGesture(itemId)
 
     fun playGestureAsset(assetId: Uuid): Boolean = areaSearch.playGestureAsset(assetId)
+
+    fun setGestureActive(
+        itemId: Uuid,
+        active: Boolean,
+    ): Boolean = areaSearch.setGestureActive(itemId, active)
+
+    fun refreshActiveGestureTriggers() = areaSearch.refreshActiveGestureTriggers()
+
+    fun sendSoundTrigger(
+        soundId: Uuid,
+        gain: Float = 1f,
+        position: FloatArray? = null,
+        objectId: Uuid? = null,
+        parentId: Uuid = Uuid.ZERO,
+    ): Boolean = areaSearch.sendSoundTrigger(soundId, gain, position, objectId, parentId)
 
     fun posedPose(
         subjectId: Uuid,
@@ -879,6 +899,25 @@ class ViewerSession(
         description: String = "",
     ): InventoryItem = inventoryDelegate.createNotecardAsync(folderId, name, bodyText, description)
 
+    suspend fun saveGesture(
+        itemId: Uuid,
+        gesture: app.linkpoint.core.scene.Gesture,
+    ): Uuid = inventoryDelegate.saveGesture(itemId, gesture)
+
+    suspend fun saveGestureData(
+        itemId: Uuid,
+        encoded: ByteArray,
+    ): Uuid = inventoryDelegate.saveGestureData(itemId, encoded)
+
+    suspend fun createGestureAsync(
+        folderId: Uuid,
+        name: String,
+        gesture: app.linkpoint.core.scene.Gesture =
+            app.linkpoint.core.scene
+                .Gesture(0, 0L, "", "", emptyList()),
+        description: String = "",
+    ): InventoryItem = inventoryDelegate.createGestureAsync(folderId, name, gesture, description)
+
     fun giveInventoryItem(
         itemId: Uuid,
         recipientId: Uuid,
@@ -1050,6 +1089,72 @@ class ViewerSession(
         description: String,
     ) = economyRender.transferMoney(destId, amount, transactionType, flags, description)
 
+    /**
+     * Send `ParcelBuy` (Low 213) for [localId] for personal or group ownership.
+     * Exported Objective-C selector:
+     * `buyParcelLocalId:forGroup:groupId:removeContribution:parcelArea:parcelPrice:`.
+     */
+    fun buyParcel(
+        localId: Int,
+        forGroup: Boolean,
+        groupId: Uuid?,
+        removeContribution: Boolean,
+        parcelArea: Int,
+        parcelPrice: Int,
+    ): Boolean =
+        economyRender.buyParcel(
+            localId = localId,
+            forGroup = forGroup,
+            groupId = groupId,
+            removeContribution = removeContribution,
+            parcelArea = parcelArea,
+            parcelPrice = parcelPrice,
+        )
+
+    /**
+     * Validate local L$ balance and pass eligibility and send `ParcelBuyPass` (Low 206) for [localId].
+     * Exported Objective-C selector: `buyParcelPassLocalId:`.
+     */
+    fun buyParcelPass(localId: Int): Boolean = economyRender.buyParcelPass(localId)
+
+    /**
+     * Send `ParcelDeedToGroup` (Low 207) to deed [localId] to [groupId].
+     * Exported Objective-C selector: `deedParcelToGroupLocalId:groupId:contributeWithDeed:`.
+     */
+    fun deedParcelToGroup(
+        localId: Int,
+        groupId: Uuid,
+        contributeWithDeed: Boolean,
+    ): Boolean = economyRender.deedParcelToGroup(localId, groupId, contributeWithDeed)
+
+    /**
+     * Send `ParcelRelease` (Low 212) to abandon [localId] back to the estate.
+     * Exported Objective-C selector: `abandonParcelLocalId:`.
+     */
+    fun abandonParcel(localId: Int): Boolean = economyRender.abandonParcel(localId)
+
+    /**
+     * Request the active region's estate covenant via `EstateCovenantRequest` (Low 203)
+     * and await `EstateCovenantReply` (Low 204) up to [timeoutMs].
+     * Exported Objective-C selector: `requestEstateCovenantTimeoutMs:completionHandler:`.
+     */
+    suspend fun requestEstateCovenant(timeoutMs: Long = 8_000L): EstateCovenantInfo? =
+        economyRender.requestEstateCovenant(timeoutMs)
+
+    /** Resolve the active grid's LindeX / Buy L$ web portal URL. */
+    fun buyCurrencyUrl(
+        gridLoginUrl: String? = null,
+        gridKey: String? = null,
+        configuredUrl: String? = null,
+    ): String? = economyRender.buyCurrencyUrl(gridLoginUrl, gridKey, configuredUrl)
+
+    /** Resolve the active grid's web transaction history URL. */
+    fun transactionHistoryUrl(
+        gridLoginUrl: String? = null,
+        gridKey: String? = null,
+        configuredUrl: String? = null,
+    ): String? = economyRender.transactionHistoryUrl(gridLoginUrl, gridKey, configuredUrl)
+
     suspend fun teleport(
         regionName: String,
         x: Float = 128f,
@@ -1203,4 +1308,14 @@ class ViewerSession(
         targetId: Uuid,
         offset: FloatArray? = null,
     ) = connection.requestSitOnObject(targetId, offset)
+
+    fun setPresenceStatus(status: app.linkpoint.core.im.PresenceStatus) = connection.setPresenceStatus(status)
+
+    fun updatePresenceAutoResponseConfig(config: app.linkpoint.core.im.PresenceAutoResponseConfig) =
+        connection.updatePresenceAutoResponseConfig(config)
+
+    fun sendBusyAutoResponse(
+        toId: Uuid,
+        text: String,
+    ) = social.sendBusyAutoResponse(toId, text)
 }

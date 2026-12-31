@@ -34,9 +34,68 @@ data class Gesture(
     val replaceWith: String,
     val steps: List<GestureStep>,
 ) {
+    /** Serializes this gesture into the Second Life v2 line-oriented text format. */
+    fun encode(): ByteArray = Companion.encode(this)
+
     companion object {
         const val MAX_STEPS: Int = 4_096
         private const val MAX_INITIAL_STEP_CAPACITY: Int = 256
+        private const val WAIT_SCALE: Double = 1_000_000.0
+        private const val WAIT_SCALE_LONG: Long = 1_000_000L
+        private const val WAIT_FRAC_DIGITS: Int = 6
+
+        fun encode(gesture: Gesture): ByteArray {
+            require(gesture.steps.size <= MAX_STEPS) {
+                "Gesture has ${gesture.steps.size} steps (max $MAX_STEPS)"
+            }
+            val sb = StringBuilder()
+            sb.append("2\n")
+            sb.append(gesture.triggerKey).append('\n')
+            sb.append(gesture.triggerKeyMask).append('\n')
+            sb.append(sanitizeLine(gesture.trigger)).append('\n')
+            sb.append(sanitizeLine(gesture.replaceWith)).append('\n')
+            sb.append(gesture.steps.size).append('\n')
+            for (step in gesture.steps) {
+                when (step) {
+                    is GestureStep.Animation -> {
+                        sb.append("0\n")
+                        sb.append(sanitizeLine(step.name)).append('\n')
+                        sb.append(step.id.toString()).append('\n')
+                        sb.append(if (step.start) "0" else "1").append('\n')
+                    }
+                    is GestureStep.Sound -> {
+                        sb.append("1\n")
+                        sb.append(sanitizeLine(step.name)).append('\n')
+                        sb.append(step.id.toString()).append('\n')
+                        sb.append("0\n")
+                    }
+                    is GestureStep.Chat -> {
+                        sb.append("2\n")
+                        sb.append(sanitizeLine(step.text)).append('\n')
+                        sb.append("0\n")
+                    }
+                    is GestureStep.Wait -> {
+                        val flags =
+                            (if (step.forTime) 0x01 else 0) or
+                                (if (step.forAnimation) 0x02 else 0)
+                        sb.append("3\n")
+                        sb.append(formatWaitSeconds(step.seconds)).append('\n')
+                        sb.append(flags).append('\n')
+                    }
+                }
+            }
+            return sb.toString().encodeToByteArray()
+        }
+
+        private fun sanitizeLine(value: String): String = value.replace("\r", "").replace("\n", " ")
+
+        private fun formatWaitSeconds(seconds: Float): String {
+            val clamped = if (seconds.isFinite() && seconds > 0f) seconds.toDouble() else 0.0
+            val scaled = kotlin.math.round(clamped * WAIT_SCALE).toLong()
+            val whole = scaled / WAIT_SCALE_LONG
+            val frac = (scaled % WAIT_SCALE_LONG).toString().padStart(WAIT_FRAC_DIGITS, '0')
+            return "$whole.$frac"
+        }
 
         fun parse(bytes: ByteArray): Gesture? {
             val lines = bytes.decodeToString().split('\n')

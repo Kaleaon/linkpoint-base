@@ -21,9 +21,12 @@ package app.linkpoint.core
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.BuyObjectResult
 import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.model.EstateCovenantInfo
 import app.linkpoint.core.model.ObjectPayPriceInfo
+import app.linkpoint.core.money.LindeXUrls
 import app.linkpoint.core.money.MoneyTransactionType
 import app.linkpoint.core.money.TransactionFlags
+import app.linkpoint.core.net.Incoming
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.render.RenderDecision
 import app.linkpoint.core.render.RenderDecisionInputs
@@ -225,6 +228,146 @@ internal class SessionEconomyRenderDelegate(
             }
         return propName ?: "Object"
     }
+
+    // ---- Parcel Land Transaction & Estate Covenant Verbs --------------------------------------------
+
+    fun buyParcel(
+        localId: Int,
+        forGroup: Boolean,
+        groupId: Uuid?,
+        removeContribution: Boolean,
+        parcelArea: Int,
+        parcelPrice: Int,
+    ): Boolean =
+        with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return false
+            val c = circuit ?: return false
+            if (forGroup && (groupId == null || groupId == Uuid.ZERO)) return false
+            val targetGroupId = if (forGroup) (groupId ?: Uuid.ZERO) else Uuid.ZERO
+            c.send(
+                Messages.parcelBuy(
+                    agentId = agentId,
+                    sessionId = sessionId,
+                    groupId = targetGroupId,
+                    isGroupOwned = forGroup,
+                    removeContribution = removeContribution,
+                    localId = localId,
+                    final = true,
+                    price = parcelPrice.coerceAtLeast(0),
+                    area = parcelArea.coerceAtLeast(0),
+                ),
+            )
+            true
+        }
+
+    fun buyParcelPass(localId: Int): Boolean =
+        with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return false
+            val c = circuit ?: return false
+            if (localId < 0) return false
+            val currentParcel = _parcel.value
+            if (currentParcel != null && currentParcel.localId == localId) {
+                if (!currentParcel.canBuyPass) return false
+                val currentBalance = _balance.value ?: return false
+                if (currentBalance < currentParcel.passPrice) return false
+            }
+            c.send(Messages.parcelBuyPass(agentId, sessionId, localId))
+            c.send(Messages.moneyBalanceRequest(agentId, sessionId))
+            true
+        }
+
+    fun deedParcelToGroup(
+        localId: Int,
+        groupId: Uuid,
+        @Suppress("UNUSED_PARAMETER") contributeWithDeed: Boolean,
+    ): Boolean =
+        with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return false
+            val c = circuit ?: return false
+            if (groupId == Uuid.ZERO) return false
+            c.send(
+                Messages.parcelDeedToGroup(
+                    agentId = agentId,
+                    sessionId = sessionId,
+                    groupId = groupId,
+                    localId = localId,
+                ),
+            )
+            true
+        }
+
+    fun abandonParcel(localId: Int): Boolean =
+        with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return false
+            val c = circuit ?: return false
+            c.send(
+                Messages.parcelRelease(
+                    agentId = agentId,
+                    sessionId = sessionId,
+                    localId = localId,
+                ),
+            )
+            true
+        }
+
+    suspend fun requestEstateCovenant(timeoutMs: Long = 8_000L): EstateCovenantInfo? =
+        with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return null
+            val c = circuit ?: return null
+            val seq = estateCovenantSequence++
+            val waiter = CompletableDeferred<EstateCovenantInfo>()
+            estateCovenantWaits[seq] = waiter
+            c.send(Messages.estateCovenantRequest(agentId, sessionId))
+            try {
+                withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) { waiter.await() }
+            } catch (ce: CancellationException) {
+                if (!currentCoroutineContext().isActive) throw ce
+                null
+            } finally {
+                if (estateCovenantWaits[seq] === waiter) {
+                    estateCovenantWaits.remove(seq)
+                }
+            }
+        }
+
+    internal fun onEstateCovenantReply(reply: Incoming.EstateCovenantReply) {
+        with(ctx) {
+            val info =
+                EstateCovenantInfo(
+                    covenantId = reply.covenantId,
+                    covenantTimestamp = reply.covenantTimestamp,
+                    estateName = reply.estateName,
+                    estateOwnerId = reply.estateOwnerId,
+                    covenantText = "",
+                    estateOwnerName = nameStore.nameOf(reply.estateOwnerId),
+                )
+            for ((seq, _) in estateCovenantWaits.entriesSnapshot()) {
+                estateCovenantWaits.remove(seq)?.complete(info)
+            }
+        }
+    }
+
+    fun buyCurrencyUrl(
+        gridLoginUrl: String? = null,
+        gridKey: String? = null,
+        configuredUrl: String? = null,
+    ): String? =
+        LindeXUrls.buyCurrencyUrl(
+            gridLoginUrl = gridLoginUrl,
+            gridKey = gridKey,
+            configuredUrl = configuredUrl,
+        )
+
+    fun transactionHistoryUrl(
+        gridLoginUrl: String? = null,
+        gridKey: String? = null,
+        configuredUrl: String? = null,
+    ): String? =
+        LindeXUrls.transactionHistoryUrl(
+            gridLoginUrl = gridLoginUrl,
+            gridKey = gridKey,
+            configuredUrl = configuredUrl,
+        )
 
     companion object {
         private const val FOLDER_TYPE_OBJECTS = 6

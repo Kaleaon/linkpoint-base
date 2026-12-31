@@ -683,6 +683,14 @@ sealed class Incoming {
         val time: Float,
     ) : Incoming()
 
+    /** Reply to EstateCovenantRequest (EstateCovenantReply, Low 204). */
+    data class EstateCovenantReply(
+        val covenantId: Uuid,
+        val covenantTimestamp: Long,
+        val estateName: String,
+        val estateOwnerId: Uuid,
+    ) : Incoming()
+
     data class MapBlocks(
         val blocks: List<MapBlockInfo>,
     ) : Incoming()

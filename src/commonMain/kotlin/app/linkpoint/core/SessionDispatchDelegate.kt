@@ -214,6 +214,14 @@ internal class SessionDispatchDelegate(
                                         it.leastSignificantBits != 0L
                                 },
                             isGroupOwned = bool("IsGroupOwned"),
+                            salePrice = (int("SalePrice") ?: 0).coerceAtLeast(0),
+                            authBuyerId =
+                                (d["AuthBuyerID"] as? Uuid)?.takeIf {
+                                    it.mostSignificantBits != 0L ||
+                                        it.leastSignificantBits != 0L
+                                },
+                            passPrice = (int("PassPrice") ?: 0).coerceAtLeast(0),
+                            passHours = ((d["PassHours"] as? Number)?.toFloat() ?: 0f).coerceAtLeast(0f),
                         ).also { info ->
                             val old = _parcelMedia.value
                             _parcelMedia.value = info.media
@@ -645,6 +653,7 @@ internal class SessionDispatchDelegate(
                     }
                 }
                 is Incoming.MapBlocks -> teleport.onMapBlocks(m.blocks)
+                is Incoming.EstateCovenantReply -> economyRender.onEstateCovenantReply(m)
                 is Incoming.KickUser -> {
                     _notices.tryEmit(
                         ViewerNotice.Disconnected(m.reason.ifBlank { t(StringKeys.SESSION_DISCONNECTED_BY_SIMULATOR) }),
@@ -1004,7 +1013,46 @@ internal class SessionDispatchDelegate(
                                     noteConversationInbound(m)
                                 }
                         }
-                    } else if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
+                    } else {
+                        val isMuted =
+                            muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)
+                        if (!isMuted) {
+                            val entry =
+                                ChatEntry(
+                                    nextId(),
+                                    ChatKind.IM,
+                                    from,
+                                    m.fromName,
+                                    text,
+                                    1,
+                                    m.sessionId,
+                                    false,
+                                    imTimestampMs(m),
+                                    offline =
+                                        m.offline != 0,
+                                )
+                            automation
+                                .filterInboundChat(
+                                    entry,
+                                    MessageHaystack(
+                                        m.fromName,
+                                        text,
+                                        _region.value?.name,
+                                        from,
+                                        MessageSourceType.INSTANT_MESSAGE,
+                                    ),
+                                )?.let {
+                                    addChat(it)
+                                    noteConversationInbound(m)
+                                    social.noteChatHistoryLiveInbound(m)
+                                }
+                        }
+                        maybeSendPresenceAutoResponse(m, isMuted = isMuted)
+                    }
+                ImDialog.BUSY_AUTO_RESPONSE ->
+                    if (!m.fromGroup &&
+                        !muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)
+                    ) {
                         val entry =
                             ChatEntry(
                                 nextId(),
@@ -1470,6 +1518,31 @@ internal class SessionDispatchDelegate(
         with(ctx) {
             if (m.fromAgentId == selfId) return
             conversationStore.noteInbound(m.sessionId, m.fromAgentId, m.sessionId == _activeConversation.value, clock())
+        }
+    }
+
+    internal fun maybeSendPresenceAutoResponse(
+        m: Incoming.InstantMessage,
+        isMuted: Boolean,
+    ) {
+        with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return
+            val from = m.fromAgentId
+            val isFriend = _friends.value.any { it.id == from }
+            val decision =
+                presenceAutoResponsePolicy.evaluateReply(
+                    status = _presenceStatus.value,
+                    config = _presenceAutoResponseConfig.value,
+                    senderId = from,
+                    selfId = selfId,
+                    dialog = m.dialog,
+                    fromGroup = m.fromGroup,
+                    offline = m.offline,
+                    nowMs = clock(),
+                    isFriend = isFriend,
+                    isMuted = isMuted,
+                ) ?: return
+            social.sendBusyAutoResponse(from, decision.message, m.sessionId)
         }
     }
 

@@ -139,6 +139,7 @@ internal object CoreMessageCodec {
                     },
                 )
             }
+            Msg.EstateCovenantReply -> ParcelMessageCodec.decodeEstateCovenantReply(r)
             else -> null
         }
 
