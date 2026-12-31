@@ -1,8 +1,11 @@
 package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.i18n.StringKeys
+import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.login.LoginResult
+import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.net.Circuit
 import app.linkpoint.core.net.Endpoint
 import app.linkpoint.core.net.HttpResponse
@@ -15,9 +18,11 @@ import app.linkpoint.core.net.ReceivedDatagram
 import app.linkpoint.core.net.UdpSocket
 import app.linkpoint.core.net.WireWriter
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -107,9 +112,11 @@ class OfflineSessionTest {
     ) = socket.sent.map { PacketCodec.decode(it) }.filter { it.messageId == id }
 
     /** An inbound ImprovedInstantMessage in template order, with the offline byte and timestamp set. */
+    @Suppress("LongParameterList")
     private fun imPacket(
         seq: Int,
-        sender: Pair<Uuid, String>,
+        from: Uuid,
+        fromName: String,
         offline: Int,
         timestamp: Long,
         text: String,
@@ -117,7 +124,7 @@ class OfflineSessionTest {
         seq,
         Msg.ImprovedInstantMessage,
         WireWriter()
-            .uuid(sender.first)
+            .uuid(from)
             .uuid(sessionId)
             .bool(false)
             .uuid(agent)
@@ -126,9 +133,9 @@ class OfflineSessionTest {
             .vec3(0f, 0f, 0f)
             .u8(offline)
             .u8(ImDialog.MESSAGE_FROM_AGENT)
-            .uuid(Messages.imSessionId(agent, sender.first))
+            .uuid(Messages.imSessionId(agent, from))
             .u32(timestamp)
-            .str1(sender.second)
+            .str1(fromName)
             .str2(text)
             .bin2(ByteArray(0))
             .u32(0)
@@ -204,7 +211,7 @@ class OfflineSessionTest {
             // offline byte set and its original timestamp: the chat entry
             // keeps both, and the conversation accrues unread.
             socket.enqueue(
-                imPacket(++seq, friend to "Buddy Friend", offline = 1, timestamp = sentAt, text = "while you were out"),
+                imPacket(++seq, friend, "Buddy Friend", offline = 1, timestamp = sentAt, text = "while you were out"),
             )
             await("offline message delivered") { session.chat.value.any { it.text == "while you were out" } }
             val stored = session.chat.value.first { it.text == "while you were out" }
@@ -215,7 +222,7 @@ class OfflineSessionTest {
             // A live message from the same friend is stamped on arrival
             // and carries no offline mark.
             val before = System.currentTimeMillis()
-            socket.enqueue(imPacket(++seq, friend to "Buddy Friend", offline = 0, timestamp = 0, text = "live now"))
+            socket.enqueue(imPacket(++seq, friend, "Buddy Friend", offline = 0, timestamp = 0, text = "live now"))
             await("live message delivered") { session.chat.value.any { it.text == "live now" } }
             val live = session.chat.value.first { it.text == "live now" }
             assertFalse(live.offline)
@@ -308,6 +315,72 @@ class OfflineSessionTest {
 
             await("legacy fallback sent") { sentPackets(socket, Msg.RetrieveInstantMessages).isNotEmpty() }
             assertTrue(session.chat.value.isEmpty())
+
+            scope.cancel()
+        }
+
+    @Test fun mixedOfflineBatchDeliversValidMessagesAndEmitsNoticeWithoutUdpFallback() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val socket = ScriptedSocket()
+            val malformed = storedMsg(friend, "Broken", pair, "bad").toMutableMap().apply { remove("from_agent_id") }
+            val backlog =
+                Llsd
+                    .toXml(
+                        mapOf(
+                            "messages" to
+                                listOf(
+                                    storedMsg(friend, "Buddy Friend", pair, "valid one"),
+                                    malformed,
+                                    storedMsg(stranger, "Stranger Danger", strangerPair, "valid two"),
+                                    "not-a-map",
+                                    storedMsg(friend, "Buddy Friend", pair, "valid three"),
+                                ),
+                        ),
+                    ).encodeToByteArray()
+            val http = capHttp(HttpResponse(200, backlog))
+            val session = newSession(scope, socket, http)
+            val notices = CopyOnWriteArrayList<ViewerNotice>()
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { session.notices.collect { notices += it } }
+            connect(session, socket, seed = "http://seed")
+
+            await("three valid offline messages delivered") { session.chat.value.count { it.offline } == 3 }
+            assertEquals(
+                listOf("valid one", "valid two", "valid three"),
+                session.chat.value
+                    .filter { it.offline }
+                    .map { it.text },
+            )
+            await("skipped notice emitted") { notices.filterIsInstance<ViewerNotice.Error>().isNotEmpty() }
+            assertEquals(
+                StringsTable.text(StringKeys.OFFLINE_MESSAGES_SKIPPED, "en", mapOf("count" to "2")),
+                notices.filterIsInstance<ViewerNotice.Error>().first().text,
+            )
+
+            // HTTP 200 already drained the server queue — do not send legacy UDP RetrieveInstantMessages.
+            Thread.sleep(300)
+            assertTrue(sentPackets(socket, Msg.RetrieveInstantMessages).isEmpty())
+
+            scope.cancel()
+        }
+
+    @Test fun undecodableOkResponseDoesNotFallBackToUdpAndEmitsNotice() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val socket = ScriptedSocket()
+            val http = capHttp(HttpResponse(200, "not-valid-llsd".encodeToByteArray()))
+            val session = newSession(scope, socket, http)
+            val notices = CopyOnWriteArrayList<ViewerNotice>()
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { session.notices.collect { notices += it } }
+            connect(session, socket, seed = "http://seed")
+
+            await("undecodable notice emitted") { notices.filterIsInstance<ViewerNotice.Error>().isNotEmpty() }
+            assertEquals(
+                StringsTable.text(StringKeys.OFFLINE_MESSAGES_UNDECODABLE, "en"),
+                notices.filterIsInstance<ViewerNotice.Error>().first().text,
+            )
+            Thread.sleep(300)
+            assertTrue(sentPackets(socket, Msg.RetrieveInstantMessages).isEmpty())
 
             scope.cancel()
         }

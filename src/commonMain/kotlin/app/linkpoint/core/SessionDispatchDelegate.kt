@@ -1363,7 +1363,16 @@ internal class SessionDispatchDelegate(
                 40 -> system(t(StringKeys.FRIENDS_OFFER_DECLINED, mapOf("name" to m.fromName)))
                 38 ->
                     if (!muteStore.isMutedAny(from, m.fromName)) {
-                        val offer = PendingOffer.Friend(m.sessionId, from, m.fromName, text)
+                        val transactionId = m.sessionId.takeIf { it != Uuid.ZERO }
+                        val offer =
+                            PendingOffer.Friend(
+                                id = transactionId ?: from,
+                                fromId = from,
+                                fromName = m.fromName,
+                                text = text,
+                                transactionId = transactionId,
+                                offline = transactionId == null && m.offline != 0,
+                            )
                         // Omnifilter (U-65): a matching rule answers the
                         // friendship offer silently and it never surfaces.
                         val haystack =
