@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     name: Pre-commit, Spotless & Detekt
@@ -20,40 +24,60 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up JDK 21
+      - name: Validate Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "17"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Set up Python
+        id: setup-python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      - name: Cache pip and pre-commit environments
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('.pre-commit-config.yaml') }}
+          restore-keys: |
+            pre-commit-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-
+            pre-commit-${{ runner.os }}-
+
       - name: Install Pre-commit
         run: pip install pre-commit
 
-      - name: Run Pre-commit Hooks
+      - name: Run Pre-commit Hygiene Hooks
+        env:
+          SKIP: spotless-check,detekt,kotlin-file-size
         run: pre-commit run --all-files
 
       - name: Run CI Guardrail Unit Tests
         run: PYTHONPATH=tools/ci python3 -m unittest discover -s tools/ci
 
       - name: Check Kotlin File-Size Ceiling
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.base_ref }}" ]; then
-            python3 tools/ci/check_kotlin_file_size.py --base-ref "origin/${{ github.base_ref }}"
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            python3 tools/ci/check_kotlin_file_size.py --base-ref "origin/$BASE_REF"
           else
             python3 tools/ci/check_kotlin_file_size.py
           fi
 
-      - name: Run Spotless Check
-        run: ./gradlew spotlessCheck
-
-      - name: Run Detekt
-        run: ./gradlew detekt
+      - name: Run Spotless Check & Detekt
+        run: ./gradlew spotlessCheck detekt
