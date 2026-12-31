@@ -241,6 +241,126 @@ internal class SessionSocialDelegate(
         }
     }
 
+    suspend fun searchGroups(
+        text: String,
+        queryStart: Int = 0,
+        flags: Int =
+            app.linkpoint.core.names.DirFindFlags.GROUPS or
+                app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.GroupHit>? {
+        return with(ctx) {
+            requireConnected()
+            val queryId = Uuid.random()
+            val wait = CompletableDeferred<List<app.linkpoint.core.directory.GroupHit>>()
+            groupsWaits[queryId]?.cancel()
+            groupsWaits[queryId] = wait
+            circuit!!.send(Messages.dirFindQuery(agentId, sessionId, queryId, text.trim(), flags, queryStart))
+            val hits =
+                try {
+                    withTimeoutOrNull(directoryTimeoutMs) { wait.await() }
+                } finally {
+                    if (groupsWaits[queryId] === wait) groupsWaits.remove(queryId)
+                } ?: return null
+            val page =
+                app.linkpoint.core.directory
+                    .DirectoryPage(queryId, queryStart, hits, 0)
+            directoryStore.recordGroups(page)
+            return page
+        }
+    }
+
+    suspend fun searchClassifieds(
+        text: String,
+        queryStart: Int = 0,
+        category: Int = app.linkpoint.core.directory.ClassifiedCategory.ANY,
+        flags: Int = app.linkpoint.core.directory.ClassifiedQueryFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.ClassifiedHit>? {
+        return with(ctx) {
+            requireConnected()
+            val queryId = Uuid.random()
+            val wait = CompletableDeferred<Pair<List<app.linkpoint.core.directory.ClassifiedHit>, Int>>()
+            directoryClassifiedsWaits[queryId]?.cancel()
+            directoryClassifiedsWaits[queryId] = wait
+            circuit!!.send(
+                Messages.dirClassifiedQuery(agentId, sessionId, queryId, text.trim(), flags, category, queryStart),
+            )
+            val (hits, status) =
+                try {
+                    withTimeoutOrNull(directoryTimeoutMs) { wait.await() }
+                } finally {
+                    if (directoryClassifiedsWaits[queryId] === wait) directoryClassifiedsWaits.remove(queryId)
+                } ?: return null
+            val page =
+                app.linkpoint.core.directory
+                    .DirectoryPage(queryId, queryStart, hits, status)
+            directoryStore.recordClassifieds(page)
+            return page
+        }
+    }
+
+    suspend fun searchLand(
+        queryStart: Int = 0,
+        searchType: Int = app.linkpoint.core.directory.LandSearchType.ALL,
+        price: Int = 0,
+        area: Int = 0,
+        flags: Int =
+            app.linkpoint.core.names.DirFindFlags.PRICES_SORT or
+                app.linkpoint.core.names.DirFindFlags.SORT_ASC or
+                app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.LandHit>? {
+        return with(ctx) {
+            requireConnected()
+            val queryId = Uuid.random()
+            val wait = CompletableDeferred<List<app.linkpoint.core.directory.LandHit>>()
+            landWaits[queryId]?.cancel()
+            landWaits[queryId] = wait
+            circuit!!.send(
+                Messages.dirLandQuery(agentId, sessionId, queryId, flags, searchType, price, area, queryStart),
+            )
+            val hits =
+                try {
+                    withTimeoutOrNull(directoryTimeoutMs) { wait.await() }
+                } finally {
+                    if (landWaits[queryId] === wait) landWaits.remove(queryId)
+                } ?: return null
+            val page =
+                app.linkpoint.core.directory
+                    .DirectoryPage(queryId, queryStart, hits, 0)
+            directoryStore.recordLand(page)
+            return page
+        }
+    }
+
+    suspend fun requestParcelInfo(parcelId: Uuid): app.linkpoint.core.directory.DirectoryParcelInfo? {
+        return with(ctx) {
+            requireConnected()
+            val wait = CompletableDeferred<app.linkpoint.core.directory.DirectoryParcelInfo>()
+            parcelInfoWaits[parcelId]?.cancel()
+            parcelInfoWaits[parcelId] = wait
+            circuit!!.send(Messages.parcelInfoRequest(agentId, sessionId, parcelId))
+            return try {
+                withTimeoutOrNull(directoryTimeoutMs) { wait.await() }
+            } finally {
+                if (parcelInfoWaits[parcelId] === wait) parcelInfoWaits.remove(parcelId)
+            }
+        }
+    }
+
+    suspend fun requestEventInfo(eventId: Long): app.linkpoint.core.directory.DirectoryEventInfo? {
+        return with(ctx) {
+            requireConnected()
+            val wait = CompletableDeferred<app.linkpoint.core.directory.DirectoryEventInfo>()
+            eventInfoWaits[eventId]?.cancel()
+            eventInfoWaits[eventId] = wait
+            circuit!!.send(Messages.eventInfoRequest(agentId, sessionId, eventId))
+            return try {
+                withTimeoutOrNull(directoryTimeoutMs) { wait.await() }
+            } finally {
+                if (eventInfoWaits[eventId] === wait) eventInfoWaits.remove(eventId)
+            }
+        }
+    }
+
     suspend fun sendFriendRequestByName(
         fullName: String,
         message: String = "Would you like to be my friend?",
@@ -804,7 +924,14 @@ internal class SessionSocialDelegate(
             val cap = _capabilities.value["AgentProfile"]
             if (cap != null) {
                 val fetched = fetchAgentProfile(cap, avatarId)
-                if (fetched != null) return fetched.properties
+                if (fetched != null) {
+                    val groupNames =
+                        fetched.groups
+                            .orEmpty()
+                            .map { it.groupName.trim().ifEmpty { it.groupId.toString() } }
+                            .filter { it.isNotEmpty() }
+                    return fetched.properties?.copy(groups = groupNames)
+                }
             }
             return requestProfileUdp(avatarId)
         }
@@ -862,11 +989,18 @@ internal class SessionSocialDelegate(
             // give them a short grace rather than failing the profile
             // when a grid sends properties alone. Their sections land
             // in the store from the dispatch arms either way.
-            withTimeoutOrNull(2_000) { interestsWait.await() }
-            withTimeoutOrNull(2_000) { groupsWait.await() }
+            withTimeoutOrNull(1_000L) { interestsWait.await() }
+            val groupsReply = withTimeoutOrNull(1_000L) { groupsWait.await() }
             interestsWaits.remove(avatarId)
             profileGroupsWaits.remove(avatarId)
-            return inventoryDelegate.profilePropertiesOf(p)
+            val groupNames =
+                (
+                    groupsReply?.groups?.map { it.groupName.trim().ifEmpty { it.groupId.toString() } }
+                        ?: profileStore.profileOf(avatarId)?.groups?.map {
+                            it.groupName.trim().ifEmpty { it.groupId.toString() }
+                        }
+                ).orEmpty().filter { it.isNotEmpty() }
+            return inventoryDelegate.profilePropertiesOf(p).copy(groups = groupNames)
         }
     }
 

@@ -143,6 +143,7 @@ internal class SessionConnectionDelegate(
             dispatch.resetMuteListRetryState()
             nameStore.clear()
             directoryStore.clear()
+            cancelDirectoryAndInspectorWaiters()
             conversationStore.clear()
             chatHistoryStore.clear()
             chatHistoryRefreshJobs.values.forEach { it.cancel() }
@@ -887,6 +888,7 @@ internal class SessionConnectionDelegate(
             groupStore.clear()
             nameStore.clear()
             directoryStore.clear()
+            cancelDirectoryAndInspectorWaiters()
             requestedNames.clear()
             animationPlayer.clear()
             animationAssets.clear()

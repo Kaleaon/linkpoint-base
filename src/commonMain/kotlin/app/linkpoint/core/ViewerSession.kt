@@ -29,6 +29,7 @@ import app.linkpoint.core.model.AvatarProfile
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.GroupChatInvite
 import app.linkpoint.core.model.GroupNotice
+import app.linkpoint.core.model.GroupProfile
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.TaskInventoryItem
@@ -292,6 +293,41 @@ class ViewerSession(
                 app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
     ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.EventHit>? =
         social.searchEvents(text, queryStart, day, category, flags)
+
+    suspend fun searchGroups(
+        text: String,
+        queryStart: Int = 0,
+        flags: Int =
+            app.linkpoint.core.names.DirFindFlags.GROUPS or
+                app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.GroupHit>? =
+        social.searchGroups(text, queryStart, flags)
+
+    suspend fun searchClassifieds(
+        text: String,
+        queryStart: Int = 0,
+        category: Int = app.linkpoint.core.directory.ClassifiedCategory.ANY,
+        flags: Int = app.linkpoint.core.directory.ClassifiedQueryFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.ClassifiedHit>? =
+        social.searchClassifieds(text, queryStart, category, flags)
+
+    suspend fun searchLand(
+        queryStart: Int = 0,
+        searchType: Int = app.linkpoint.core.directory.LandSearchType.ALL,
+        price: Int = 0,
+        area: Int = 0,
+        flags: Int =
+            app.linkpoint.core.names.DirFindFlags.PRICES_SORT or
+                app.linkpoint.core.names.DirFindFlags.SORT_ASC or
+                app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.LandHit>? =
+        social.searchLand(queryStart, searchType, price, area, flags)
+
+    suspend fun requestParcelInfo(parcelId: Uuid): app.linkpoint.core.directory.DirectoryParcelInfo? =
+        social.requestParcelInfo(parcelId)
+
+    suspend fun requestEventInfo(eventId: Long): app.linkpoint.core.directory.DirectoryEventInfo? =
+        social.requestEventInfo(eventId)
 
     suspend fun requestObjectProperties(
         ids: Collection<Uuid>,
@@ -701,6 +737,11 @@ class ViewerSession(
 
     fun requestGroupProfile(groupId: Uuid) = group.requestGroupProfile(groupId)
 
+    suspend fun requestGroupProfileAsync(
+        groupId: Uuid,
+        timeoutMs: Long = 8_000L,
+    ): GroupProfile? = group.requestGroupProfileAsync(groupId, timeoutMs)
+
     fun requestGroupRoles(groupId: Uuid) = group.requestGroupRoles(groupId)
 
     fun requestGroupTitles(groupId: Uuid) = group.requestGroupTitles(groupId)
@@ -728,6 +769,11 @@ class ViewerSession(
     )
 
     fun joinGroup(groupId: Uuid) = group.joinGroup(groupId)
+
+    suspend fun joinGroupAsync(
+        groupId: Uuid,
+        timeoutMs: Long = 8_000L,
+    ): Boolean? = group.joinGroupAsync(groupId, timeoutMs)
 
     fun leaveGroup(groupId: Uuid) = group.leaveGroup(groupId)
 
