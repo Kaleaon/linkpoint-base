@@ -681,7 +681,15 @@ internal class SessionConnectionDelegate(
         }
     }
 
-    internal fun scheduleCapsRecovery(seed: String) {
+    private fun <T> scheduleRecovery(
+        category: String,
+        code: String,
+        description: String,
+        maxRetries: Int,
+        disconnectReason: (DiagnosticError) -> String,
+        recover: suspend () -> T,
+        onRecovered: (T) -> Unit = {},
+    ) {
         with(ctx) {
             if (intentionalLogout ||
                 _state.value == ConnectionState.LOGGING_OUT ||
@@ -695,22 +703,20 @@ internal class SessionConnectionDelegate(
                 SessionRecoveryState(
                     phase = RecoveryPhase.DETECTING,
                     attempts = 0,
-                    maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+                    maxRetries = maxRetries,
                     isOnline = online,
                     message =
                         if (online) {
-                            t(
-                                StringKeys.SESSION_RECONNECTING,
-                            )
+                            t(StringKeys.SESSION_RECONNECTING)
                         } else {
                             t(StringKeys.SESSION_RECOVERY_WAITING_NETWORK)
                         },
                 )
             errorRecoveryManager.enqueueRetryAsync(
-                category = "caps",
-                code = "EVENT_QUEUE_RECOVERY",
-                description = "Refetch simulator capabilities and restart event queue",
-                maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+                category = category,
+                code = code,
+                description = description,
+                maxRetries = maxRetries,
                 onAttempt = { attempt, max ->
                     if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
                         _recoveryState.value =
@@ -734,16 +740,13 @@ internal class SessionConnectionDelegate(
                     if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
                         failSessionRecovery(
                             error,
-                            disconnectReason = t(StringKeys.SESSION_RECOVERY_FAILED, mapOf("reason" to error.message)),
+                            disconnectReason = disconnectReason(error),
                         )
                     }
                 },
             ) {
                 if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
-                val freshSeedResult = Caps.fetchWithFeatures(http, seed)
-                if (freshSeedResult.caps["EventQueueGet"].isNullOrBlank()) {
-                    throw HttpException("Seed capability did not return EventQueueGet", 404)
-                }
+                val result = recover()
                 if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
                 _state.value = ConnectionState.CONNECTED
                 _recoveryState.value =
@@ -752,8 +755,32 @@ internal class SessionConnectionDelegate(
                         isOnline = networkMonitor.isOnline.value,
                         message = t(StringKeys.SESSION_RECOVERED),
                     )
-                restartCapsWithFetched(seed, freshSeedResult)
+                onRecovered(result)
             }
+        }
+    }
+
+    internal fun scheduleCapsRecovery(seed: String) {
+        with(ctx) {
+            scheduleRecovery(
+                category = "caps",
+                code = "EVENT_QUEUE_RECOVERY",
+                description = "Refetch simulator capabilities and restart event queue",
+                maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+                disconnectReason = { error ->
+                    t(StringKeys.SESSION_RECOVERY_FAILED, mapOf("reason" to error.message))
+                },
+                recover = {
+                    val freshSeedResult = Caps.fetchWithFeatures(http, seed)
+                    if (freshSeedResult.caps["EventQueueGet"].isNullOrBlank()) {
+                        throw HttpException("Seed capability did not return EventQueueGet", 404)
+                    }
+                    freshSeedResult
+                },
+                onRecovered = { freshSeedResult ->
+                    restartCapsWithFetched(seed, freshSeedResult)
+                },
+            )
         }
     }
 
@@ -776,68 +803,19 @@ internal class SessionConnectionDelegate(
                 }
                 return
             }
-            _state.value = ConnectionState.RECOVERING
-            val online = networkMonitor.isOnline.value
-            _recoveryState.value =
-                SessionRecoveryState(
-                    phase = RecoveryPhase.DETECTING,
-                    attempts = 0,
-                    maxRetries = CIRCUIT_RECOVERY_MAX_RETRIES,
-                    isOnline = online,
-                    message =
-                        if (online) {
-                            t(
-                                StringKeys.SESSION_RECONNECTING,
-                            )
-                        } else {
-                            t(StringKeys.SESSION_RECOVERY_WAITING_NETWORK)
-                        },
-                )
             val recoveryTimeoutMs = minOf(handshakeTimeoutMs, maxOf(silenceTimeoutMs, 500L))
-            errorRecoveryManager.enqueueRetryAsync(
+            scheduleRecovery(
                 category = "circuit",
                 code = "CIRCUIT_RECOVERY",
                 description = "Re-establish simulator circuit to $ip:$port",
                 maxRetries = CIRCUIT_RECOVERY_MAX_RETRIES,
-                onAttempt = { attempt, max ->
-                    if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
-                        _recoveryState.value =
-                            SessionRecoveryState(
-                                phase = RecoveryPhase.RECONNECTING,
-                                attempts = attempt,
-                                maxRetries = max,
-                                isOnline = networkMonitor.isOnline.value,
-                                message =
-                                    t(
-                                        StringKeys.SESSION_RECONNECTING_ATTEMPT,
-                                        mapOf(
-                                            "attempt" to attempt.toString(),
-                                            "max" to max.toString(),
-                                        ),
-                                    ),
-                            )
-                    }
+                disconnectReason = { error ->
+                    "${t(StringKeys.SESSION_DISCONNECTED_NO_RESPONSE)}: ${error.message}"
                 },
-                onExhausted = { error ->
-                    if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
-                        failSessionRecovery(
-                            error,
-                            disconnectReason = "${t(StringKeys.SESSION_DISCONNECTED_NO_RESPONSE)}: ${error.message}",
-                        )
-                    }
+                recover = {
+                    enterSimulator(ip, port, seed, timeoutMs = recoveryTimeoutMs, circuitCode = code)
                 },
-            ) {
-                if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
-                enterSimulator(ip, port, seed, timeoutMs = recoveryTimeoutMs, circuitCode = code)
-                if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
-                _state.value = ConnectionState.CONNECTED
-                _recoveryState.value =
-                    SessionRecoveryState(
-                        phase = RecoveryPhase.RECOVERED,
-                        isOnline = networkMonitor.isOnline.value,
-                        message = t(StringKeys.SESSION_RECOVERED),
-                    )
-            }
+            )
         }
     }
 
