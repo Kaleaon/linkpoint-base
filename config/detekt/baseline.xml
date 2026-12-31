@@ -5573,10 +5573,6 @@
     <ID>MaxLineLength:TerrainTest.kt$TerrainTest$val lowV = TerrainComposition.compose(low, 256, p).average()</ID>
     <ID>MaxLineLength:TextureData.kt$TextureData$/** A texture ready for the GPU: RGBA8 mip levels, level 0 first, each level's first row being the *bottom* of the image (v = 0). */</ID>
     <ID>MaxLineLength:TextureData.kt$TextureFetcher$/** Start the download if it has not started. Returns false while disabled (D60.4) or while no capability is known yet. */</ID>
-    <ID>MaxLineLength:TextureData.kt$TextureOps$2 -&gt; { val g = img.data[s]; rgba[d] = g; rgba[d + 1] = g; rgba[d + 2] = g; rgba[d + 3] = img.data[s + 1] }</ID>
-    <ID>MaxLineLength:TextureData.kt$TextureOps$3 -&gt; { rgba[d] = img.data[s]; rgba[d + 1] = img.data[s + 1]; rgba[d + 2] = img.data[s + 2]; rgba[d + 3] = -1 }</ID>
-    <ID>MaxLineLength:TextureData.kt$TextureOps$else -&gt; { rgba[d] = img.data[s]; rgba[d + 1] = img.data[s + 1]; rgba[d + 2] = img.data[s + 2]; rgba[d + 3] = img.data[s + 3] }</ID>
-    <ID>MaxLineLength:TextureData.kt$TextureOps$val</ID>
     <ID>MaxLineLength:TextureEntry.kt$FaceAppearance$/** The texture-entry bump value (material byte, low 5 bits, BUMP_MASK 0x1F); any non-zero value sets the ARC bump multiplier. */</ID>
     <ID>MaxLineLength:TextureEntry.kt$FaceAppearance$/** The texture-entry shiny value (material byte, top 2 bits, SHINY_MASK 0xC0); any non-zero value sets the ARC shiny multiplier. */</ID>
     <ID>MaxLineLength:TextureEntry.kt$FaceAppearance$/** The texture-entry texgen value (media byte, bits 1-2, TEX_MAP_MASK 0x06); any non-zero value sets the ARC planar multiplier. */</ID>
@@ -5904,7 +5900,7 @@
     <ID>NestedBlockDepth:Sculpt.kt$Sculpt$fun build(image: J2kImage, sculptType: Int): MeshFace</ID>
     <ID>NestedBlockDepth:SkinningBounds.kt$SkinningBounds$fun jointExtents(faces: List&lt;MeshFace&gt;, rig: RigBinding): List&lt;Aabb?&gt;</ID>
     <ID>NestedBlockDepth:TextureData.kt$J2kHeader$fun size(b: ByteArray): Pair&lt;Int, Int&gt;?</ID>
-    <ID>NestedBlockDepth:TextureData.kt$TextureOps$fun mipChain(base: ByteArray, w: Int, h: Int): List&lt;ByteArray&gt;</ID>
+    <ID>NestedBlockDepth:TextureData.kt$TextureOps$fun mipChain( base: ByteArray, w: Int, h: Int, ): List&lt;ByteArray&gt;</ID>
     <ID>NestedBlockDepth:UrlConnectionHttpKeepAliveTest.kt$UrlConnectionHttpKeepAliveTest.KeepAliveLoopbackServer$private fun serve(socket: Socket)</ID>
     <ID>NestedBlockDepth:ViewerSession.kt$ViewerSession$private fun applyFetchReply(groups: List&lt;FetchedFolderGroup&gt;, lostOnly: Boolean)</ID>
     <ID>NestedBlockDepth:ViewerSession.kt$ViewerSession$private fun onInstantMessage(m: Incoming.InstantMessage)</ID>
