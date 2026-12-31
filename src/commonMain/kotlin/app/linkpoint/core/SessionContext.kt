@@ -352,6 +352,7 @@ internal class SessionContext(
             agentId = { selfId },
             sessionId = { if (::sessionId.isInitialized) sessionId else null },
             requestBake = { cof -> scope.launch { centralBake.requestBake(cof) } },
+            requestForcedBake = { cof -> scope.launch { centralBake.requestBake(cof, force = true) } },
         )
 
     val animationAssets: app.linkpoint.core.scene.AnimationFetcher =

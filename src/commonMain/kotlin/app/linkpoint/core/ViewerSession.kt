@@ -155,6 +155,19 @@ class ViewerSession(
     val activeConversation get() = ctx.activeConversation
     val centralBake get() = ctx.centralBake
     val ownAppearance get() = ctx.ownAppearance
+
+    /**
+     * Force an avatar texture rebake for the current COF version: asks the
+     * simulator to re-push our avatar textures (`avatartexturesrequest`)
+     * and requests a forced server bake that bypasses the COF watermark
+     * guards while preserving in-flight serialization.
+     */
+    suspend fun rebakeAvatarTextures(cofVersion: Int? = null): app.linkpoint.core.scene.BakeOutcome {
+        val resolvedCof = cofVersion ?: maxOf(ownAppearance.cofVersion, appearances.selfCofVersion ?: -1)
+        ownAppearance.sendAvatarTexturesRequest()
+        return centralBake.requestBake(resolvedCof, force = true)
+    }
+
     val animationAssets get() = ctx.animationAssets
     val materialFetcher get() = ctx.materialFetcher
     val meshFetcher get() = ctx.meshFetcher
