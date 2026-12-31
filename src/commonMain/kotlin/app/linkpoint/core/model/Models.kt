@@ -502,6 +502,7 @@ data class AvatarProfile(
     val flAbout: String = "",
     val captionIndex: Int? = null,
     val captionText: String? = null,
+    val groups: List<String> = emptyList(),
 )
 
 /**

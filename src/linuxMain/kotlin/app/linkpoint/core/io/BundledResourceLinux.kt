@@ -2,7 +2,13 @@
 
 package app.linkpoint.core.io
 
-import kotlinx.cinterop.*
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.allocArray
+import kotlinx.cinterop.convert
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.set
+import kotlinx.cinterop.toKString
 import platform.posix.readlink
 
 /**
@@ -18,17 +24,17 @@ import platform.posix.readlink
  * compile-checked with the standalone kotlinc-native at landing.
  */
 public actual fun readBundledResource(path: String): ByteArray? {
-    exeDirectory()?.let { dir ->
-        readFileBytes("$dir/resources/$path")?.let { return it }
-    }
-    return readFileBytes("resources/$path")
+    if (!isSafeBundledResourcePath(path)) return null
+    val fromExeDir = exeDirectory()?.let { dir -> readFileBytes("$dir/resources/$path") }
+    return fromExeDir ?: readFileBytes("resources/$path")
 }
 
-private fun exeDirectory(): String? = memScoped {
-    val buffer = allocArray<ByteVar>(4096)
-    val count = readlink("/proc/self/exe", buffer, 4095.convert())
-    if (count <= 0) return null
-    buffer[count.toInt()] = 0 // readlink does not null-terminate
-    val full = buffer.toKString()
-    full.substringBeforeLast('/').takeIf { it.isNotEmpty() && it != full }
-}
+private fun exeDirectory(): String? =
+    memScoped {
+        val buffer = allocArray<ByteVar>(4096)
+        val count = readlink("/proc/self/exe", buffer, 4095.convert())
+        if (count <= 0) return null
+        buffer[count.toInt()] = 0 // readlink does not null-terminate
+        val full = buffer.toKString()
+        full.substringBeforeLast('/').takeIf { it.isNotEmpty() && it != full }
+    }
