@@ -1,3 +1,5 @@
+@file:Suppress("ktlint:standard:max-line-length")
+
 package app.linkpoint.core.voice
 
 import app.linkpoint.base.Uuid
@@ -534,6 +536,79 @@ class VoiceSessionTest {
             eventually { if (controller.state.value == VoiceSessionState.CONNECTED) Unit else null }
             controller.leave()
             assertEquals(VoiceSessionState.IDLE, controller.state.value)
+            sc.cancel()
+        }
+
+    @Test fun controllerNoEngineFailurePopulatesFailureFlowsAndKeepsStateIdle() =
+        runBlocking {
+            val http = FakeHttp { _, _ -> HttpResponse(404, ByteArray(0)) }
+            val sc = scope()
+            val controller = VoiceController(http, sc) { caps }
+
+            try {
+                controller.joinLocal()
+                fail("join should have thrown without engine")
+            } catch (e: VoiceException) {
+                assertEquals(VoiceFailureCode.NO_ENGINE, e.code)
+            }
+            assertEquals(VoiceSessionState.IDLE, controller.state.value)
+            assertEquals(VoiceFailureCode.NO_ENGINE, controller.failureCode.value)
+            assertEquals(VoiceFailureCode.NO_ENGINE.stringKey, controller.failureMessage.value?.key)
+            assertEquals("No voice engine installed", controller.failureDiagnostic.value)
+            assertNotNull(controller.failure.value)
+            sc.cancel()
+        }
+
+    @Test fun controllerMirrorsFailuresAndPreservesParcelVoiceOnNullSessionEmission() =
+        runBlocking {
+            val disabledParcel =
+                parcelReply.toMutableMap().apply {
+                    this["voice_credentials"] =
+                        mapOf(
+                            "channel_uri" to "",
+                            "channel_credentials" to "",
+                            "voice_server_type" to "webrtc",
+                        )
+                }
+            var currentParcel = parcelReply
+            val http =
+                FakeHttp { url, body ->
+                    when {
+                        url == "https://sim/parcelvoice" -> ok(currentParcel)
+                        url == "https://sim/provision" && body.contains("logout") -> ok(emptyMap())
+                        url == "https://sim/provision" -> ok(answerReply)
+                        url == "https://sim/signaling" -> ok(emptyMap())
+                        else -> HttpResponse(404, ByteArray(0))
+                    }
+                }
+            val sc = scope()
+            val controller = VoiceController(http, sc) { caps }
+
+            assertNotNull(controller.refreshParcelVoice())
+            assertEquals(42, controller.parcelVoice.value?.parcelLocalId)
+
+            controller.engine = FakeEngine()
+            controller.joinMultiagent("chan-1", "cred-1")
+            eventually { if (controller.state.value == VoiceSessionState.CONNECTED) Unit else null }
+            assertEquals(42, controller.parcelVoice.value?.parcelLocalId)
+
+            currentParcel = disabledParcel
+            try {
+                controller.joinLocal()
+                fail("join should have thrown for disabled parcel")
+            } catch (e: VoiceException) {
+                assertEquals(VoiceFailureCode.PARCEL_DISABLED, e.code)
+            }
+            eventually { if (controller.state.value == VoiceSessionState.FAILED) Unit else null }
+            eventually { if (controller.failureCode.value == VoiceFailureCode.PARCEL_DISABLED) Unit else null }
+            assertEquals(VoiceFailureCode.PARCEL_DISABLED.stringKey, controller.failureMessage.value?.key)
+            assertEquals("Voice is disabled on this parcel", controller.failureDiagnostic.value)
+            assertNotNull(controller.failure.value)
+            assertEquals("", controller.parcelVoice.value?.channelUri)
+
+            controller.leave()
+            assertEquals(VoiceSessionState.IDLE, controller.state.value)
+            assertTrue(controller.participants.value.isEmpty())
             sc.cancel()
         }
 
