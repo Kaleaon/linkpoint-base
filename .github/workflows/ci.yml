@@ -127,3 +127,49 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: .\gradlew.bat :compileKotlinMingwX64 :mingwX64Test
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, ubuntu, cross-os]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required CI job outcomes
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          RUN_NATIVE: ${{ needs.changes.outputs.run_native }}
+          UBUNTU_RESULT: ${{ needs.ubuntu.result }}
+          CROSS_OS_RESULT: ${{ needs.cross-os.result }}
+        run: |
+          set -euo pipefail
+
+          echo "changes=${CHANGES_RESULT}"
+          echo "run_native=${RUN_NATIVE}"
+          echo "ubuntu=${UBUNTU_RESULT}"
+          echo "cross-os=${CROSS_OS_RESULT}"
+
+          if [ "${CHANGES_RESULT}" != "success" ]; then
+            echo "::error::Detect Native & Build Changes job did not succeed (${CHANGES_RESULT})." >&2
+            exit 1
+          fi
+
+          if [ "${UBUNTU_RESULT}" != "success" ]; then
+            echo "::error::Ubuntu (JVM, Android, Linux) job did not succeed (${UBUNTU_RESULT})." >&2
+            exit 1
+          fi
+
+          if [ "${RUN_NATIVE}" = "true" ]; then
+            if [ "${CROSS_OS_RESULT}" != "success" ]; then
+              echo "::error::Cross-OS jobs (macOS and Windows) were required (run_native=true) but did not succeed (${CROSS_OS_RESULT})." >&2
+              exit 1
+            fi
+          else
+            if [ "${CROSS_OS_RESULT}" != "skipped" ] && [ "${CROSS_OS_RESULT}" != "success" ]; then
+              echo "::error::Cross-OS jobs had unexpected status (${CROSS_OS_RESULT}) when run_native=${RUN_NATIVE}." >&2
+              exit 1
+            fi
+          fi
+
+          echo "CI Gate passed."

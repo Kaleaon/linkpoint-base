@@ -4,6 +4,7 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.i18n.LocalizedMessage
 import app.linkpoint.core.i18n.StringKeys
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -303,11 +304,21 @@ internal class MutableVoiceChannelState : VoiceChannelState {
         )
     }
 
+    fun copyFailureStateFrom(source: VoiceChannelState) {
+        _state.value = source.state.value
+        _failure.value = source.failure.value
+        _failureCode.value = source.failureCode.value
+        _failureMessage.value = source.failureMessage.value
+        _failureDiagnostic.value = source.failureDiagnostic.value
+    }
+
     fun mirrorFrom(
         source: VoiceChannelState,
         scope: CoroutineScope,
+        onEvent: (VoiceEvent) -> Unit = {},
+        extraCollectors: CoroutineScope.() -> Unit = {},
     ): Job =
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             launch { source.state.collect { _state.value = it } }
             launch { source.failure.collect { _failure.value = it } }
             launch { source.failureCode.collect { _failureCode.value = it } }
@@ -315,7 +326,13 @@ internal class MutableVoiceChannelState : VoiceChannelState {
             launch { source.failureDiagnostic.collect { _failureDiagnostic.value = it } }
             launch { source.participants.collect { _participants.value = it } }
             launch { source.parcelVoice.collect { if (it != null) _parcelVoice.value = it } }
-            launch { source.events.collect { _events.tryEmit(it) } }
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                source.events.collect { event ->
+                    onEvent(event)
+                    _events.tryEmit(event)
+                }
+            }
+            extraCollectors()
         }
 
     fun resetAfterLeave() {

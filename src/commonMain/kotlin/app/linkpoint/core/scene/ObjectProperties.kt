@@ -4,17 +4,17 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.concurrent.SynchronizedMap
 
 /**
- * One object's extended properties (design §14 U-51): the answer to
- * a RequestObjectPropertiesFamily, field for field as
- * [app.linkpoint.core.net.Incoming.ObjectPropertiesFamily] decodes
- * it. This is what Area Search filters on — name, owner,
- * description — because [SimObject] carries none of those. There
- * is no creator field: the reply has no CreatorID, so a creator
- * column is out of scope for the core (the shell shows it only if
- * some other source provides it). Masks are the permission-mask U32s
- * widened to Long unsigned; [saleType] is the template's SaleType U8
- * (0 = not for sale); [requestFlags] is the value the request
- * carried, echoed back by the simulator.
+ * One object's extended properties (design §14 U-51): the shared
+ * model carried by [app.linkpoint.core.net.Incoming.ObjectPropertiesFamily]
+ * and stored in [ObjectPropertiesStore] as the answer to a
+ * RequestObjectPropertiesFamily. This is what Area Search filters
+ * on — name, owner, description — because [SimObject] carries none
+ * of those. There is no creator field: the reply has no CreatorID,
+ * so a creator column is out of scope for the core (the shell shows
+ * it only if some other source provides it). Masks are the
+ * permission-mask U32s widened to Long unsigned; [saleType] is the
+ * template's SaleType U8 (0 = not for sale); [requestFlags] is the
+ * value the request carried, echoed back by the simulator.
  */
 data class ObjectProperties(
     val fullId: Uuid,

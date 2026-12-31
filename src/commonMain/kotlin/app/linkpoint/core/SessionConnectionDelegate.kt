@@ -38,23 +38,23 @@ import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.model.MediaPlayback
 import app.linkpoint.core.model.RecoveryPhase
 import app.linkpoint.core.model.SessionRecoveryState
-import app.linkpoint.core.model.TeleportPhase
-import app.linkpoint.core.model.TeleportSessionState
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.net.AgentControl
 import app.linkpoint.core.net.Caps
+import app.linkpoint.core.net.Circuit
 import app.linkpoint.core.net.DiagnosticError
 import app.linkpoint.core.net.ErrorRecoveryManager
 import app.linkpoint.core.net.EventQueue
 import app.linkpoint.core.net.EventQueueExit
 import app.linkpoint.core.net.HttpException
-import app.linkpoint.core.net.MapBlockInfo
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Msg
-import app.linkpoint.core.net.Outgoing
+import app.linkpoint.core.net.Received
 import app.linkpoint.core.render.AvatarRenderInfoClient
 import app.linkpoint.core.render.AvatarRenderInfoLoop
 import app.linkpoint.core.render.RenderInfoRegionReport
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -66,7 +66,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -74,6 +73,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal const val MAX_HANDSHAKE_BUFFER_PACKETS = 512
 
 internal class SessionConnectionDelegate(
     private val ctx: SessionContext,
@@ -139,6 +140,7 @@ internal class SessionConnectionDelegate(
             _groups.value = emptyList()
             groupStore.clear()
             muteStore.clear()
+            dispatch.resetMuteListRetryState()
             nameStore.clear()
             directoryStore.clear()
             conversationStore.clear()
@@ -243,142 +245,6 @@ internal class SessionConnectionDelegate(
         }
     }
 
-    internal fun sendTeleportRequest(msg: Outgoing) {
-        with(ctx) {
-            setMovement(0, 0, 0, fly = false)
-            lastTeleportRequest = msg
-            teleportRetriesLeft = 1
-            teleportAskedAt = clock()
-            circuit?.send(msg)
-        }
-    }
-
-    fun startTeleportSession(destination: String): TeleportSessionState {
-        return with(ctx) {
-            // U-66 (D66.1): a teleport ends Director playback — positions are
-            // global, and the camera returns to its pre-play view.
-            directorPoser.endDirectorPlayback()
-            val state =
-                TeleportSessionState(
-                    active = true,
-                    destination = destination,
-                    phase = TeleportPhase.INITIATING,
-                    stepPercent = 15,
-                    statusText = t(StringKeys.SESSION_TELEPORT_RESOLVING, mapOf("destination" to destination)),
-                    startedAt = clock(),
-                )
-            _teleportSession.value = state
-            return state
-        }
-    }
-
-    fun updateTeleportProgress(
-        phase: TeleportPhase,
-        stepPercent: Int,
-        statusText: String,
-        regionName: String? = null,
-    ) {
-        with(ctx) {
-            val cur = _teleportSession.value
-            val validPercent = stepPercent.coerceIn(0, 100)
-            _teleportSession.value =
-                if (cur == null) {
-                    TeleportSessionState(
-                        active = true,
-                        destination = regionName ?: t(StringKeys.SESSION_TELEPORT_DESTINATION),
-                        regionName = regionName,
-                        phase = phase,
-                        stepPercent = validPercent,
-                        statusText = statusText,
-                        startedAt = clock(),
-                    )
-                } else {
-                    cur.copy(
-                        phase = phase,
-                        stepPercent = validPercent,
-                        statusText = statusText.ifBlank { cur.statusText },
-                        regionName = regionName ?: cur.regionName,
-                    )
-                }
-        }
-    }
-
-    fun failTeleportSession(reason: String) {
-        with(ctx) {
-            val cur = _teleportSession.value
-            _teleportSession.value =
-                if (cur == null) {
-                    TeleportSessionState(
-                        active = true,
-                        destination = t(StringKeys.SESSION_TELEPORT_DESTINATION),
-                        phase = TeleportPhase.FAILED,
-                        stepPercent = 0,
-                        statusText = t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to reason)),
-                        error = reason,
-                        startedAt = clock(),
-                    )
-                } else {
-                    cur.copy(
-                        phase = TeleportPhase.FAILED,
-                        statusText = t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to reason)),
-                        error = reason,
-                    )
-                }
-        }
-    }
-
-    fun completeTeleportSession(regionName: String? = null) {
-        with(ctx) {
-            val cur = _teleportSession.value ?: return
-            _teleportSession.value =
-                cur.copy(
-                    phase = TeleportPhase.COMPLETED,
-                    stepPercent = 100,
-                    statusText = t(StringKeys.SESSION_TELEPORT_ARRIVED),
-                    regionName = regionName ?: cur.regionName,
-                    completedAt = clock(),
-                )
-            scope.launch {
-                delay(500)
-                _teleportSession.value = null
-            }
-        }
-    }
-
-    fun cancelTeleportSession() {
-        with(ctx) {
-            teleportAskedAt = 0
-            lastTeleportRequest = null
-            awaitingRetryStart = false
-            _teleportSession.value = null
-        }
-    }
-
-    fun retryTeleport() {
-        with(ctx) {
-            val current = _teleportSession.value
-            val dest = current?.destination ?: return
-            startTeleportSession(dest)
-            val lastReq = lastTeleportRequest
-            if (dest.equals("home", ignoreCase = true)) {
-                teleportHome()
-            } else if (lastReq != null) {
-                scope.launch {
-                    settleChildren()
-                    sendTeleportRequest(lastReq)
-                }
-            } else {
-                scope.launch {
-                    try {
-                        teleport(dest)
-                    } catch (e: Exception) {
-                        failTeleportSession(e.message ?: "Teleport failed")
-                    }
-                }
-            }
-        }
-    }
-
     internal fun enableChild(
         ip: String,
         port: Int,
@@ -459,6 +325,31 @@ internal class SessionConnectionDelegate(
         }
     }
 
+    private fun attachLostListener(target: Circuit): Job =
+        with(ctx) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                target.lost.collect {
+                    if (it == Msg.UseCircuitCode && !teleport.hasPendingAutoRetry) {
+                        _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CIRCUIT_NO_ANSWER)))
+                    }
+                }
+            }
+        }
+
+    private fun clearRegionWorldState() {
+        with(ctx) {
+            economyRender.cancelComplexityWorker()
+            scene.clear()
+            particleScene.clear()
+            grassScene.clear()
+            heightmap.clear()
+            _nearby.value = emptyList()
+            _parcel.value = null
+            _parcelMedia.value = null
+            _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
+        }
+    }
+
     internal suspend fun enterSimulator(
         ip: String,
         port: Int,
@@ -471,69 +362,93 @@ internal class SessionConnectionDelegate(
             val code = circuitCode
             val previous = circuit
             val previousJobs = circuitJobs
-            // Stop listening to the old simulator and forget its region *before* the new circuit starts: the new
-            // simulator begins streaming terrain and objects as soon as it accepts us, and those must not be wiped.
+            val previousRegion = _region.value
+            // Stop listening to the old simulator during the handshake attempt, but keep its
+            // world state intact until AgentMovementComplete succeeds so a timeout rolls back cleanly.
             previousJobs.forEach { it.cancel() }
-            economyRender.cancelComplexityWorker()
-            scene.clear()
-            particleScene.clear()
-            grassScene.clear()
-            heightmap.clear()
-            _nearby.value = emptyList()
-            _parcel.value = null
-            _parcelMedia.value = null
-            _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
-
-            if (initialPosition != null) {
-                _region.update { it?.copy(position = initialPosition) }
-            }
 
             // A neighbour we already hold a circuit to is promoted: it has seen UseCircuitCode, so only the movement completes.
             val promoted = children.remove("$ip:$port")
             promoted?.job?.cancel()
             val fresh = promoted?.circuit ?: circuitFactory(scope, ip, port)
-            val done = CompletableDeferred<Unit>()
-            movementDone = done
+            val handshakeReady = CompletableDeferred<Unit>()
+            val stagingLock = SynchronizedObject()
+            val bufferedPackets = ArrayDeque<Received>()
+            var handshakeComplete = false
+            movementDone = null
             circuitJobs = mutableListOf()
             circuit = fresh
             // UNDISPATCHED: the flows do not replay, so we must be subscribed before the first packet can arrive.
-            // The subscription therefore has to be registered BEFORE start():
-            // the receive loop runs on its own dispatcher and can process a
-            // queued datagram (a fast local simulator's movement completion)
-            // in the gap, emitting it to nobody.
-            circuitJobs +=
-                scope.launch(start = CoroutineStart.UNDISPATCHED) { fresh.messages.collect { dispatch.onMessage(it) } }
-            if (promoted == null) fresh.start()
+            // Process RegionHandshake and AgentMovementComplete immediately; buffer all other packets
+            // until AgentMovementComplete clears the previous region's state and replays them.
             circuitJobs +=
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    fresh.lost.collect {
-                        if (it == Msg.UseCircuitCode &&
-                            !(lastTeleportRequest != null && teleportRetriesLeft > 0)
-                        ) {
-                            _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CIRCUIT_NO_ANSWER)))
+                    fresh.messages.collect { rx ->
+                        if (!handshakeComplete) {
+                            when (rx.id) {
+                                Msg.RegionHandshake -> dispatch.onMessage(rx)
+                                Msg.AgentMovementComplete -> {
+                                    clearRegionWorldState()
+                                    if (initialPosition != null) {
+                                        _region.update { it?.copy(position = initialPosition) }
+                                    }
+                                    val toReplay =
+                                        synchronized(stagingLock) {
+                                            handshakeComplete = true
+                                            val snapshot = bufferedPackets.toList()
+                                            bufferedPackets.clear()
+                                            snapshot
+                                        }
+                                    dispatch.onMessage(rx)
+                                    for (buffered in toReplay) {
+                                        dispatch.onMessage(buffered)
+                                    }
+                                    handshakeReady.complete(Unit)
+                                }
+                                else -> {
+                                    val wasBuffered =
+                                        synchronized(stagingLock) {
+                                            if (handshakeComplete) {
+                                                false
+                                            } else {
+                                                if (bufferedPackets.size >= MAX_HANDSHAKE_BUFFER_PACKETS) {
+                                                    bufferedPackets.removeFirst()
+                                                }
+                                                bufferedPackets.addLast(rx)
+                                                true
+                                            }
+                                        }
+                                    if (!wasBuffered) dispatch.onMessage(rx)
+                                }
+                            }
+                        } else {
+                            dispatch.onMessage(rx)
                         }
                     }
                 }
+            if (promoted == null) fresh.start()
+            circuitJobs += attachLostListener(fresh)
             // The region handshake may already have arrived while this simulator was only a neighbour: process it now.
             promoted?.handshake?.let { dispatch.onMessage(it) }
             if (promoted == null) fresh.send(Messages.useCircuitCode(code, sessionId, agentId))
             fresh.send(Messages.completeAgentMovement(agentId, sessionId, code))
             sendAgentUpdate()
             try {
-                withTimeout(timeoutMs) { done.await() }
+                withTimeout(timeoutMs) { handshakeReady.await() }
             } catch (e: TimeoutCancellationException) {
                 fresh.close()
                 circuitJobs.forEach { it.cancel() }
+                synchronized(stagingLock) { bufferedPackets.clear() }
+                _region.value = previousRegion
                 // Go back to listening to the old simulator, if there was one.
                 circuit = previous
                 circuitJobs =
-                    if (previous !=
-                        null
-                    ) {
+                    if (previous != null) {
                         mutableListOf(
                             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                 previous.messages.collect { dispatch.onMessage(it) }
                             },
+                            attachLostListener(previous),
                         )
                     } else {
                         mutableListOf()
@@ -548,7 +463,7 @@ internal class SessionConnectionDelegate(
             currentCircuitCode = code
             currentSeedCapability = seedCapability
             consecutiveEventQueueRecoveries = 0
-            teleportAskedAt = 0
+            teleport.onSimulatorEntered()
             arrivedAt = clock()
             // Teleport / region change (llagent.cpp:5719): re-assert the Always animations in full.
             areaSearch.reassertAlwaysAnimations()
@@ -963,48 +878,6 @@ internal class SessionConnectionDelegate(
         }
     }
 
-    suspend fun teleport(
-        regionName: String,
-        x: Float = 128f,
-        y: Float = 128f,
-        z: Float = 30f,
-    ) {
-        with(ctx) {
-            requireConnected()
-            startTeleportSession(regionName.trim())
-            val wait = CompletableDeferred<List<MapBlockInfo>>().also { mapReply = it }
-            circuit!!.send(Messages.mapNameRequest(agentId, sessionId, regionName.trim()))
-            val blocks =
-                try {
-                    withTimeoutOrNull(15_000) { wait.await() }
-                        ?: throw HttpException("The grid did not answer the region lookup")
-                } catch (e: Exception) {
-                    failTeleportSession(e.message ?: "The grid did not answer the region lookup")
-                    throw e
-                }
-            val block = blocks.firstOrNull { it.name.equals(regionName.trim(), true) }
-            if (block == null) {
-                val err = IllegalArgumentException("No region named \"$regionName\"")
-                failTeleportSession(err.message ?: "No region named \"$regionName\"")
-                throw err
-            }
-            val handle = ((block.x * 256L) shl 32) or (block.y * 256L)
-            settleChildren()
-            sendTeleportRequest(Messages.teleportLocationRequest(agentId, sessionId, handle, x, y, z))
-        }
-    }
-
-    fun teleportHome() {
-        with(ctx) {
-            requireConnected()
-            startTeleportSession("Home")
-            scope.launch {
-                settleChildren()
-                sendTeleportRequest(Messages.teleportHome(agentId, sessionId))
-            }
-        }
-    }
-
     suspend fun logout() {
         with(ctx) {
             if (_state.value == ConnectionState.DISCONNECTED) return
@@ -1065,6 +938,7 @@ internal class SessionConnectionDelegate(
                 app.linkpoint.core.scene.DirectorPlaybackState.IDLE
             chatHistoryRefreshJobs.values.forEach { it.cancel() }
             chatHistoryRefreshJobs.clear()
+            dispatch.resetMuteListRetryState()
             capsJob?.cancel()
             eventQueueJob?.cancel()
             circuitJobs.forEach { it.cancel() }
@@ -1074,8 +948,7 @@ internal class SessionConnectionDelegate(
             circuit = null
             closeChildren()
             _nearby.value = emptyList()
-            _teleportSession.value = null
-            lastTeleportRequest = null
+            teleport.resetOnTeardown()
             _state.value = ConnectionState.DISCONNECTED
         }
     }

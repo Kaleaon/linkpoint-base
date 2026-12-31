@@ -1,11 +1,10 @@
 package app.linkpoint.core.scene
-import kotlin.concurrent.Volatile
-
-import app.linkpoint.core.net.Http
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.net.Http
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.concurrent.Volatile
 
 /**
  * The app-facing central-bake surface of a [app.linkpoint.core.ViewerSession]:
@@ -71,6 +70,7 @@ class BakeController(
     private var requestInFlight: Boolean = false
 
     private val _lastOutcome = MutableStateFlow<BakeOutcome?>(null)
+
     /** The most recent bake outcome, for UI observation. */
     val lastOutcome: StateFlow<BakeOutcome?> = _lastOutcome
 
@@ -79,10 +79,16 @@ class BakeController(
     /**
      * One bake attempt: guards, one POST, outcome classification. The
      * retry loop ([requestBake]) is built on the same attempt; apps that
-     * manage their own retry timing call this.
+     * manage their own retry timing call this. When [force] is true, the
+     * [BakeOutcome.AlreadyCurrent] and [BakeOutcome.AlreadyRequested] COF
+     * watermark guards are bypassed while `UnknownCofVersion`,
+     * `NotSupported`, and `NoCapability` remain enforced.
      */
-    suspend fun requestBakeOnce(cofVersion: Int): BakeOutcome {
-        val outcome = attempt(cofVersion, checkAlreadyRequested = true)
+    suspend fun requestBakeOnce(
+        cofVersion: Int,
+        force: Boolean = false,
+    ): BakeOutcome {
+        val outcome = attempt(cofVersion, checkAlreadyRequested = !force, force = force)
         _lastOutcome.value = outcome
         return outcome
     }
@@ -95,68 +101,104 @@ class BakeController(
      * [BakeRetryPolicy.MAX_TRANSPORT_FAILURES] attempts. The COF guards
      * re-run on every iteration (the version is re-read each time, as in
      * the viewer — an appearance landing mid-loop ends it as
-     * [BakeOutcome.AlreadyCurrent]). Exits without a bake release the
-     * requested watermark (see the class doc).
+     * [BakeOutcome.AlreadyCurrent], unless [force] is true). Exits
+     * without a bake release the requested watermark (see the class doc).
+     *
+     * When [force] is true, the COF watermark checks are bypassed so a
+     * resident can trigger a fresh server bake for the current COF
+     * version, while [requestInFlight] serialization remains active.
      */
-    suspend fun requestBake(cofVersion: Int): BakeOutcome {
+    suspend fun requestBake(
+        cofVersion: Int,
+        force: Boolean = false,
+    ): BakeOutcome {
         if (requestInFlight) {
             val outcome = BakeOutcome.AlreadyRequested
             _lastOutcome.value = outcome
             return outcome
         }
         requestInFlight = true
-        try {
-            var bakeRetries = 0
-            var transportFailures = 0
-            while (true) {
-                val outcome = attempt(cofVersion, checkAlreadyRequested = false)
-                _lastOutcome.value = outcome
-                when (outcome) {
-                    is BakeOutcome.NotBakedYet, is BakeOutcome.ExpectedMismatch -> {
-                        if (bakeRetries >= BakeRetryPolicy.MAX_BAKE_RETRIES) {
-                            releaseWatermark(cofVersion)
-                            return outcome
-                        }
-                        bakeRetries++
-                        delay(BakeRetryPolicy.delayMillis(bakeRetries))
-                    }
-                    is BakeOutcome.Failed -> {
-                        if (!outcome.transport) {
-                            releaseWatermark(cofVersion)
-                            return outcome
-                        }
-                        transportFailures++
-                        if (transportFailures >= BakeRetryPolicy.MAX_TRANSPORT_FAILURES) {
-                            releaseWatermark(cofVersion)
-                            return outcome
-                        }
-                        delay(BakeRetryPolicy.delayMillis(transportFailures))
-                    }
-                    else -> return outcome
-                }
-            }
+        return try {
+            runBakeLoop(cofVersion, force)
         } finally {
             requestInFlight = false
         }
+    }
+
+    private suspend fun runBakeLoop(
+        cofVersion: Int,
+        force: Boolean,
+    ): BakeOutcome {
+        var bakeRetries = 0
+        var transportFailures = 0
+        var finalOutcome: BakeOutcome? = null
+        while (finalOutcome == null) {
+            val outcome = attempt(cofVersion, checkAlreadyRequested = false, force = force)
+            _lastOutcome.value = outcome
+            when (outcome) {
+                is BakeOutcome.NotBakedYet, is BakeOutcome.ExpectedMismatch -> {
+                    if (bakeRetries >= BakeRetryPolicy.MAX_BAKE_RETRIES) {
+                        releaseWatermark(cofVersion)
+                        finalOutcome = outcome
+                    } else {
+                        bakeRetries++
+                        delay(BakeRetryPolicy.delayMillis(bakeRetries))
+                    }
+                }
+                is BakeOutcome.Failed -> {
+                    if (!outcome.transport || transportFailures + 1 >= BakeRetryPolicy.MAX_TRANSPORT_FAILURES) {
+                        releaseWatermark(cofVersion)
+                        finalOutcome = outcome
+                    } else {
+                        transportFailures++
+                        delay(BakeRetryPolicy.delayMillis(transportFailures))
+                    }
+                }
+                else -> finalOutcome = outcome
+            }
+        }
+        return finalOutcome
     }
 
     private fun releaseWatermark(cofVersion: Int) {
         if (lastRequestedCof == cofVersion) lastRequestedCof = -1
     }
 
-    private suspend fun attempt(cofVersion: Int, checkAlreadyRequested: Boolean): BakeOutcome {
-        if (cofVersion < 0) return BakeOutcome.UnknownCofVersion
-        if (centralBakeVersion == 0) return BakeOutcome.NotSupported
-        if (lastReceivedCof() >= cofVersion) return BakeOutcome.AlreadyCurrent
-        if (checkAlreadyRequested && lastRequestedCof >= cofVersion) return BakeOutcome.AlreadyRequested
+    private suspend fun attempt(
+        cofVersion: Int,
+        checkAlreadyRequested: Boolean,
+        force: Boolean = false,
+    ): BakeOutcome {
+        val guardOutcome =
+            when {
+                cofVersion < 0 -> BakeOutcome.UnknownCofVersion
+                centralBakeVersion == 0 -> BakeOutcome.NotSupported
+                !force && lastReceivedCof() >= cofVersion -> BakeOutcome.AlreadyCurrent
+                !force && checkAlreadyRequested && lastRequestedCof >= cofVersion -> BakeOutcome.AlreadyRequested
+                else -> null
+            }
         val cap = capabilities()["UpdateAvatarAppearance"]?.takeIf { it.isNotBlank() }
-            ?: return BakeOutcome.NoCapability
+        return when {
+            guardOutcome != null -> guardOutcome
+            cap == null -> BakeOutcome.NoCapability
+            else -> executeBakePost(cap, cofVersion)
+        }
+    }
+
+    private suspend fun executeBakePost(
+        cap: String,
+        cofVersion: Int,
+    ): BakeOutcome {
         lastRequestedCof = maxOf(lastRequestedCof, cofVersion)
         return when (val reply = bake.requestBake(cap, cofVersion)) {
             is BakeReply.Success ->
                 if (reply.hasServerBakes()) {
                     lastBakeReplyCof = maxOf(lastBakeReplyCof, reply.cofVersion)
-                    BakeOutcome.Baked(reply.visualParams, AppearanceTextures.fromFaceList(reply.textures), reply.cofVersion)
+                    BakeOutcome.Baked(
+                        reply.visualParams,
+                        AppearanceTextures.fromFaceList(reply.textures),
+                        reply.cofVersion,
+                    )
                 } else {
                     BakeOutcome.NotBakedYet(reply.cofVersion)
                 }
@@ -179,7 +221,11 @@ class BakeController(
      * viewer's `LLVOAvatar::getImageURL`, fetched as a server-bake
      * texture. Null while [appearanceServiceUrl] is unset.
      */
-    fun bakedTextureUrl(agentId: Uuid, defaultImageName: String, textureId: Uuid): String? {
+    fun bakedTextureUrl(
+        agentId: Uuid,
+        defaultImageName: String,
+        textureId: Uuid,
+    ): String? {
         val base = appearanceServiceUrl?.takeIf { it.isNotBlank() } ?: return null
         val root = if (base.endsWith("/")) base else "$base/"
         return "${root}texture/$agentId/$defaultImageName/$textureId"

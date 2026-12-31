@@ -2,8 +2,11 @@ package app.linkpoint.core.voice
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.Http
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -78,13 +81,38 @@ class VoiceController private constructor(
     /** Whether the active channel is the spatial (proximal) one — set at join (U-62: moderation is spatial-only). */
     val isSpatialChannel: StateFlow<Boolean> = _isSpatialChannel
 
+    private val _microphoneMuted = MutableStateFlow(false)
+
+    /** Whether the local microphone is currently muted (reactive state for UI shells). */
+    val microphoneMutedFlow: StateFlow<Boolean> = _microphoneMuted
+
+    val microphoneMuted: Boolean
+        get() = _microphoneMuted.value
+
     @Volatile
     private var session: VoiceChannelSession? = null
     private var mirrorJob: Job? = null
 
     @Volatile
-    var microphoneMuted: Boolean = false
-        private set
+    private var spatialVoiceIntent: Boolean = false
+
+    @Volatile
+    private var spatialPrimary: Boolean = true
+
+    @Volatile
+    private var lastSpec: VoiceChannelSpec? = null
+
+    @Volatile
+    private var lastPrimary: Boolean = true
+
+    @Volatile
+    private var cachedIceServers: List<IceServerConfig> = emptyList()
+
+    @Volatile
+    private var reconnectJob: Job? = null
+
+    internal var reconnectBackoffMs: List<Long> = DEFAULT_RECONNECT_BACKOFF_MS
+    internal var trickleFlushIntervalMs: Long = VoiceChannelSession.TRICKLE_FLUSH_INTERVAL_MS
 
     // ------------------------------------------------------------------
     // Region lifecycle (driven by ViewerSession)
@@ -94,6 +122,8 @@ class VoiceController private constructor(
      * Apply the region's SimulatorFeatures voice gate. Called on every
      * region entry; entering a region first leaves the previous region's
      * session and resets the gate to Unknown until the new region answers.
+     * If spatial voice was active prior to the region transition, rejoins
+     * automatically once the new region resolves to [VoiceAvailability.WebRtc].
      *
      * When [featuresKnown] is true, [prefetchedFeatures] is used directly
      * (including null when the region omitted SimulatorFeatures or the
@@ -105,7 +135,10 @@ class VoiceController private constructor(
         prefetchedFeatures: Map<String, Any?>? = null,
         featuresKnown: Boolean = prefetchedFeatures != null,
     ) {
-        leave()
+        cancelReconnectAndJoin()
+        val shouldRejoinSpatial = spatialVoiceIntent
+        val rejoinPrimary = spatialPrimary
+        leaveSession()
         _availability.value = VoiceAvailability.Unknown
         channelState.setParcelVoice(null)
         val features =
@@ -115,7 +148,7 @@ class VoiceController private constructor(
                 else ->
                     try {
                         signaling.simulatorFeatures(seedUrl)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
+                    } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
                         null
@@ -124,13 +157,29 @@ class VoiceController private constructor(
         if (features != null) {
             _availability.value = VoiceAvailability.fromFeatures(features)
         }
+        if (shouldRejoinSpatial && engine != null && _availability.value == VoiceAvailability.WebRtc) {
+            try {
+                joinInternal(VoiceChannelSpec.Local(), rejoinPrimary, cancelReconnect = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: VoiceException) {
+                // Parcel refusals or region failures are already surfaced through failure flows.
+            } catch (_: Exception) {
+                // Unexpected failure is already mirrored to failure flows.
+            }
+        }
     }
 
     /** The session is going away entirely (logout / disconnect). Fire-and-forget teardown. */
     fun onDisconnected() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        spatialVoiceIntent = false
+        lastSpec = null
+        cachedIceServers = emptyList()
         scope.launch {
             try {
-                leave()
+                leaveSession()
             } catch (e: Exception) {
                 // already tearing down
             }
@@ -143,7 +192,10 @@ class VoiceController private constructor(
     // App-facing API
     // ------------------------------------------------------------------
 
-    /** Ask the current parcel about its voice channel without joining. Null when the cap is absent or does not answer. */
+    /**
+     * Ask the current parcel about its voice channel without joining.
+     * Null when the cap is absent or does not answer.
+     */
     suspend fun refreshParcelVoice(): ParcelVoiceInfo? {
         val cap = capabilities()["ParcelVoiceInfoRequest"] ?: return null
         val info = signaling.parcelVoiceInfo(cap)
@@ -167,6 +219,17 @@ class VoiceController private constructor(
         spec: VoiceChannelSpec,
         primary: Boolean = true,
     ) {
+        joinInternal(spec, primary, cancelReconnect = true)
+    }
+
+    private suspend fun joinInternal(
+        spec: VoiceChannelSpec,
+        primary: Boolean,
+        cancelReconnect: Boolean,
+    ) {
+        if (cancelReconnect) {
+            cancelReconnectAndJoin()
+        }
         val eng =
             engine ?: run {
                 val ex =
@@ -178,7 +241,12 @@ class VoiceController private constructor(
                 channelState.recordFailure(ex, language(), markFailed = false)
                 throw ex
             }
-        leave()
+        leaveSession()
+        if (spec !is VoiceChannelSpec.Local) {
+            spatialVoiceIntent = false
+        }
+        lastSpec = spec
+        lastPrimary = primary
         _isSpatialChannel.value = spec is VoiceChannelSpec.Local
         val s =
             VoiceChannelSession(
@@ -187,24 +255,71 @@ class VoiceController private constructor(
                 engine = eng,
                 parentScope = scope,
                 gridKey = { gridKey },
+                trickleFlushIntervalMs = trickleFlushIntervalMs,
                 localAgentId = localAgentId,
                 voiceProcessingSettings = voiceProcessingSettings,
                 language = language,
+                initialIceServers = cachedIceServers,
             )
         session = s
-        mirrorJob = channelState.mirrorFrom(s, scope)
-        s.setMicrophoneEnabled(!microphoneMuted)
+        mirrorJob = attachSessionMirrors(s)
+        s.setMicrophoneEnabled(!_microphoneMuted.value)
         try {
             s.join(spec, primary, _availability.value)
+            val provisioned = s.provisionedIceServers.value
+            if (provisioned.isNotEmpty()) {
+                cachedIceServers = provisioned
+            }
+            if (spec is VoiceChannelSpec.Local) {
+                spatialVoiceIntent = true
+                spatialPrimary = primary
+            }
         } catch (e: Exception) {
+            channelState.copyFailureStateFrom(s)
             // The session object stays reachable through the flows so the
             // app can read the failure; a later join replaces it.
             throw e
         }
     }
 
+    private fun attachSessionMirrors(s: VoiceChannelSession): Job =
+        channelState.mirrorFrom(
+            source = s,
+            scope = scope,
+            onEvent = { event ->
+                when (event) {
+                    is VoiceEvent.SelfModeratorMuted -> {
+                        if (event.muted) {
+                            _microphoneMuted.value = true
+                        }
+                    }
+                    is VoiceEvent.IceConnectionFailed,
+                    is VoiceEvent.TrickleFailed,
+                    -> {
+                        scheduleReconnect(s)
+                    }
+                }
+            },
+            extraCollectors = {
+                launch {
+                    s.provisionedIceServers.collect { servers ->
+                        if (servers.isNotEmpty()) {
+                            cachedIceServers = servers
+                        }
+                    }
+                }
+            },
+        )
+
     /** Leave the active channel, if any. Idempotent. */
     suspend fun leave() {
+        cancelReconnectAndJoin()
+        spatialVoiceIntent = false
+        lastSpec = null
+        leaveSession()
+    }
+
+    private suspend fun leaveSession() {
         val s = session ?: return
         session = null
         _isSpatialChannel.value = false
@@ -214,13 +329,64 @@ class VoiceController private constructor(
         channelState.resetAfterLeave()
     }
 
+    private suspend fun cancelReconnectAndJoin() {
+        val job = reconnectJob
+        reconnectJob = null
+        job?.cancelAndJoin()
+    }
+
+    private fun scheduleReconnect(triggeringSession: VoiceChannelSession) {
+        val spec = lastSpec ?: return
+        val canSchedule = session === triggeringSession && reconnectJob?.isActive != true && engine != null
+        if (!canSchedule) return
+        val primary = lastPrimary
+        var launchedJob: Job? = null
+        launchedJob =
+            scope.launch {
+                try {
+                    for (delayMs in reconnectBackoffMs) {
+                        delay(delayMs)
+                        if (engine == null) return@launch
+                        try {
+                            joinInternal(spec, primary, cancelReconnect = false)
+                            return@launch
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: VoiceException) {
+                            if (isNonRecoverableFailure(e.code)) {
+                                return@launch
+                            }
+                        } catch (_: Exception) {
+                            // Transient failure; proceed to next backoff attempt.
+                        }
+                    }
+                } finally {
+                    if (reconnectJob === launchedJob) {
+                        reconnectJob = null
+                    }
+                }
+            }
+        reconnectJob = launchedJob
+    }
+
+    private fun isNonRecoverableFailure(code: VoiceFailureCode): Boolean =
+        when (code) {
+            VoiceFailureCode.PARCEL_DISABLED,
+            VoiceFailureCode.PARCEL_UNSUPPORTED,
+            VoiceFailureCode.UNAVAILABLE,
+            VoiceFailureCode.NO_ENGINE,
+            VoiceFailureCode.NOT_AVAILABLE_IN_REGION,
+            -> true
+            else -> false
+        }
+
     /** Swap which channel is primary (region crossings): a frame, not a renegotiation. */
     fun setPrimary(primary: Boolean) {
         session?.setPrimary(primary)
     }
 
     fun setMicrophoneMuted(muted: Boolean) {
-        microphoneMuted = muted
+        _microphoneMuted.value = muted
         session?.setMicrophoneEnabled(!muted)
     }
 
@@ -272,5 +438,10 @@ class VoiceController private constructor(
         lh: SlData.Heading,
     ) {
         session?.updateSpatial(sp, sh, lp, lh)
+    }
+
+    companion object {
+        /** Exponential backoff delays (1s, 2s, 4s) for bounded ICE/trickle reconnect attempts. */
+        val DEFAULT_RECONNECT_BACKOFF_MS: List<Long> = listOf(1_000L, 2_000L, 4_000L)
     }
 }
