@@ -131,11 +131,29 @@ On non-Windows hosts, you can still cross-compile `commonMain`, `nativeMain`, an
 
 ## CI Tiers & Pull Requests
 
+- **`main` is pull-request-only**: Direct pushes, force pushes, and branch deletion on `main` are blocked by the versioned GitHub branch protection ruleset in `.github/rulesets/main-protection.json`. All changes must land via a pull request targeting `main` with resolved review threads and up-to-date passing status checks.
+- **Required status checks on `main`** (both enforced by `.github/rulesets/main-protection.json` with `strict_required_status_checks_policy: true`):
+  - **`CI Gate`** (`.github/workflows/ci.yml`, job `ci-gate`): Always-running aggregator job (`needs: [changes, ubuntu, cross-os]`, `if: always()`) that requires **Detect Native & Build Changes** (`changes`) and **Ubuntu (JVM, Android, Linux)** (`ubuntu`) to succeed, requires **macOS (Apple Frameworks & Tests)** and **Windows (MinGW)** (`cross-os`) to succeed whenever `run_native == 'true'`, and allows `cross-os` to be skipped only when `run_native != 'true'`.
+  - **`Pre-commit, Spotless & Detekt`** (`.github/workflows/lint.yml`, job `lint`): Always-running pre-commit hygiene hooks, CI guardrail unit tests, Kotlin file-size ceiling check, Spotless, and Detekt checks.
 - Every pull request to `main` runs the **Ubuntu** job (`:jvmTest`, `:compileDebugKotlinAndroid`, `:assembleDebug`, `:compileKotlinLinuxX64`, `:linuxX64Test`, plus `:compileKotlinLinuxArm64` when ARM64 cross-headers are present).
 - **macOS** and **Windows** jobs run automatically on:
   - Pushes to `main`, daily scheduled runs, and manual `workflow_dispatch` runs.
   - Pull requests that modify `src/appleMain/`, `src/mingwMain/`, `src/posixMain/`, `src/nativeMain/`, `build.gradle.kts`, or `gradle.properties`.
   - Pull requests labeled with `run-all-os`.
+- **Applying or syncing the `main` branch ruleset** (repository admin action):
+  ```bash
+  # Create the ruleset on GitHub from the versioned manifest
+  gh api --method POST repos/Kaleaon/linkpoint-base/rulesets \
+    --input .github/rulesets/main-protection.json
+
+  # Or update an existing ruleset (replace <ruleset-id> from `gh api repos/Kaleaon/linkpoint-base/rulesets`)
+  gh api --method PUT repos/Kaleaon/linkpoint-base/rulesets/<ruleset-id> \
+    --input .github/rulesets/main-protection.json
+
+  # Verify the active ruleset and branch protection status
+  gh api repos/Kaleaon/linkpoint-base/rulesets --jq '.[] | {id, name, enforcement}'
+  gh api repos/Kaleaon/linkpoint-base/branches/main --jq '.protected'
+  ```
 
 ## Local Release Artifact Build Commands
 
