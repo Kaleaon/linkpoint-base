@@ -41,10 +41,8 @@ import app.linkpoint.core.model.ParcelInfo
 import app.linkpoint.core.model.ParcelMedia
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.RegionInfo
-import app.linkpoint.core.model.TeleportPhase
 import app.linkpoint.core.model.TerrainInfo
 import app.linkpoint.core.model.ViewerNotice
-import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.ImDialog
 import app.linkpoint.core.net.Incoming
 import app.linkpoint.core.net.Messages
@@ -53,7 +51,6 @@ import app.linkpoint.core.net.SimEvent
 import app.linkpoint.core.scene.ObjectDecoder
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainDecoder
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
@@ -79,58 +76,7 @@ internal class SessionDispatchDelegate(
                     val port = (info["SimPort"] as? Number)?.toInt() ?: return
                     val seed = info["SeedCapability"]?.toString() ?: ""
                     val code = (info["CircuitCode"] as? Number)?.toInt() ?: login!!.circuitCode
-                    _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_ARRIVING)))
-                    connection.updateTeleportProgress(
-                        TeleportPhase.ARRIVING,
-                        90,
-                        t(StringKeys.SESSION_TELEPORT_ARRIVING_PROGRESS),
-                    )
-                    val retry = lastTeleportRequest?.takeIf { teleportRetriesLeft > 0 }
-                    try {
-                        // With a retry available, do not wait the full handshake budget on a connection that is not going to work.
-                        connection.enterSimulator(
-                            ip,
-                            port,
-                            seed,
-                            if (retry !=
-                                null
-                            ) {
-                                minOf(handshakeTimeoutMs, TELEPORT_ARRIVAL_TIMEOUT_MS)
-                            } else {
-                                handshakeTimeoutMs
-                            },
-                            circuitCode = code,
-                        )
-                        lastTeleportRequest = null
-                    } catch (ex: Exception) {
-                        if (retry != null && teleportRetriesLeft > 0) {
-                            teleportRetriesLeft--
-                            _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_RETRYING)))
-                            connection.updateTeleportProgress(
-                                TeleportPhase.CONTACTING,
-                                40,
-                                t(StringKeys.SESSION_TELEPORT_RETRYING),
-                            )
-                            delay(1_000)
-                            teleportAskedAt = clock()
-                            retriedAt = clock()
-                            awaitingRetryStart = true
-                            circuit?.send(retry)
-                        } else {
-                            val reason = (ex as? HttpException)?.localized?.let { t(it) } ?: ex.message
-                            connection.failTeleportSession(reason ?: t(StringKeys.SESSION_TELEPORT_FAILED_GENERIC))
-                            _notices.tryEmit(
-                                ViewerNotice.Error(
-                                    t(
-                                        StringKeys.SESSION_TELEPORT_FAILED,
-                                        mapOf(
-                                            "reason" to (reason ?: ""),
-                                        ),
-                                    ),
-                                ),
-                            )
-                        }
-                    }
+                    teleport.onTeleportFinish(ip, port, seed, code)
                 }
                 // Event bodies are LLSD values: since seam #4 their uuid entries are the
                 // common Uuid, used directly.
@@ -493,7 +439,7 @@ internal class SessionDispatchDelegate(
                     if (m.regionHandle != 0L && m.regionHandle != oldHandle) directorPoser.endDirectorPlayback()
                     movementDone?.complete(Unit)
                     connection.sendAgentUpdate()
-                    connection.completeTeleportSession(_region.value?.name)
+                    teleport.completeTeleportSession(_region.value?.name)
                 }
                 is Incoming.OnlineStatus ->
                     _friends.update { list ->
@@ -616,61 +562,10 @@ internal class SessionDispatchDelegate(
                         }
                     }
                 }
-                is Incoming.TeleportStart -> {
-                    awaitingRetryStart = false
-                    connection.updateTeleportProgress(
-                        TeleportPhase.CONTACTING,
-                        40,
-                        t(StringKeys.SESSION_TELEPORT_CONTACTING),
-                    )
-                    _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_STARTED)))
-                }
-                is Incoming.TeleportProgress -> {
-                    val currentPct = _teleportSession.value?.stepPercent ?: 40
-                    val nextPct = if (currentPct < 65) 65 else currentPct
-                    val msg = m.message.ifBlank { "Preparing avatar transfer..." }
-                    connection.updateTeleportProgress(TeleportPhase.PREPARING, nextPct, msg)
-                    _notices.tryEmit(
-                        ViewerNotice.Teleport(m.message.ifBlank { t(StringKeys.SESSION_TELEPORT_TELEPORTING) }),
-                    )
-                }
-                is Incoming.TeleportFailed ->
-                    if (awaitingRetryStart && clock() - retriedAt < STALE_FAILURE_WINDOW_MS) {
-                        // OpenSim reports the abandoned first attempt as failed before it starts the one we re-requested
-                        // (it handles the new request only once the old transfer has timed out).
-                        awaitingRetryStart = false
-                        connection.updateTeleportProgress(
-                            TeleportPhase.CONTACTING,
-                            40,
-                            t(StringKeys.SESSION_TELEPORT_CONTINUING),
-                        )
-                        _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_CONTINUING)))
-                    } else {
-                        teleportAskedAt = 0
-                        connection.failTeleportSession(m.reason)
-                        _notices.tryEmit(
-                            ViewerNotice.Error(
-                                t(
-                                    StringKeys.SESSION_TELEPORT_FAILED,
-                                    mapOf(
-                                        "reason" to m.reason,
-                                    ),
-                                ),
-                            ),
-                        )
-                    }
-                is Incoming.TeleportLocal -> {
-                    // Same region, new spot: our position (which is also the camera we report) must follow.
-                    teleportAskedAt = 0
-                    lastTeleportRequest = null
-                    _region.update { it?.copy(position = m.position) }
-                    connection.sendAgentUpdate()
-                    if (_teleportSession.value != null) {
-                        connection.completeTeleportSession()
-                    }
-                    _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_WITHIN_REGION)))
-                    connection.processPendingChildren()
-                }
+                is Incoming.TeleportStart -> teleport.onTeleportStart()
+                is Incoming.TeleportProgress -> teleport.onTeleportProgress(m.message)
+                is Incoming.TeleportFailed -> teleport.onTeleportFailed(m.reason)
+                is Incoming.TeleportLocal -> teleport.onTeleportLocal(m.position)
                 is Incoming.CrossedRegion -> {
                     scope.launch {
                         try {
@@ -691,7 +586,7 @@ internal class SessionDispatchDelegate(
                         }
                     }
                 }
-                is Incoming.MapBlocks -> mapReply?.complete(m.blocks)
+                is Incoming.MapBlocks -> teleport.onMapBlocks(m.blocks)
                 is Incoming.KickUser -> {
                     _notices.tryEmit(
                         ViewerNotice.Disconnected(m.reason.ifBlank { t(StringKeys.SESSION_DISCONNECTED_BY_SIMULATOR) }),
