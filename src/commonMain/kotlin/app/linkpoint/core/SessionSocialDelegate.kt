@@ -434,25 +434,37 @@ internal class SessionSocialDelegate(
             // Bounded wait: a region whose capability fetch never settles
             // still gets its legacy retrieval rather than none.
             withTimeoutOrNull(20_000) { capsSettled.await() }
+            withTimeoutOrNull(muteListLoadTimeoutMs) { muteStore.loaded.first { it } }
             val caps = _capabilities.value
             val capUrl = caps["ReadOfflineMsgs"]
             if (capUrl != null && caps.containsKey("AcceptFriendship") && caps.containsKey("AcceptGroupInvite")) {
-                val delivered =
+                val response =
                     try {
-                        val r = http.get(capUrl, emptyMap(), 30_000)
-                        if (r.ok) {
-                            app.linkpoint.core.im.OfflineMessagesProtocol
-                                .parseResponse(r.body)
-                        } else {
-                            null
-                        }
+                        http.get(capUrl, emptyMap(), 30_000)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         null
                     }
-                if (delivered != null) {
-                    delivered.forEach { dispatch.onInstantMessage(it) }
+                if (response != null && response.ok) {
+                    val parsed =
+                        app.linkpoint.core.im.OfflineMessagesProtocol
+                            .parseResponseResult(response.body)
+                    if (parsed != null) {
+                        parsed.messages.forEach { dispatch.onInstantMessage(it) }
+                        if (parsed.skippedCount > 0) {
+                            _notices.tryEmit(
+                                ViewerNotice.Error(
+                                    t(
+                                        StringKeys.OFFLINE_MESSAGES_SKIPPED,
+                                        mapOf("count" to parsed.skippedCount.toString()),
+                                    ),
+                                ),
+                            )
+                        }
+                    } else {
+                        _notices.tryEmit(ViewerNotice.Error(t(StringKeys.OFFLINE_MESSAGES_UNDECODABLE)))
+                    }
                     return
                 }
             }
@@ -709,6 +721,7 @@ internal class SessionSocialDelegate(
     fun requestMuteList() {
         with(ctx) {
             requireConnected()
+            dispatch.resetMuteListRetryState()
             circuit!!.send(Messages.muteListRequest(agentId, sessionId))
         }
     }
@@ -725,7 +738,38 @@ internal class SessionSocialDelegate(
                 app.linkpoint.core.mute
                     .MuteEntry(type, id, name, flags)
             muteStore.addOrUpdate(entry)
+            purgeMutedOffers()
             circuit!!.send(Messages.updateMuteListEntry(agentId, sessionId, entry))
+        }
+    }
+
+    internal fun isOfferMuted(offer: PendingOffer): Boolean =
+        with(ctx) {
+            if (muteStore.isMutedAny(offer.fromId, offer.fromName)) return true
+            when (offer) {
+                is PendingOffer.Lure,
+                is PendingOffer.Friend,
+                is PendingOffer.GroupInvite,
+                -> false
+                is PendingOffer.Inventory ->
+                    offer.objectId != null && muteStore.isMutedAny(offer.objectId, null)
+                is PendingOffer.ScriptDialog ->
+                    muteStore.isMutedAny(offer.objectId, null) ||
+                        (offer.ownerId != null && muteStore.isMutedAny(offer.ownerId, null))
+                is PendingOffer.ScriptPermissions ->
+                    muteStore.isMutedAny(offer.taskId, null)
+                is PendingOffer.LoadUrl ->
+                    offer.objectId != null && muteStore.isMutedAny(offer.objectId, null)
+            }
+        }
+
+    internal fun purgeMutedOffers() {
+        with(ctx) {
+            _offers.update { list -> list.filterNot { isOfferMuted(it) } }
+            groupStore.removeInvitesMatching { invite ->
+                muteStore.isMutedAny(invite.fromId, invite.fromName) ||
+                    muteStore.isMutedAny(invite.sessionId, null)
+            }
         }
     }
 
@@ -995,23 +1039,9 @@ internal class SessionSocialDelegate(
             requireConnected()
             when (offer) {
                 is PendingOffer.Lure -> {
-                    val lure = offer.id
-                    connection.startTeleportSession(
-                        offer.fromName.ifBlank { t(StringKeys.SESSION_TELEPORT_DESTINATION) },
-                    )
-                    scope.launch {
-                        connection.settleChildren()
-                        connection.sendTeleportRequest(Messages.teleportLureRequest(agentId, sessionId, lure))
-                    }
+                    teleport.teleportToLure(offer.id, offer.fromName)
                 }
-                is PendingOffer.Friend -> {
-                    val inv = _inventory.value
-                    val cards =
-                        inv.folders.values
-                            .firstOrNull { it.typeDefault == 2 }
-                            ?.id ?: inv.rootId ?: Uuid.ZERO
-                    circuit!!.send(Messages.acceptFriendship(agentId, sessionId, offer.id, cards))
-                }
+                is PendingOffer.Friend -> respondToFriendOffer(offer, accept = true)
                 is PendingOffer.Inventory -> acceptInventoryOffer(offer)
                 is PendingOffer.GroupInvite -> respondToGroupInvite(offer, accept = true)
                 is PendingOffer.ScriptDialog -> respondToScriptDialog(offer, 0)
@@ -1029,7 +1059,7 @@ internal class SessionSocialDelegate(
         with(ctx) {
             requireConnected()
             when (offer) {
-                is PendingOffer.Friend -> circuit!!.send(Messages.declineFriendship(agentId, sessionId, offer.id))
+                is PendingOffer.Friend -> respondToFriendOffer(offer, accept = false)
                 is PendingOffer.Lure ->
                     circuit!!.send(
                         Messages.instantMessage(
@@ -1133,6 +1163,85 @@ internal class SessionSocialDelegate(
                     binaryBucket = bucket,
                 ),
             )
+        }
+    }
+
+    internal fun respondToFriendOffer(
+        offer: PendingOffer.Friend,
+        accept: Boolean,
+    ) {
+        with(ctx) {
+            val cards =
+                if (accept) {
+                    val inv = _inventory.value
+                    inv.folders.values
+                        .firstOrNull { it.typeDefault == 2 }
+                        ?.id ?: inv.rootId ?: Uuid.ZERO
+                } else {
+                    Uuid.ZERO
+                }
+            val transactionId = offer.transactionId
+            if (transactionId != null || !offer.offline) {
+                val txId = transactionId ?: offer.id
+                if (accept) {
+                    circuit!!.send(Messages.acceptFriendship(agentId, sessionId, txId, cards))
+                } else {
+                    circuit!!.send(Messages.declineFriendship(agentId, sessionId, txId))
+                }
+                return
+            }
+            val cap = _capabilities.value[if (accept) "AcceptFriendship" else "DeclineFriendship"]
+            if (cap == null) {
+                _notices.tryEmit(ViewerNotice.Error(t(StringKeys.FRIEND_OFFER_NO_CAP)))
+                return
+            }
+            scope.launch {
+                try {
+                    val payload =
+                        if (accept) {
+                            mapOf("agent" to offer.fromId, "folder" to cards)
+                        } else {
+                            mapOf("agent" to offer.fromId)
+                        }
+                    val body = Llsd.toXml(payload)
+                    val r =
+                        http.post(
+                            cap,
+                            body.encodeToByteArray(),
+                            "application/llsd+xml",
+                            mapOf(
+                                "Accept" to "application/llsd+xml",
+                            ),
+                            30_000,
+                        )
+                    val result = if (r.ok) runCatching { Llsd.parseXml(r.body) as? Map<*, *> }.getOrNull() else null
+                    if (!r.ok || result?.get("success") == false) {
+                        _notices.tryEmit(
+                            ViewerNotice.Error(
+                                t(
+                                    StringKeys.FRIEND_OFFER_REFUSED,
+                                    mapOf(
+                                        "status" to r.status.toString(),
+                                    ),
+                                ),
+                            ),
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _notices.tryEmit(
+                        ViewerNotice.Error(
+                            t(
+                                StringKeys.FRIEND_OFFER_FAILED,
+                                mapOf(
+                                    "reason" to (e.message ?: ""),
+                                ),
+                            ),
+                        ),
+                    )
+                }
+            }
         }
     }
 

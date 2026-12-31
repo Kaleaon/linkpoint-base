@@ -1,3 +1,5 @@
+@file:Suppress("ktlint:standard:filename")
+
 package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
@@ -34,17 +36,28 @@ class XferDownloader(
         val u = Uuid.random()
         (u.mostSignificantBits xor u.leastSignificantBits).toULong()
     },
+    private val maxTransferBytes: Int = DEFAULT_MAX_TRANSFER_BYTES,
 ) {
-    private class Transfer(val filename: String, val onComplete: (ByteArray?) -> Unit) {
+    init {
+        require(maxTransferBytes > 0) { "maxTransferBytes must be positive, got $maxTransferBytes" }
+    }
+
+    private class Transfer(
+        val filename: String,
+        val onComplete: (ByteArray?) -> Unit,
+    ) {
         var expectedPacket = 0
-        var declaredSize = -1
+        var declaredSize = -1L
         val data = ByteArrayBuilder()
     }
 
     private val transfers = SynchronizedMap<ULong, Transfer>()
 
     /** Start downloading [filename]; [onComplete] gets the file bytes, or null when the grid aborts. */
-    fun download(filename: String, onComplete: (ByteArray?) -> Unit): ULong {
+    fun download(
+        filename: String,
+        onComplete: (ByteArray?) -> Unit,
+    ): ULong {
         val id = newId()
         transfers[id] = Transfer(filename, onComplete)
         send(Messages.requestXfer(id, filename))
@@ -55,32 +68,10 @@ class XferDownloader(
     fun onPacket(packet: Incoming.XferPacket) {
         val t = transfers[packet.id] ?: return
         val raw = packet.packet
-        val num = (raw and 0x0FFFFFFFL).toInt()
-        val isLast = raw and 0x80000000L != 0L
+        val num = (raw and PACKET_NUM_MASK).toInt()
+        val isLast = raw and PACKET_LAST_FLAG != 0L
         when {
-            num == t.expectedPacket -> {
-                if (num == 0) {
-                    if (packet.data.size < 4) {
-                        transfers.remove(packet.id)
-                        t.onComplete(null)
-                        return
-                    }
-                    t.declaredSize = (packet.data[0].toInt() and 0xFF) or
-                        ((packet.data[1].toInt() and 0xFF) shl 8) or
-                        ((packet.data[2].toInt() and 0xFF) shl 16) or
-                        ((packet.data[3].toInt() and 0xFF) shl 24)
-                    t.data.writeBytes(packet.data, 4, packet.data.size - 4)
-                } else {
-                    t.data.writeBytes(packet.data)
-                }
-                t.expectedPacket++
-                send(Messages.confirmXferPacket(packet.id, num))
-                if (isLast) {
-                    transfers.remove(packet.id)
-                    val all = t.data.toByteArray()
-                    t.onComplete(if (t.declaredSize in 0..all.size) all.copyOf(t.declaredSize) else all)
-                }
-            }
+            num == t.expectedPacket -> handleExpectedPacket(packet.id, t, num, isLast, packet.data)
             // A resend of the packet we just took: confirm it again, append nothing.
             num == t.expectedPacket - 1 && t.expectedPacket > 0 ->
                 send(Messages.confirmXferPacket(packet.id, num))
@@ -91,6 +82,55 @@ class XferDownloader(
         }
     }
 
+    private fun handleExpectedPacket(
+        id: ULong,
+        t: Transfer,
+        num: Int,
+        isLast: Boolean,
+        data: ByteArray,
+    ) {
+        val payloadOffset = if (num == 0) SIZE_HEADER_BYTES else 0
+        if (num == 0) {
+            val declared = if (data.size >= SIZE_HEADER_BYTES) readDeclaredSize(data) else -1L
+            if (declared !in 0L..maxTransferBytes.toLong()) {
+                abortTransfer(id, t)
+                return
+            }
+            t.declaredSize = declared
+        }
+        val payloadLen = data.size - payloadOffset
+        val newSize = t.data.size.toLong() + payloadLen.toLong()
+        if (newSize > maxTransferBytes.toLong() || (!isLast && newSize > t.declaredSize)) {
+            abortTransfer(id, t)
+            return
+        }
+        if (payloadLen > 0) {
+            t.data.writeBytes(data, payloadOffset, payloadLen)
+        }
+        t.expectedPacket++
+        send(Messages.confirmXferPacket(id, num))
+        if (isLast) {
+            transfers.remove(id)
+            val all = t.data.toByteArray()
+            val declared = t.declaredSize
+            t.onComplete(if (declared in 0L..all.size.toLong()) all.copyOf(declared.toInt()) else all)
+        }
+    }
+
+    private fun abortTransfer(
+        id: ULong,
+        transfer: Transfer,
+    ) {
+        transfers.remove(id)
+        transfer.onComplete(null)
+    }
+
+    private fun readDeclaredSize(data: ByteArray): Long =
+        (data[0].toLong() and BYTE_MASK) or
+            ((data[1].toLong() and BYTE_MASK) shl SHIFT_8) or
+            ((data[2].toLong() and BYTE_MASK) shl SHIFT_16) or
+            ((data[3].toLong() and BYTE_MASK) shl SHIFT_24)
+
     /** Feed one AbortXfer: the named transfer fails. */
     fun onAbort(id: ULong) {
         transfers.remove(id)?.onComplete(null)
@@ -99,5 +139,18 @@ class XferDownloader(
     /** Drop every pending transfer without completing it (the circuit is gone). */
     fun clear() {
         for ((id, _) in transfers.entriesSnapshot()) transfers.remove(id)
+    }
+
+    companion object {
+        /** Safe default transfer size limit (16 MiB), matching [Http.DEFAULT_MAX_RESPONSE_BYTES]. */
+        const val DEFAULT_MAX_TRANSFER_BYTES: Int = 16 * 1024 * 1024
+
+        private const val PACKET_NUM_MASK: Long = 0x0FFFFFFFL
+        private const val PACKET_LAST_FLAG: Long = 0x80000000L
+        private const val SIZE_HEADER_BYTES: Int = 4
+        private const val BYTE_MASK: Long = 0xFFL
+        private const val SHIFT_8: Int = 8
+        private const val SHIFT_16: Int = 16
+        private const val SHIFT_24: Int = 24
     }
 }

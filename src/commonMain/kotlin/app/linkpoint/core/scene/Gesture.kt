@@ -23,9 +23,9 @@ import app.linkpoint.base.Uuid
  *   Wait:      <seconds, 6 decimals> / <flags: bit0 wait-for-time, bit1 wait-for-animation>
  *   EOF:       ends the sequence (remaining lines are ignored)
  * ```
- * [parse] is strict: a bad version, a truncated body, a negative
- * step count or an unknown step type returns null rather than a
- * half-parsed gesture.
+ * [parse] is strict: a bad version, a truncated body, a negative or
+ * oversized step count (greater than [MAX_STEPS]), or an unknown step
+ * type returns null rather than a half-parsed gesture.
  */
 data class Gesture(
     val triggerKey: Int,
@@ -35,9 +35,13 @@ data class Gesture(
     val steps: List<GestureStep>,
 ) {
     companion object {
+        const val MAX_STEPS: Int = 4_096
+        private const val MAX_INITIAL_STEP_CAPACITY: Int = 256
+
         fun parse(bytes: ByteArray): Gesture? {
             val lines = bytes.decodeToString().split('\n')
             var i = 0
+
             fun next(): String? = if (i < lines.size) lines[i++] else null
             val version = next()?.trim()?.toIntOrNull() ?: return null
             if (version != 2) return null
@@ -46,8 +50,9 @@ data class Gesture(
             val trigger = next() ?: return null
             val replaceWith = next() ?: return null
             val count = next()?.trim()?.toIntOrNull() ?: return null
-            if (count < 0) return null
-            val steps = ArrayList<GestureStep>(count)
+            if (count < 0 || count > MAX_STEPS) return null
+            val initialCapacity = minOf(count, lines.size - i, MAX_INITIAL_STEP_CAPACITY)
+            val steps = ArrayList<GestureStep>(initialCapacity)
             repeat(count) {
                 val type = next()?.trim()?.toIntOrNull() ?: return null
                 when (type) {
@@ -85,18 +90,31 @@ data class Gesture(
 /** One step of a gesture sequence ([Gesture]). */
 sealed interface GestureStep {
     /** Start (or stop) an animation by asset id. */
-    data class Animation(val id: Uuid, val name: String, val start: Boolean) : GestureStep
+    data class Animation(
+        val id: Uuid,
+        val name: String,
+        val start: Boolean,
+    ) : GestureStep
 
     /** Play a sound by asset id. */
-    data class Sound(val id: Uuid, val name: String) : GestureStep
+    data class Sound(
+        val id: Uuid,
+        val name: String,
+    ) : GestureStep
 
     /** Say text in local chat. */
-    data class Chat(val text: String) : GestureStep
+    data class Chat(
+        val text: String,
+    ) : GestureStep
 
     /**
      * Wait. [forTime] waits [seconds]; [forAnimation] waits until the
      * animations this gesture started are no longer playing (capped —
      * see [GesturePlayer]). A step with neither flag set is a no-op.
      */
-    data class Wait(val seconds: Float, val forTime: Boolean, val forAnimation: Boolean) : GestureStep
+    data class Wait(
+        val seconds: Float,
+        val forTime: Boolean,
+        val forAnimation: Boolean,
+    ) : GestureStep
 }

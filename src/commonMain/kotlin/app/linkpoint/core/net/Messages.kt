@@ -559,6 +559,11 @@ object Messages {
         sessionId: Uuid,
     ) = AgentMessageCodec.teleportHome(agentId, sessionId)
 
+    fun teleportCancel(
+        agentId: Uuid,
+        sessionId: Uuid,
+    ) = AgentMessageCodec.teleportCancel(agentId, sessionId)
+
     fun logoutRequest(
         agentId: Uuid,
         sessionId: Uuid,

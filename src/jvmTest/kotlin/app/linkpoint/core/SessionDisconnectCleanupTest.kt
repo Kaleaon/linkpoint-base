@@ -37,7 +37,6 @@ import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Incoming
-import app.linkpoint.core.net.MapBlockInfo
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.net.Outgoing
 import app.linkpoint.core.net.WireWriter
@@ -409,7 +408,6 @@ class SessionDisconnectCleanupTest {
         val propertiesWait = CompletableDeferred<app.linkpoint.core.scene.ObjectProperties>()
         val createItemWait = CompletableDeferred<InventoryItem>()
         val movementWait = CompletableDeferred<Unit>()
-        val mapWait = CompletableDeferred<List<MapBlockInfo>>()
 
         session.ctx.profileWaits[key] = profileWait
         session.ctx.interestsWaits[key] = interestsWait
@@ -425,7 +423,6 @@ class SessionDisconnectCleanupTest {
         session.ctx.propertiesWaits[key] = propertiesWait
         session.ctx.createItemWaiters[key] = createItemWait
         session.ctx.movementDone = movementWait
-        session.ctx.mapReply = mapWait
 
         return listOf(
             profileWait,
@@ -442,7 +439,6 @@ class SessionDisconnectCleanupTest {
             propertiesWait,
             createItemWait,
             movementWait,
-            mapWait,
         )
     }
 
@@ -462,7 +458,6 @@ class SessionDisconnectCleanupTest {
         assertEquals(0, session.ctx.createItemWaiters.size)
         assertNull(session.ctx.movementDone)
         assertNull(session.ctx.logoutDone)
-        assertNull(session.ctx.mapReply)
     }
 
     @Test

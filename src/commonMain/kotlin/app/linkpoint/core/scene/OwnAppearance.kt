@@ -1,6 +1,4 @@
 package app.linkpoint.core.scene
-import kotlin.concurrent.Volatile
-
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.Incoming
 import app.linkpoint.core.net.Messages
@@ -8,6 +6,7 @@ import app.linkpoint.core.net.Outgoing
 import app.linkpoint.core.net.WearableEntry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.concurrent.Volatile
 
 /**
  * Our own avatar's appearance, outbound (AV-6): the wearable state, the
@@ -51,8 +50,8 @@ class OwnAppearance(
     private val agentId: () -> Uuid?,
     private val sessionId: () -> Uuid?,
     private val requestBake: (Int) -> Unit,
+    private val requestForcedBake: (Int) -> Unit = requestBake,
 ) {
-
     // ------------------------------------------------------------------
     // Local appearance state (set by the app / wearable layer)
     // ------------------------------------------------------------------
@@ -152,9 +151,10 @@ class OwnAppearance(
     /** Compose the AvatarAppearance message from current state; null until the session has an agent id. */
     fun buildAppearance(): Outgoing? {
         val agent = agentId() ?: return null
-        val weights = visualParamWeights +
-            (AvatarAppearanceStore.APPEARANCE_VERSION_PARAM_ID to APPEARANCE_VERSION.toFloat()) +
-            (HOVER_PARAM_ID to hoverHeight)
+        val weights =
+            visualParamWeights +
+                (AvatarAppearanceStore.APPEARANCE_VERSION_PARAM_ID to APPEARANCE_VERSION.toFloat()) +
+                (HOVER_PARAM_ID to hoverHeight)
         return Messages.avatarAppearance(
             agentId = agent,
             isTrial = isTrial,
@@ -198,12 +198,30 @@ class OwnAppearance(
      * its own COF guards to the request), and re-send our appearance
      * carrying the new COF version in its AppearanceData block.
      */
-    fun updateAppearanceFromCOF(items: List<WearableEntry>, newCofVersion: Int) {
+    fun updateAppearanceFromCOF(
+        items: List<WearableEntry>,
+        newCofVersion: Int,
+    ) {
         cofVersion = newCofVersion
         _wearables.value = items
         sendAgentIsNowWearing()
         requestBake(newCofVersion)
         sendAppearance()
+    }
+
+    /**
+     * Force an avatar texture rebake for [targetCofVersion] (defaults to
+     * the current [cofVersion]): asks the simulator to re-push our avatar
+     * textures (`avatartexturesrequest`) and requests a forced server bake
+     * when a COF version is known. Returns true if the textures request
+     * was sent.
+     */
+    fun forceRebake(targetCofVersion: Int = cofVersion): Boolean {
+        val texturesRequested = sendAvatarTexturesRequest()
+        if (targetCofVersion >= 0) {
+            requestForcedBake(targetCofVersion)
+        }
+        return texturesRequested
     }
 
     /** The session is going away (logout / disconnect): outfit and appearance state reset with it. */
