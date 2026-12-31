@@ -19,6 +19,8 @@ internal object CoreMessageCodec {
     private const val UUID_BYTE_SIZE = 16
     private const val TERRAIN_TEXTURE_COUNT = 4
     private const val KICK_USER_HEADER_BYTES = 6
+    private const val PAY_PRICE_BUTTON_BYTES = 4
+    private const val PAY_PRICE_DEFAULT = -2
 
     fun parseOrNull(
         id: Int,
@@ -50,6 +52,7 @@ internal object CoreMessageCodec {
             Msg.ScriptDialog -> parseScriptDialog(r)
             Msg.ScriptQuestion -> parseScriptQuestion(r)
             Msg.LoadURL -> Incoming.LoadUrl(r.str1(), r.uuid(), r.uuid(), r.bool(), r.str1(), r.str1())
+            Msg.PayPriceReply -> parsePayPriceReply(r)
             Msg.GenericMessage -> {
                 r.uuid()
                 r.uuid()
@@ -285,6 +288,17 @@ internal object CoreMessageCodec {
         val questions = r.s32()
         val experienceId = if (r.remaining >= UUID_BYTE_SIZE) r.uuid() else Uuid.ZERO
         return Incoming.ScriptQuestion(taskId, itemId, objectName, objectOwner, questions, experienceId)
+    }
+
+    private fun parsePayPriceReply(r: WireReader): Incoming.PayPriceReply {
+        val objectId = r.uuid()
+        val defaultPayPrice = r.s32()
+        val buttonCount = if (r.remaining > 0) r.u8() else 0
+        val buttons =
+            List(buttonCount) {
+                if (r.remaining >= PAY_PRICE_BUTTON_BYTES) r.s32() else PAY_PRICE_DEFAULT
+            }
+        return Incoming.PayPriceReply(objectId, defaultPayPrice, buttons)
     }
 
     private fun parseRegionHandshake(r: WireReader): Incoming.RegionHandshake {

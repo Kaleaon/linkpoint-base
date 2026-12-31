@@ -276,6 +276,7 @@ internal class SessionConnectionDelegate(
             _parcel.value = null
             _parcelMedia.value = null
             _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
+            clearPayPriceState()
             estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
             estateCovenantWaits.clear()
         }
@@ -890,6 +891,7 @@ internal class SessionConnectionDelegate(
             _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE
             unknownStreamingMethodsSeen = 0
             ownAppearance.onDisconnected()
+            clearPayPriceState()
             gameControl.clear()
             directorMachine.reset()
             avatarRenderTimes.clear()
