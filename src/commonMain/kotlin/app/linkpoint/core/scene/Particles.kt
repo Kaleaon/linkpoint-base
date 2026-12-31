@@ -419,53 +419,85 @@ class ParticleEmitter(var params: ParticleParams, seed: Long = seedOrigin.elapse
             }
             if (sinceBurst < 0f) sinceBurst = 0f
         }
+        val ox = origin.x; val oy = origin.y; val oz = origin.z
         val tgt = target ?: origin
-        val it = live.iterator()
-        while (it.hasNext()) {
-            val p = it.next()
+        val tx = tgt.x; val ty = tgt.y; val tz = tgt.z
+        val dtx = tx - ox; val dty = ty - oy; val dtz = tz - oz
+        val halfDt2 = 0.5f * dt * dt
+        val windK = 0.1f * dt
+        val windOneMinusK = 1f - windK
+        var write = 0
+        val count = live.size
+        for (read in 0 until count) {
+            val p = live[read]
             val ageBefore = p.age
             p.age += dt
-            if (p.age > p.maxAge) { it.remove(); continue }
-            var pos = Vec3(p.x, p.y, p.z)
-            var vel = Vec3(p.vx, p.vy, p.vz)
+            if (p.age > p.maxAge) continue
+            var px = p.x; var py = p.y; var pz = p.z
+            var vx = p.vx; var vy = p.vy; var vz = p.vz
             val flags = p.dataFlags
             // Drift with the source (offset recaptured at the end).
-            if (flags and 0x010L != 0L) pos = origin + Vec3(p.offsetX, p.offsetY, p.offsetZ)
+            if (flags and 0x010L != 0L) {
+                px = ox + p.offsetX
+                py = oy + p.offsetY
+                pz = oz + p.offsetZ
+            }
             if (flags and 0x008L != 0L) {
-                val w = windAt(pos)
-                val k = 0.1f * dt
-                vel = vel * (1f - k) + w * k
+                val w = windAt(Vec3(px, py, pz))
+                vx = vx * windOneMinusK + w.x * windK
+                vy = vy * windOneMinusK + w.y * windK
+                vz = vz * windOneMinusK + w.z * windK
             }
             if (flags and 0x040L != 0L) {
                 val remaining = p.maxAge - ageBefore
                 if (remaining > 0f) {
                     val s = (dt / remaining).coerceIn(0f, 0.1f) * 5f
-                    val deltaPerSec = (tgt - pos) * (1f / remaining)
-                    vel = vel * (1f - s) + deltaPerSec * s
+                    val oneMinusS = 1f - s
+                    val invRemaining = 1f / remaining
+                    val dx = (tx - px) * invRemaining
+                    val dy = (ty - py) * invRemaining
+                    val dz = (tz - pz) * invRemaining
+                    vx = vx * oneMinusS + dx * s
+                    vy = vy * oneMinusS + dy * s
+                    vz = vz * oneMinusS + dz * s
                 }
             }
             if (flags and 0x080L != 0L) {
                 val frac = if (p.maxAge > 0f) p.age / p.maxAge else 1f
-                pos = origin + (tgt - origin) * frac
-                vel = tgt - origin
+                px = ox + dtx * frac
+                py = oy + dty * frac
+                pz = oz + dtz * frac
+                vx = dtx
+                vy = dty
+                vz = dtz
             } else {
-                val acc = Vec3(p.accelX, p.accelY, p.accelZ)
-                pos += vel * dt + acc * (0.5f * dt * dt)
-                vel += acc * dt
+                val ax = p.accelX; val ay = p.accelY; val az = p.accelZ
+                px += vx * dt + ax * halfDt2
+                py += vy * dt + ay * halfDt2
+                pz += vz * dt + az * halfDt2
+                vx += ax * dt
+                vy += ay * dt
+                vz += az * dt
             }
             if (flags and 0x004L != 0L) {
-                val dz = pos.z - origin.z
+                val dz = pz - oz
                 if (dz < 0f) {
-                    pos = Vec3(pos.x, pos.y, pos.z - 2f * dz)
-                    vel = Vec3(vel.x, vel.y, vel.z * -0.75f)
+                    pz -= 2f * dz
+                    vz *= -0.75f
                 }
             }
             if (flags and 0x010L != 0L) {
-                val off = pos - origin
-                p.offsetX = off.x; p.offsetY = off.y; p.offsetZ = off.z
+                p.offsetX = px - ox
+                p.offsetY = py - oy
+                p.offsetZ = pz - oz
             }
-            p.x = pos.x; p.y = pos.y; p.z = pos.z
-            p.vx = vel.x; p.vy = vel.y; p.vz = vel.z
+            p.x = px; p.y = py; p.z = pz
+            p.vx = vx; p.vy = vy; p.vz = vz
+            if (write != read) live[write] = p
+            write++
+        }
+        for (i in count - 1 downTo write) {
+            live.removeAt(i)
         }
     }
 
@@ -528,22 +560,60 @@ class ParticleEmitter(var params: ParticleParams, seed: Long = seedOrigin.elapse
         }
     }
 
-    fun sprites(): List<ParticleSprite> = live.map { p ->
-        val t = (p.age / p.maxAge.coerceAtLeast(0.001f)).coerceIn(0f, 1f)
-        val sc = p.startColor; val ec = p.endColor
-        fun mix(a: Float, b: Float) = if (p.dataFlags and 0x001L != 0L) a + (b - a) * t else a
-        fun mixS(a: Float, b: Float) = if (p.dataFlags and 0x002L != 0L) a + (b - a) * t else a
-        ParticleSprite(
-            p.x, p.y, p.z, mix(sc[0], ec[0]), mix(sc[1], ec[1]), mix(sc[2], ec[2]), mix(sc[3], ec[3]),
-            mixS(p.startScaleX, p.endScaleX), mixS(p.startScaleY, p.endScaleY),
-            p.startGlow + (p.endGlow - p.startGlow) * t,
-            p.vx, p.vy, p.vz,
-        ).also {
-            it.textureId = p.textureId
-            it.blendFuncSource = p.blendFuncSource
-            it.blendFuncDest = p.blendFuncDest
-            it.emissive = p.dataFlags and 0x100L != 0L
-            it.ribbon = p.dataFlags and 0x400L != 0L
+    internal fun appendSprites(
+        out: MutableList<ParticleSprite>,
+        sourceId: Long = 0L,
+        maxTotal: Int = Int.MAX_VALUE,
+    ) {
+        val remaining = maxTotal - out.size
+        if (remaining <= 0) return
+        val n = live.size.coerceAtMost(remaining)
+        for (i in 0 until n) {
+            val p = live[i]
+            val t = (p.age / p.maxAge.coerceAtLeast(0.001f)).coerceIn(0f, 1f)
+            val flags = p.dataFlags
+            val sc = p.startColor
+            val r: Float
+            val g: Float
+            val b: Float
+            val a: Float
+            if (flags and 0x001L != 0L) {
+                val ec = p.endColor
+                r = sc[0] + (ec[0] - sc[0]) * t
+                g = sc[1] + (ec[1] - sc[1]) * t
+                b = sc[2] + (ec[2] - sc[2]) * t
+                a = sc[3] + (ec[3] - sc[3]) * t
+            } else {
+                r = sc[0]; g = sc[1]; b = sc[2]; a = sc[3]
+            }
+            val sizeX: Float
+            val sizeY: Float
+            if (flags and 0x002L != 0L) {
+                sizeX = p.startScaleX + (p.endScaleX - p.startScaleX) * t
+                sizeY = p.startScaleY + (p.endScaleY - p.startScaleY) * t
+            } else {
+                sizeX = p.startScaleX
+                sizeY = p.startScaleY
+            }
+            val sprite = ParticleSprite(
+                p.x, p.y, p.z, r, g, b, a,
+                sizeX, sizeY,
+                p.startGlow + (p.endGlow - p.startGlow) * t,
+                p.vx, p.vy, p.vz,
+            )
+            sprite.textureId = p.textureId
+            sprite.blendFuncSource = p.blendFuncSource
+            sprite.blendFuncDest = p.blendFuncDest
+            sprite.emissive = flags and 0x100L != 0L
+            sprite.ribbon = flags and 0x400L != 0L
+            sprite.sourceId = sourceId
+            out.add(sprite)
         }
+    }
+
+    fun sprites(): List<ParticleSprite> {
+        val out = ArrayList<ParticleSprite>(live.size)
+        appendSprites(out)
+        return out
     }
 }

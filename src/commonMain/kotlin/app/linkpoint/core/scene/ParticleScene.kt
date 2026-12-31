@@ -44,9 +44,11 @@ class ParticleScene(
         var rotation: Quat = Quat.IDENTITY
         var target: Vec3? = null
         var orphaned: Boolean = false
+        var lastSeenFrame: Long = 0L
     }
 
     private val sources = SynchronizedMap<Long, Source>()
+    private var frameCounter: Long = 0L
 
     val sourceCount: Int get() = sources.size
     val particleCount: Int get() = sources.valuesSnapshot().sumOf { it.emitter.count }
@@ -58,17 +60,16 @@ class ParticleScene(
      * by [dt] seconds; returns the frame's sprites, in source order.
      */
     fun step(dt: Float, scene: SceneStore): List<ParticleSprite> {
-        val live = HashSet<Long>()
+        val frame = ++frameCounter
         for (o in scene.withParticles()) {
             val p = o.particles ?: continue
             val wt = scene.worldTransform(o) ?: continue
-            live += o.localId
             val targetPos = if (p.targetId == Uuid.ZERO) null
                 else scene.findByFullId(p.targetId)?.let { scene.worldTransform(it)?.first }
             val cur = sources[o.localId]
             if (cur == null || cur.orphaned) {
                 sources[o.localId] = Source(ParticleEmitter(p, maxLive = maxPerSource)).also {
-                    it.origin = wt.first; it.rotation = wt.second; it.target = targetPos
+                    it.origin = wt.first; it.rotation = wt.second; it.target = targetPos; it.lastSeenFrame = frame
                 }
             } else {
                 if (cur.emitter.params != p) {
@@ -76,20 +77,25 @@ class ParticleScene(
                     cur.emitter.params = p
                     if (p.maxAge > 0f && (p.maxAge != old.maxAge || p.startAge != old.startAge)) cur.emitter.resetTiming()
                 }
-                cur.origin = wt.first; cur.rotation = wt.second; cur.target = targetPos
+                cur.origin = wt.first; cur.rotation = wt.second; cur.target = targetPos; cur.lastSeenFrame = frame
             }
         }
-        for ((id, src) in sources.entriesSnapshot()) {
-            if (id !in live && !src.orphaned) { src.orphaned = true; src.emitter.stopEmitting() }
+        val snapshot = sources.entriesSnapshot()
+        var estimated = 0
+        for ((_, src) in snapshot) {
+            if (src.lastSeenFrame != frame && !src.orphaned) {
+                src.orphaned = true
+                src.emitter.stopEmitting()
+            }
+            estimated += src.emitter.count
         }
-        val out = ArrayList<ParticleSprite>()
-        for ((id, src) in sources.entriesSnapshot()) {
+        val cap = maxParticles.coerceAtLeast(0)
+        val out = ArrayList<ParticleSprite>(estimated.coerceAtMost(cap))
+        for ((id, src) in snapshot) {
             src.emitter.step(dt, src.origin, src.rotation, src.target, windAt)
             if (src.orphaned && src.emitter.count == 0) { sources.remove(id, src); continue }
-            for (s in src.emitter.sprites()) {
-                if (out.size >= maxParticles) return out
-                s.sourceId = id
-                out += s
+            if (out.size < cap) {
+                src.emitter.appendSprites(out, sourceId = id, maxTotal = cap)
             }
         }
         return out
