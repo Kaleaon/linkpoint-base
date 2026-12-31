@@ -16,7 +16,20 @@ data class Grid(
     val loginUrl: String,
     /** HTTPS URL where this grid's Terms of Service can be read, or empty when unpublished. */
     val termsUrl: String = "",
+    /** Optional metadata discovered via OpenSimulator `/get_grid_info`. */
+    val gridInfo: GridInfo? = null,
 ) {
+    /** 3-argument secondary constructor preserving Kotlin and Swift (`linkpoint_base`) compatibility. */
+    constructor(key: String, label: String, loginUrl: String) : this(key, label, loginUrl, "", null)
+
+    /** 4-argument secondary constructor preserving Kotlin and Swift (`linkpoint_base`) compatibility. */
+    constructor(
+        key: String,
+        label: String,
+        loginUrl: String,
+        termsUrl: String,
+    ) : this(key, label, loginUrl, termsUrl, null)
+
     companion object {
         const val SECOND_LIFE_TERMS_URL = "https://lindenlab.com/legal/second-life-terms-and-conditions"
         val AGNI =

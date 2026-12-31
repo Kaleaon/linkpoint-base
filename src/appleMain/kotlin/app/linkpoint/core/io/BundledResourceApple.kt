@@ -2,7 +2,10 @@
 
 package app.linkpoint.core.io
 
-import kotlinx.cinterop.*
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.readBytes
+import kotlinx.cinterop.reinterpret
 import platform.Foundation.NSBundle
 import platform.Foundation.NSData
 import platform.Foundation.dataWithContentsOfFile
@@ -24,15 +27,17 @@ import platform.Foundation.dataWithContentsOfFile
  * Foundation cinterop API the design names, nothing more is claimed.
  */
 public actual fun readBundledResource(path: String): ByteArray? {
+    if (!isSafeBundledResourcePath(path)) return null
     val fileName = path.substringAfterLast("/")
     val name = fileName.substringBeforeLast(".", fileName)
     val type = fileName.substringAfterLast(".", "")
     val dir = path.substringBeforeLast("/", "")
-    val file = NSBundle.mainBundle.pathForResource(
-        name,
-        ofType = type.ifEmpty { null },
-        inDirectory = dir.ifEmpty { null },
-    ) ?: return null
+    val file =
+        NSBundle.mainBundle.pathForResource(
+            name,
+            ofType = type.ifEmpty { null },
+            inDirectory = dir.ifEmpty { null },
+        ) ?: return null
     val data = NSData.dataWithContentsOfFile(file) ?: return null
     val length = data.length.toInt()
     if (length == 0) return ByteArray(0)

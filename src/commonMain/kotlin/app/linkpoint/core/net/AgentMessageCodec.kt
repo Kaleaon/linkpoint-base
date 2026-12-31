@@ -342,6 +342,68 @@ internal object AgentMessageCodec {
         true,
     )
 
+    fun dirClassifiedQuery(
+        agentId: Uuid,
+        sessionId: Uuid,
+        queryId: Uuid,
+        text: String,
+        flags: Int,
+        category: Int,
+        queryStart: Int,
+    ) = Outgoing(
+        Msg.DirClassifiedQuery,
+        agentData(agentId, sessionId)
+            .uuid(queryId)
+            .str1(text)
+            .u32(flags.toLong() and U32_MASK)
+            .u32(category.toLong() and U32_MASK)
+            .s32(queryStart)
+            .toByteArray(),
+        true,
+    )
+
+    fun dirLandQuery(
+        agentId: Uuid,
+        sessionId: Uuid,
+        queryId: Uuid,
+        flags: Int,
+        searchType: Int,
+        price: Int,
+        area: Int,
+        queryStart: Int,
+    ) = Outgoing(
+        Msg.DirLandQuery,
+        agentData(agentId, sessionId)
+            .uuid(queryId)
+            .u32(flags.toLong() and U32_MASK)
+            .u32(searchType.toLong() and U32_MASK)
+            .s32(price)
+            .s32(area)
+            .s32(queryStart)
+            .toByteArray(),
+        true,
+    )
+
+    fun parcelInfoRequest(
+        agentId: Uuid,
+        sessionId: Uuid,
+        parcelId: Uuid,
+    ) = Outgoing(
+        Msg.ParcelInfoRequest,
+        agentData(agentId, sessionId).uuid(parcelId).toByteArray(),
+        true,
+    )
+
+    fun eventInfoRequest(
+        agentId: Uuid,
+        sessionId: Uuid,
+        eventId: Long,
+    ) = Outgoing(
+        Msg.EventInfoRequest,
+        agentData(agentId, sessionId).u32(eventId and U32_MASK).toByteArray(),
+        true,
+    )
+
     fun moneyBalanceRequest(
         agentId: Uuid,
         sessionId: Uuid,
@@ -426,6 +488,56 @@ internal object AgentMessageCodec {
         for ((animId, start) in toggles) w.uuid(animId).bool(start)
         w.u8(1).bin1(ByteArray(0))
         return Outgoing(Msg.AgentAnimation, w.toByteArray(), true)
+    }
+
+    fun activateGestures(
+        agentId: Uuid,
+        sessionId: Uuid,
+        gestures: List<Pair<Uuid, Uuid>>,
+        flags: Long = 0L,
+    ): Outgoing {
+        require(gestures.size <= MAX_U8_COUNT) { "gesture block is a U8 count" }
+        val w = agentData(agentId, sessionId).u32(flags).u8(gestures.size)
+        for ((itemId, assetId) in gestures) {
+            w.uuid(itemId).uuid(assetId).u32(0L)
+        }
+        return Outgoing(Msg.ActivateGestures, w.toByteArray(), true)
+    }
+
+    fun deactivateGestures(
+        agentId: Uuid,
+        sessionId: Uuid,
+        itemIds: List<Uuid>,
+        flags: Long = 0L,
+    ): Outgoing {
+        require(itemIds.size <= MAX_U8_COUNT) { "gesture block is a U8 count" }
+        val w = agentData(agentId, sessionId).u32(flags).u8(itemIds.size)
+        for (itemId in itemIds) {
+            w.uuid(itemId).u32(0L)
+        }
+        return Outgoing(Msg.DeactivateGestures, w.toByteArray(), true)
+    }
+
+    fun soundTrigger(
+        soundId: Uuid,
+        ownerId: Uuid,
+        objectId: Uuid,
+        parentId: Uuid,
+        regionHandle: Long,
+        position: FloatArray,
+        gain: Float = 1f,
+    ): Outgoing {
+        require(position.size == VEC3_SIZE) { "position is an LLVector3" }
+        val w =
+            WireWriter()
+                .uuid(soundId)
+                .uuid(ownerId)
+                .uuid(objectId)
+                .uuid(parentId)
+                .u64(regionHandle)
+                .vec3(position[0], position[1], position[2])
+                .f32(gain)
+        return Outgoing(Msg.SoundTrigger, w.toByteArray(), false)
     }
 
     fun avatarAppearance(

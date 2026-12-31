@@ -55,17 +55,22 @@ object XmlLite {
      * Parse [xml] with a custom [maxDepth] element nesting limit and return the root element.
      * Throws [IllegalArgumentException] on malformed input or if nesting exceeds [maxDepth].
      */
-    fun parse(xml: String, maxDepth: Int): Element {
+    fun parse(
+        xml: String,
+        maxDepth: Int,
+    ): Element {
         require(maxDepth >= 1) { "maxDepth must be at least 1" }
         return Parser(xml, maxDepth).parseDocument()
     }
 
-    private class Parser(private val s: String, private val maxDepth: Int) {
+    private class Parser(
+        private val s: String,
+        private val maxDepth: Int,
+    ) {
         private var pos = 0
         private val len: Int get() = s.length
 
-        private fun fail(reason: String): Nothing =
-            throw IllegalArgumentException("$reason (at offset $pos)")
+        private fun fail(reason: String): Nothing = throw IllegalArgumentException("$reason (at offset $pos)")
 
         fun parseDocument(): Element {
             if (pos < len && s[pos] == '\uFEFF') pos++ // U+FEFF BOM, as the DOM byte path accepts
@@ -110,7 +115,7 @@ object XmlLite {
             pos++
             val tag = readName()
             if (tag.isEmpty()) fail("Expected a tag name")
-            val attributes = LinkedHashMap<String, String>()
+            var attributes: LinkedHashMap<String, String>? = null
             // Start-tag: attributes up to '>' or '/>'.
             while (true) {
                 skipTagWhitespace()
@@ -118,11 +123,11 @@ object XmlLite {
                 when {
                     startsWith("/>") -> {
                         pos += 2
-                        return Element(tag, attributes, emptyList(), "")
+                        return Element(tag, attributes ?: emptyMap(), emptyList(), "")
                     }
                     s[pos] == '>' -> {
                         pos++
-                        return parseContent(tag, attributes, depth)
+                        return parseContent(tag, attributes ?: emptyMap(), depth)
                     }
                     else -> {
                         val name = readName()
@@ -131,72 +136,171 @@ object XmlLite {
                         if (pos >= len || s[pos] != '=') fail("Expected '=' after attribute $name")
                         pos++
                         skipTagWhitespace()
-                        if (pos >= len || (s[pos] != '"' && s[pos] != '\'')) fail("Expected a quoted value for attribute $name")
+                        if (pos >= len || (s[pos] != '"' && s[pos] != '\'')) {
+                            fail("Expected a quoted value for attribute $name")
+                        }
                         val quote = s[pos++]
-                        attributes[name] = readAttributeValue(quote)
+                        val map = attributes ?: LinkedHashMap<String, String>().also { attributes = it }
+                        map[name] = readAttributeValue(quote)
                     }
                 }
             }
         }
 
-        private fun parseContent(tag: String, attributes: Map<String, String>, depth: Int): Element {
-            val children = ArrayList<Element>()
-            val text = StringBuilder()
+        private fun parseContent(
+            tag: String,
+            attributes: Map<String, String>,
+            depth: Int,
+        ): Element {
+            var children: ArrayList<Element>? = null
+            var textStart = -1
+            var textEnd = -1
+            var textBuf: StringBuilder? = null
             while (true) {
                 if (pos >= len) fail("Unclosed element <$tag>")
                 when {
                     startsWith("</") -> {
-                        pos += 2
-                        val close = readName()
-                        skipTagWhitespace()
-                        if (pos >= len || s[pos] != '>') fail("Expected '>' in closing tag </$close>")
-                        pos++
-                        if (close != tag) fail("Mismatched closing tag </$close> for <$tag>")
-                        return Element(tag, attributes, children, text.toString())
+                        consumeClosingTag(tag)
+                        val text = buildElementText(textBuf, textStart, textEnd)
+                        return Element(tag, attributes, children ?: emptyList(), text)
                     }
                     startsWith("<!--") -> skipComment()
                     startsWith("<![CDATA[") -> {
-                        val end = s.indexOf("]]>", pos + 9)
-                        if (end < 0) fail("Unterminated CDATA section")
-                        appendText(text, pos + 9, end)
-                        pos = end + 3
+                        val buf = ensureTextBuf(textBuf, textStart, textEnd)
+                        textBuf = buf
+                        textStart = -1
+                        consumeCdata(buf)
                     }
                     startsWith("<?") -> skipPi()
                     startsWith("<!") -> fail("DOCTYPE is not allowed")
                     s[pos] == '<' -> {
                         val child = parseElement(depth + 1)
-                        children.add(child)
+                        val list = children ?: ArrayList<Element>().also { children = it }
+                        list.add(child)
                     }
-                    else -> appendTextRun(text)
+                    else -> {
+                        val start = pos
+                        val end = scanTextEnd(start)
+                        if (isCleanSingleRun(textBuf, textStart, end)) {
+                            pos = end
+                            textStart = start
+                            textEnd = end
+                        } else {
+                            val buf = ensureTextBuf(textBuf, textStart, textEnd)
+                            textBuf = buf
+                            textStart = -1
+                            appendTextInto(buf, start, end)
+                        }
+                    }
                 }
             }
         }
 
-        /** A raw text run up to the next '<' or '&', with entity decoding and line-ending normalisation. */
-        private fun appendTextRun(text: StringBuilder) {
-            var i = pos
-            while (i < len && s[i] != '<' && s[i] != '&') i++
-            appendText(text, pos, i)
+        private fun isCleanSingleRun(
+            textBuf: StringBuilder?,
+            textStart: Int,
+            end: Int,
+        ): Boolean = textBuf == null && textStart < 0 && (end >= len || s[end] == '<')
+
+        private fun appendTextInto(
+            buf: StringBuilder,
+            start: Int,
+            end: Int,
+        ) {
+            if (end > start) buf.append(s, start, end)
+            appendRemainingText(buf, end)
+        }
+
+        private fun buildElementText(
+            textBuf: StringBuilder?,
+            textStart: Int,
+            textEnd: Int,
+        ): String =
+            when {
+                textBuf != null -> textBuf.toString()
+                textStart >= 0 -> s.substring(textStart, textEnd)
+                else -> ""
+            }
+
+        private fun ensureTextBuf(
+            buf: StringBuilder?,
+            textStart: Int,
+            textEnd: Int,
+        ): StringBuilder =
+            buf ?: StringBuilder().also { sb ->
+                if (textStart >= 0) sb.append(s, textStart, textEnd)
+            }
+
+        private fun consumeClosingTag(tag: String) {
+            pos += 2
+            val closeStart = pos
+            skipName()
+            val closeEnd = pos
+            skipTagWhitespace()
+            if (pos >= len || s[pos] != '>') {
+                fail("Expected '>' in closing tag </${s.substring(closeStart, closeEnd)}>")
+            }
+            pos++
+            val lengthMatches = (closeEnd - closeStart) == tag.length
+            if (!lengthMatches || !s.regionMatches(closeStart, tag, 0, tag.length)) {
+                fail("Mismatched closing tag </${s.substring(closeStart, closeEnd)}> for <$tag>")
+            }
+        }
+
+        private fun consumeCdata(buf: StringBuilder) {
+            val end = s.indexOf("]]>", pos + 9)
+            if (end < 0) fail("Unterminated CDATA section")
+            appendText(buf, pos + 9, end)
+            pos = end + 3
+        }
+
+        private fun scanTextEnd(start: Int): Int {
+            var i = start
+            while (i < len) {
+                val c = s[i]
+                if (c == '<' || c == '&' || c == '\r') break
+                i++
+            }
+            return i
+        }
+
+        private fun appendRemainingText(
+            buf: StringBuilder,
+            from: Int,
+        ) {
+            var i = from
+            while (i < len) {
+                val c = s[i]
+                if (c == '<' || c == '&') break
+                i++
+            }
+            if (i > from) appendText(buf, from, i)
             pos = i
             if (pos < len && s[pos] == '&') {
-                text.append(readEntity())
+                buf.append(readEntity())
             }
         }
 
         /** Append s[from, until) with XML line-ending normalisation (\r\n and \r become \n). */
-        private fun appendText(text: StringBuilder, from: Int, until: Int) {
+        private fun appendText(
+            text: StringBuilder,
+            from: Int,
+            until: Int,
+        ) {
             var i = from
+            var runStart = from
             while (i < until) {
-                val c = s[i]
-                if (c == '\r') {
+                if (s[i] == '\r') {
+                    if (i > runStart) text.append(s, runStart, i)
                     text.append('\n')
                     i++
                     if (i < until && s[i] == '\n') i++
+                    runStart = i
                 } else {
-                    text.append(c)
                     i++
                 }
             }
+            if (i > runStart) text.append(s, runStart, i)
         }
 
         private fun readAttributeValue(quote: Char): String {
@@ -236,11 +340,12 @@ object XmlLite {
                 "quot" -> "\""
                 "apos" -> "'"
                 else -> {
-                    val cp = when {
-                        name.startsWith("#x") || name.startsWith("#X") -> name.substring(2).toIntOrNull(16)
-                        name.startsWith("#") -> name.substring(1).toIntOrNull()
-                        else -> null
-                    } ?: fail("Undefined entity &$name;")
+                    val cp =
+                        when {
+                            name.startsWith("#x") || name.startsWith("#X") -> name.substring(2).toIntOrNull(16)
+                            name.startsWith("#") -> name.substring(1).toIntOrNull()
+                            else -> null
+                        } ?: fail("Undefined entity &$name;")
                     if (cp < 0 || cp > 0x10FFFF || cp in 0xD800..0xDFFF) fail("Bad character reference &$name;")
                     if (cp < 0x10000) {
                         Char(cp).toString()
@@ -252,13 +357,27 @@ object XmlLite {
             }
         }
 
-        private fun readName(): String {
-            val start = pos
+        private fun skipName() {
             while (pos < len) {
                 val c = s[pos]
-                if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '/' || c == '>' || c == '=' || c == '<') break
+                if (c == ' ' ||
+                    c == '\t' ||
+                    c == '\r' ||
+                    c == '\n' ||
+                    c == '/' ||
+                    c == '>' ||
+                    c == '=' ||
+                    c == '<'
+                ) {
+                    break
+                }
                 pos++
             }
+        }
+
+        private fun readName(): String {
+            val start = pos
+            skipName()
             return s.substring(start, pos)
         }
 

@@ -122,6 +122,27 @@ On non-Windows hosts, you can still cross-compile `commonMain`, `nativeMain`, an
 ./gradlew :compileKotlinMingwX64
 ```
 
+### Gradle Wrapper & Dependency Verification
+
+This repository cryptographically verifies both the Gradle wrapper distribution and all third-party plugins and dependencies:
+
+- **Wrapper distribution checksum (`gradle/wrapper/gradle-wrapper.properties`)**: `distributionSha256Sum` pins the official SHA-256 digest of the Gradle distribution archive. When upgrading Gradle, fetch the official checksum from `https://services.gradle.org/distributions/gradle-<version>-bin.zip.sha256` and update the wrapper while preserving `networkTimeout=120000`:
+  ```bash
+  ./gradlew wrapper \
+    --gradle-version <version> \
+    --gradle-distribution-sha256-sum <sha256> \
+    --network-timeout 120000
+  ```
+- **Dependency verification (`gradle/verification-metadata.xml` and `gradle/verification-keyring.keys`)**: Gradle enforces PGP signature and SHA-256 verification (`pgp,sha256`) for all plugins and libraries resolved from `google()`, `mavenCentral()`, and `gradlePluginPortal()`. When adding or bumping a plugin or dependency in `build.gradle.kts`, refresh the verification metadata and ASCII-armored keyring:
+  ```bash
+  ./gradlew --write-verification-metadata pgp,sha256 --export-keys \
+    verifyCommonTestImports compileCommonMainKotlinMetadata compileKotlinJvm jvmTest \
+    spotlessCheck detekt compileDebugKotlinAndroid assembleDebug \
+    compileKotlinMingwX64 compileKotlinLinuxX64 dependencies
+  rm -f gradle/verification-keyring.gpg
+  ```
+  Review the resulting diff in `gradle/verification-metadata.xml` (checking any newly added `<trusted-key>`, `<ignored-key>`, or `<sha256>` entries) and commit both `gradle/verification-metadata.xml` and `gradle/verification-keyring.keys` (do not commit the binary `gradle/verification-keyring.gpg`). Then re-run `./gradlew verifyCommonTestImports compileCommonMainKotlinMetadata jvmTest` without `--write-verification-metadata` to confirm verification passes.
+
 ## Style & Static Analysis Guardrails
 
 - **Code style**: `.editorconfig` codifies `kotlin.code.style=official` (`ktlint_official`) with 4-space indentation, LF line endings, final newlines, trimmed trailing whitespace, and a 120-character line limit for `.kt` and `.kts` files.

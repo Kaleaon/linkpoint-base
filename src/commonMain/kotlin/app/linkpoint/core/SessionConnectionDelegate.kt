@@ -96,7 +96,9 @@ internal class SessionConnectionDelegate(
             chatHistoryRefreshJobs.values.forEach { it.cancel() }
             chatHistoryRefreshJobs.clear()
             dispatch.resetMuteListRetryState()
+            cancelDirectoryAndInspectorWaiters()
             cancelWaiters(createItemWaiters)
+            cancelWaiters(estateCovenantWaits)
             clearSessionState()
             try {
                 login = result
@@ -274,6 +276,8 @@ internal class SessionConnectionDelegate(
             _parcel.value = null
             _parcelMedia.value = null
             _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
+            estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
+            estateCovenantWaits.clear()
         }
     }
 
@@ -608,7 +612,15 @@ internal class SessionConnectionDelegate(
         }
     }
 
-    internal fun scheduleCapsRecovery(seed: String) {
+    private fun <T> scheduleRecovery(
+        category: String,
+        code: String,
+        description: String,
+        maxRetries: Int,
+        disconnectReason: (DiagnosticError) -> String,
+        recover: suspend () -> T,
+        onRecovered: (T) -> Unit = {},
+    ) {
         with(ctx) {
             if (intentionalLogout ||
                 _state.value == ConnectionState.LOGGING_OUT ||
@@ -622,22 +634,20 @@ internal class SessionConnectionDelegate(
                 SessionRecoveryState(
                     phase = RecoveryPhase.DETECTING,
                     attempts = 0,
-                    maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+                    maxRetries = maxRetries,
                     isOnline = online,
                     message =
                         if (online) {
-                            t(
-                                StringKeys.SESSION_RECONNECTING,
-                            )
+                            t(StringKeys.SESSION_RECONNECTING)
                         } else {
                             t(StringKeys.SESSION_RECOVERY_WAITING_NETWORK)
                         },
                 )
             errorRecoveryManager.enqueueRetryAsync(
-                category = "caps",
-                code = "EVENT_QUEUE_RECOVERY",
-                description = "Refetch simulator capabilities and restart event queue",
-                maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+                category = category,
+                code = code,
+                description = description,
+                maxRetries = maxRetries,
                 onAttempt = { attempt, max ->
                     if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
                         _recoveryState.value =
@@ -661,16 +671,13 @@ internal class SessionConnectionDelegate(
                     if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
                         failSessionRecovery(
                             error,
-                            disconnectReason = t(StringKeys.SESSION_RECOVERY_FAILED, mapOf("reason" to error.message)),
+                            disconnectReason = disconnectReason(error),
                         )
                     }
                 },
             ) {
                 if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
-                val freshSeedResult = Caps.fetchWithFeatures(http, seed)
-                if (freshSeedResult.caps["EventQueueGet"].isNullOrBlank()) {
-                    throw HttpException("Seed capability did not return EventQueueGet", 404)
-                }
+                val result = recover()
                 if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
                 _state.value = ConnectionState.CONNECTED
                 _recoveryState.value =
@@ -679,8 +686,32 @@ internal class SessionConnectionDelegate(
                         isOnline = networkMonitor.isOnline.value,
                         message = t(StringKeys.SESSION_RECOVERED),
                     )
-                restartCapsWithFetched(seed, freshSeedResult)
+                onRecovered(result)
             }
+        }
+    }
+
+    internal fun scheduleCapsRecovery(seed: String) {
+        with(ctx) {
+            scheduleRecovery(
+                category = "caps",
+                code = "EVENT_QUEUE_RECOVERY",
+                description = "Refetch simulator capabilities and restart event queue",
+                maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+                disconnectReason = { error ->
+                    t(StringKeys.SESSION_RECOVERY_FAILED, mapOf("reason" to error.message))
+                },
+                recover = {
+                    val freshSeedResult = Caps.fetchWithFeatures(http, seed)
+                    if (freshSeedResult.caps["EventQueueGet"].isNullOrBlank()) {
+                        throw HttpException("Seed capability did not return EventQueueGet", 404)
+                    }
+                    freshSeedResult
+                },
+                onRecovered = { freshSeedResult ->
+                    restartCapsWithFetched(seed, freshSeedResult)
+                },
+            )
         }
     }
 
@@ -703,68 +734,19 @@ internal class SessionConnectionDelegate(
                 }
                 return
             }
-            _state.value = ConnectionState.RECOVERING
-            val online = networkMonitor.isOnline.value
-            _recoveryState.value =
-                SessionRecoveryState(
-                    phase = RecoveryPhase.DETECTING,
-                    attempts = 0,
-                    maxRetries = CIRCUIT_RECOVERY_MAX_RETRIES,
-                    isOnline = online,
-                    message =
-                        if (online) {
-                            t(
-                                StringKeys.SESSION_RECONNECTING,
-                            )
-                        } else {
-                            t(StringKeys.SESSION_RECOVERY_WAITING_NETWORK)
-                        },
-                )
             val recoveryTimeoutMs = minOf(handshakeTimeoutMs, maxOf(silenceTimeoutMs, 500L))
-            errorRecoveryManager.enqueueRetryAsync(
+            scheduleRecovery(
                 category = "circuit",
                 code = "CIRCUIT_RECOVERY",
                 description = "Re-establish simulator circuit to $ip:$port",
                 maxRetries = CIRCUIT_RECOVERY_MAX_RETRIES,
-                onAttempt = { attempt, max ->
-                    if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
-                        _recoveryState.value =
-                            SessionRecoveryState(
-                                phase = RecoveryPhase.RECONNECTING,
-                                attempts = attempt,
-                                maxRetries = max,
-                                isOnline = networkMonitor.isOnline.value,
-                                message =
-                                    t(
-                                        StringKeys.SESSION_RECONNECTING_ATTEMPT,
-                                        mapOf(
-                                            "attempt" to attempt.toString(),
-                                            "max" to max.toString(),
-                                        ),
-                                    ),
-                            )
-                    }
+                disconnectReason = { error ->
+                    "${t(StringKeys.SESSION_DISCONNECTED_NO_RESPONSE)}: ${error.message}"
                 },
-                onExhausted = { error ->
-                    if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
-                        failSessionRecovery(
-                            error,
-                            disconnectReason = "${t(StringKeys.SESSION_DISCONNECTED_NO_RESPONSE)}: ${error.message}",
-                        )
-                    }
+                recover = {
+                    enterSimulator(ip, port, seed, timeoutMs = recoveryTimeoutMs, circuitCode = code)
                 },
-            ) {
-                if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
-                enterSimulator(ip, port, seed, timeoutMs = recoveryTimeoutMs, circuitCode = code)
-                if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
-                _state.value = ConnectionState.CONNECTED
-                _recoveryState.value =
-                    SessionRecoveryState(
-                        phase = RecoveryPhase.RECOVERED,
-                        isOnline = networkMonitor.isOnline.value,
-                        message = t(StringKeys.SESSION_RECOVERED),
-                    )
-            }
+            )
         }
     }
 
@@ -829,7 +811,7 @@ internal class SessionConnectionDelegate(
         }
     }
 
-    private fun <T> cancelWaiters(map: SynchronizedMap<Uuid, CompletableDeferred<T>>) {
+    private fun <K, T> cancelWaiters(map: SynchronizedMap<K, CompletableDeferred<T>>) {
         for ((key, _) in map.entriesSnapshot()) {
             map.remove(key)?.cancel()
         }
@@ -894,6 +876,8 @@ internal class SessionConnectionDelegate(
             materialFetcher.clear()
             meshFetcher.clear()
             gestureFetcher.clear()
+            _activeGestureIds.value = emptySet()
+            _activeGestureTriggers.value = emptyList()
             ownAnimations.clear()
             materialWriter.clear()
             propertiesStore.clear()
@@ -920,6 +904,9 @@ internal class SessionConnectionDelegate(
             keyboardRunning = false
             controllerControlFlags = 0L
             bodyYaw = 0f
+            _presenceStatus.value = app.linkpoint.core.im.PresenceStatus.ONLINE
+            presenceAutoResponsePolicy.clearHistory()
+            recomputeControlFlags()
 
             // Per-login identity fields
             login = null
@@ -997,11 +984,10 @@ internal class SessionConnectionDelegate(
                     cancelWaiters(classifiedsWaits)
                     cancelWaiters(classifiedInfoWaits)
                     cancelWaiters(notesWaits)
-                    cancelWaiters(peopleWaits)
-                    cancelWaiters(placesWaits)
-                    cancelWaiters(eventsWaits)
+                    cancelDirectoryAndInspectorWaiters()
                     cancelWaiters(propertiesWaits)
                     cancelWaiters(createItemWaiters)
+                    cancelWaiters(estateCovenantWaits)
                     movementDone?.cancel()
                     movementDone = null
                     logoutDone?.cancel()
@@ -1022,7 +1008,26 @@ internal class SessionConnectionDelegate(
                 f and (AgentControl.AT_POS or AgentControl.AT_NEG or AgentControl.LEFT_POS or AgentControl.LEFT_NEG) !=
                     0L
             if (moving && (keyboardRunning || gameControl.lastActions.isRunning)) f = f or AgentControl.FAST_AT
+            if (_presenceStatus.value != app.linkpoint.core.im.PresenceStatus.ONLINE) {
+                f = f or AgentControl.AWAY
+            }
             controlFlags = f
+        }
+    }
+
+    fun setPresenceStatus(status: app.linkpoint.core.im.PresenceStatus) {
+        with(ctx) {
+            _presenceStatus.value = status
+            recomputeControlFlags()
+            if (_state.value == ConnectionState.CONNECTED) {
+                sendAgentUpdate()
+            }
+        }
+    }
+
+    fun updatePresenceAutoResponseConfig(config: app.linkpoint.core.im.PresenceAutoResponseConfig) {
+        with(ctx) {
+            _presenceAutoResponseConfig.value = config
         }
     }
 
@@ -1259,8 +1264,10 @@ internal class SessionConnectionDelegate(
         with(ctx) {
             while (currentCoroutineContext().isActive) {
                 delay(watchdogIntervalMs)
-                // Expire stale typing indications (U-18) even while idle.
-                conversationStore.sweepTyping(clock())
+                // Expire stale typing indications (U-18) and timed group snoozes even while idle.
+                val nowMs = clock()
+                conversationStore.sweepTyping(nowMs)
+                conversationStore.sweepSnoozes(nowMs)
                 val c = circuit ?: continue
                 if (_state.value == ConnectionState.CONNECTED && clock() - c.lastReceivedAt > silenceTimeoutMs) {
                     scheduleCircuitRecovery()
