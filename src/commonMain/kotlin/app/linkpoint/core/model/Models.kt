@@ -106,6 +106,24 @@ data class NearbyAvatar(
     val y: Int,
     val z: Int,
     val distance: Double?,
+    val firstSeenAtMs: Long? = null,
+    val isTyping: Boolean = false,
+    val isSitting: Boolean = false,
+)
+
+/** Direction of a nearby avatar presence transition on radar sweeps. */
+enum class RadarPresenceTransition {
+    ENTER,
+    LEAVE,
+}
+
+/** Enter/leave transition emitted when a nearby avatar appears or disappears between coarse location sweeps. */
+data class RadarPresenceEvent(
+    val avatarId: Uuid,
+    val displayName: String?,
+    val transition: RadarPresenceTransition,
+    val distance: Double?,
+    val timestampMs: Long,
 )
 
 data class RegionInfo(
@@ -675,6 +693,35 @@ data class TeleportSessionState(
     val startedAt: Long = Clock.System.now().toEpochMilliseconds(),
     val completedAt: Long? = null,
 )
+
+/** Scripted object pay-price reply from PayPriceReply (Low 162). */
+data class ObjectPayPriceInfo(
+    val objectId: Uuid,
+    val defaultPayPrice: Int,
+    val buttons: List<Int>,
+)
+
+/** Outcome of an in-world object purchase request (`ObjectBuy`, Low 102). */
+sealed class BuyObjectResult {
+    /** Single-shot `ObjectBuy` was sent; purchased item/contents will be delivered to [destinationFolderId]. */
+    data class Sent(
+        val destinationFolderId: Uuid,
+    ) : BuyObjectResult()
+
+    /** Known L$ balance is below the requested [price]; no packet was transmitted. */
+    data class InsufficientBalance(
+        val balance: Int,
+        val price: Int,
+    ) : BuyObjectResult()
+
+    /** Sale parameters were invalid (`saleType !in 1..3` or `salePrice < 0`); no packet was transmitted. */
+    data class InvalidSale(
+        val reason: String,
+    ) : BuyObjectResult()
+
+    /** Session is not currently connected; no packet was transmitted. */
+    data object Disconnected : BuyObjectResult()
+}
 
 /**
  * Estate covenant metadata returned by [app.linkpoint.core.ViewerSession.requestEstateCovenant]

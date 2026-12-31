@@ -432,6 +432,38 @@ internal object AgentMessageCodec {
         true,
     )
 
+    /**
+     * Request a scripted object's pay prices (RequestPayPrice, Low 161):
+     * ObjectData block carrying only ObjectID (message_template.msg).
+     */
+    fun requestPayPrice(objectId: Uuid) = Outgoing(Msg.RequestPayPrice, WireWriter().uuid(objectId).toByteArray(), true)
+
+    /**
+     * Buy an in-world object (ObjectBuy, Low 102):
+     * AgentData (AgentID, SessionID, GroupID, CategoryID) +
+     * ObjectData (count=1, ObjectLocalID U32, SaleType U8, SalePrice S32).
+     */
+    fun objectBuy(
+        agentId: Uuid,
+        sessionId: Uuid,
+        localId: Long,
+        saleType: Int,
+        salePrice: Int,
+        categoryId: Uuid,
+        groupId: Uuid = Uuid.ZERO,
+    ) = Outgoing(
+        Msg.ObjectBuy,
+        agentData(agentId, sessionId)
+            .uuid(groupId)
+            .uuid(categoryId)
+            .u8(1)
+            .u32(localId)
+            .u8(saleType and BYTE_MASK)
+            .s32(salePrice)
+            .toByteArray(),
+        true,
+    )
+
     fun mapNameRequest(
         agentId: Uuid,
         sessionId: Uuid,

@@ -169,6 +169,7 @@ internal class SessionConnectionDelegate(
                 false
             _taskInventories.value = emptyMap()
             _objectProperties.value = emptyMap()
+            clearPayPriceState()
             for ((txId, _) in createItemWaiters.entriesSnapshot()) {
                 createItemWaiters.remove(txId)?.cancel()
             }
@@ -348,10 +349,11 @@ internal class SessionConnectionDelegate(
             particleScene.clear()
             grassScene.clear()
             heightmap.clear()
-            _nearby.value = emptyList()
+            social.resetNearbyPresence()
             _parcel.value = null
             _parcelMedia.value = null
             _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
+            clearPayPriceState()
             estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
             estateCovenantWaits.clear()
         }
@@ -903,6 +905,7 @@ internal class SessionConnectionDelegate(
             _activeGestureTriggers.value = emptyList()
             centralBake.onDisconnected()
             ownAppearance.onDisconnected()
+            clearPayPriceState()
             voice.onDisconnected()
             estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
             estateCovenantWaits.clear()
@@ -938,7 +941,7 @@ internal class SessionConnectionDelegate(
             circuit?.close()
             circuit = null
             closeChildren()
-            _nearby.value = emptyList()
+            social.resetNearbyPresence()
             teleport.resetOnTeardown()
             _presenceStatus.value = app.linkpoint.core.im.PresenceStatus.ONLINE
             presenceAutoResponsePolicy.clearHistory()
