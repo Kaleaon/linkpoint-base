@@ -36,6 +36,9 @@ object ImDialog {
     /** Leave a chat session. */
     const val SESSION_DROP = 18
     const val MESSAGE_FROM_OBJECT = 19
+
+    /** Automatic reply sent while Away, Busy, or using an IM autoresponse mode. */
+    const val BUSY_AUTO_RESPONSE = 20
     const val REQUEST_TELEPORT = 22
     const val ACCEPT_TELEPORT = 23
     const val DENY_TELEPORT = 24

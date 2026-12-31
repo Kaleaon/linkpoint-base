@@ -10,10 +10,16 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** One rotation key of a [JointMotion]: a compressed quaternion (w reconstructed) at [time]. */
-data class RotKey(val time: Float, val rotation: Quat)
+data class RotKey(
+    val time: Float,
+    val rotation: Quat,
+)
 
 /** One position key of a [JointMotion] (only the pelvis carries these in practice). */
-data class PosKey(val time: Float, val position: Vec3)
+data class PosKey(
+    val time: Float,
+    val position: Vec3,
+)
 
 /** One joint's curves inside a [KeyframeAnimation]: rotation and position keys, time-ordered. */
 data class JointMotion(
@@ -75,13 +81,17 @@ data class KeyframeAnimation(
 ) {
     /** Highest effective joint priority in the file (per-joint, with USE_MOTION_PRIORITY resolved). */
     val maxPriority: Int =
-        joints.maxOfOrNull { if (it.priority == KeyframeMotion.USE_MOTION_PRIORITY) basePriority else it.priority } ?: basePriority
+        joints.maxOfOrNull { if (it.priority == KeyframeMotion.USE_MOTION_PRIORITY) basePriority else it.priority }
+            ?: basePriority
 
     fun joint(name: String): JointMotion? = joints.firstOrNull { it.name == name }
 }
 
 /** Where a running motion is sampled and how strongly it applies; see [KeyframeMotion.animationTiming]. */
-data class MotionTiming(val time: Float, val weight: Float)
+data class MotionTiming(
+    val time: Float,
+    val weight: Float,
+)
 
 /**
  * The `.anim` (LLKeyframeMotion) decoder and sampler.
@@ -126,10 +136,11 @@ object KeyframeMotion {
     const val CONSTRAINT_TYPE_PLANE: Int = 1
 
     /** SL-17206: these two built-ins are forced non-looping by the viewer regardless of the file. */
-    private val FORCE_NO_LOOP: Set<Uuid> = setOf(
-        Uuid.fromString("ca1baf4d-0a18-5a1f-0330-e4bd1e71f09e"), // female land
-        Uuid.fromString("6a9a173b-61fa-3ad5-01fa-a851cfc5f66a"), // formal female land
-    )
+    private val FORCE_NO_LOOP: Set<Uuid> =
+        setOf(
+            Uuid.fromString("ca1baf4d-0a18-5a1f-0330-e4bd1e71f09e"), // female land
+            Uuid.fromString("6a9a173b-61fa-3ad5-01fa-a851cfc5f66a"), // formal female land
+        )
 
     /**
      * Decode [bytes] as a `.anim` asset. [assetId] is the UUID the bytes
@@ -141,7 +152,11 @@ object KeyframeMotion {
      * `mRoot` reject the file unconditionally. Returns null for any
      * file the viewer would refuse.
      */
-    fun decode(bytes: ByteArray, assetId: Uuid? = null, allowInvalidJoints: Boolean = true): KeyframeAnimation? =
+    fun decode(
+        bytes: ByteArray,
+        assetId: Uuid? = null,
+        allowInvalidJoints: Boolean = true,
+    ): KeyframeAnimation? =
         try {
             Reader(bytes).decode(assetId, allowInvalidJoints)
         } catch (e: Exception) {
@@ -149,7 +164,11 @@ object KeyframeMotion {
         }
 
     /** U16 dequantization: linear map into [lo, hi], snapping values within one step of zero to zero. */
-    fun u16ToF32(v: Int, lo: Float, hi: Float): Float {
+    fun u16ToF32(
+        v: Int,
+        lo: Float,
+        hi: Float,
+    ): Float {
         val span = hi - lo
         val result = v * (1f / 65535f) * span + lo
         return if (abs(result) < span * (1f / 65535f)) 0f else result
@@ -160,7 +179,11 @@ object KeyframeMotion {
      * the same hemisphere, `slerp` (constant angular speed) when they
      * are more than 90 degrees apart.
      */
-    fun nlerp(t: Float, a: Quat, b: Quat): Quat {
+    fun nlerp(
+        t: Float,
+        a: Quat,
+        b: Quat,
+    ): Quat {
         val dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
         if (dot < 0f) return slerp(t, a, b)
         val x = a.x + (b.x - a.x) * t
@@ -172,10 +195,23 @@ object KeyframeMotion {
     }
 
     /** Shortest-path spherical interpolation (the viewer's `slerp` branch of `nlerp`). */
-    fun slerp(t: Float, a: Quat, b: Quat): Quat {
+    fun slerp(
+        t: Float,
+        a: Quat,
+        b: Quat,
+    ): Quat {
         var dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
-        var bx = b.x; var by = b.y; var bz = b.z; var bw = b.w
-        if (dot < 0f) { dot = -dot; bx = -bx; by = -by; bz = -bz; bw = -bw }
+        var bx = b.x
+        var by = b.y
+        var bz = b.z
+        var bw = b.w
+        if (dot < 0f) {
+            dot = -dot
+            bx = -bx
+            by = -by
+            bz = -bz
+            bw = -bw
+        }
         if (dot > 0.9995f) return nlerpPositive(t, a, Quat(bx, by, bz, bw))
         val angle = acos(dot.coerceIn(-1f, 1f))
         val sinAngle = sin(angle)
@@ -183,11 +219,18 @@ object KeyframeMotion {
         val wa = sin((1f - t) * angle) / sinAngle
         val wb = sin(t * angle) / sinAngle
         return Quat(
-            a.x * wa + bx * wb, a.y * wa + by * wb, a.z * wa + bz * wb, a.w * wa + bw * wb,
+            a.x * wa + bx * wb,
+            a.y * wa + by * wb,
+            a.z * wa + bz * wb,
+            a.w * wa + bw * wb,
         )
     }
 
-    private fun nlerpPositive(t: Float, a: Quat, b: Quat): Quat {
+    private fun nlerpPositive(
+        t: Float,
+        a: Quat,
+        b: Quat,
+    ): Quat {
         val x = a.x + (b.x - a.x) * t
         val y = a.y + (b.y - a.y) * t
         val z = a.z + (b.z - a.z) * t
@@ -202,36 +245,33 @@ object KeyframeMotion {
      * is returned raw; an exact key returns raw; between keys it is
      * [nlerp]. Null when the joint has no rotation keys.
      */
-    fun sampleRotation(joint: JointMotion, time: Float): Quat? {
+    fun sampleRotation(
+        joint: JointMotion,
+        time: Float,
+    ): Quat? {
         val keys = joint.rotations
         if (keys.isEmpty()) return null
-        val idx = keys.indexOfFirst { it.time >= time }
-        if (idx < 0) return keys.last().rotation
-        if (idx == 0 || time == keys[idx].time) return keys[idx].rotation
-        val prev = keys[idx - 1]
-        val next = keys[idx]
-        val span = next.time - prev.time
-        if (span == 0f) return next.rotation
-        return nlerp((time - prev.time) / span, prev.rotation, next.rotation)
+        val lastIndex = keys.lastIndex
+        return when {
+            !(time <= keys[lastIndex].time) -> keys[lastIndex].rotation
+            time <= keys[0].time -> keys[0].rotation
+            else -> sampleRotationBetween(keys, lastIndex, time)
+        }
     }
 
     /** Sample a joint's position curve at [time]: same key rules as rotation, plain lerp between keys. */
-    fun samplePosition(joint: JointMotion, time: Float): Vec3? {
+    fun samplePosition(
+        joint: JointMotion,
+        time: Float,
+    ): Vec3? {
         val keys = joint.positions
         if (keys.isEmpty()) return null
-        val idx = keys.indexOfFirst { it.time >= time }
-        if (idx < 0) return keys.last().position
-        if (idx == 0 || time == keys[idx].time) return keys[idx].position
-        val prev = keys[idx - 1]
-        val next = keys[idx]
-        val span = next.time - prev.time
-        if (span == 0f) return next.position
-        val u = (time - prev.time) / span
-        return Vec3(
-            prev.position.x + (next.position.x - prev.position.x) * u,
-            prev.position.y + (next.position.y - prev.position.y) * u,
-            prev.position.z + (next.position.z - prev.position.z) * u,
-        )
+        val lastIndex = keys.lastIndex
+        return when {
+            !(time <= keys[lastIndex].time) -> keys[lastIndex].position
+            time <= keys[0].time -> keys[0].position
+            else -> samplePositionBetween(keys, lastIndex, time)
+        }
     }
 
     /** The viewer's `cubic_step` ease curve: x squared times (3 - 2x), clamped to [0, 1]. */
@@ -251,7 +291,11 @@ object KeyframeMotion {
      * [elapsed] is seconds since activation; [stoppedFor] is seconds
      * since the motion was told to stop, or negative while running.
      */
-    fun animationTiming(anim: KeyframeAnimation, elapsed: Float, stoppedFor: Float = -1f): MotionTiming {
+    fun animationTiming(
+        anim: KeyframeAnimation,
+        elapsed: Float,
+        stoppedFor: Float = -1f,
+    ): MotionTiming {
         val length = anim.duration
         val inPoint = anim.loopIn
         val outPoint = anim.loopOut
@@ -275,6 +319,7 @@ object KeyframeMotion {
         }
         val inFactor = if (elapsed >= anim.easeIn || anim.easeIn < 0.001f) 1f else cubicStep(elapsed / anim.easeIn)
         var outFactor = 1f
+
         fun easeOutAt(since: Float) = if (anim.easeOut < 0.001f) 0f else cubicStep(1f - since / anim.easeOut)
         if (stoppedFor >= 0f) {
             val naturalTail = elapsed - (length - anim.easeOut)
@@ -287,15 +332,20 @@ object KeyframeMotion {
         return MotionTiming(time, inFactor * outFactor)
     }
 
-    private class Reader(bytes: ByteArray) {
+    private class Reader(
+        bytes: ByteArray,
+    ) {
         // Seam #6: the common cursor replaces the LE ByteBuffer; its
         // truncation IllegalArgumentException lands in decode()'s
         // catch-all -> null, exactly where BufferUnderflowException did.
         private val cur = ByteCursor(bytes)
 
         private fun u16(): Int = cur.u16LE()
+
         private fun s32(): Int = cur.s32LE()
+
         private fun u32(): Long = cur.u32LE()
+
         private fun f32(): Float = cur.f32LE()
 
         private fun cstr(): String {
@@ -308,7 +358,10 @@ object KeyframeMotion {
             return text
         }
 
-        private fun bytesSlice(offset: Int, length: Int): ByteArray {
+        private fun bytesSlice(
+            offset: Int,
+            length: Int,
+        ): ByteArray {
             val dup = cur.copy()
             dup.pos = offset
             return dup.bytes(length)
@@ -323,7 +376,10 @@ object KeyframeMotion {
 
         private fun vec3f(): Vec3 = Vec3(f32(), f32(), f32())
 
-        fun decode(assetId: Uuid?, allowInvalidJoints: Boolean): KeyframeAnimation? {
+        fun decode(
+            assetId: Uuid?,
+            allowInvalidJoints: Boolean,
+        ): KeyframeAnimation? {
             val version = u16()
             val subVersion = u16()
             val oldVersion = version == 0 && subVersion == 1
@@ -338,7 +394,12 @@ object KeyframeMotion {
 
             var emote = cstr()
             if (emote == "Closed_Mouth") emote = ""
-            if (assetId != null && emote.isNotEmpty() && emote.equals(assetId.toString(), ignoreCase = true)) return null
+            if (assetId != null &&
+                emote.isNotEmpty() &&
+                emote.equals(assetId.toString(), ignoreCase = true)
+            ) {
+                return null
+            }
 
             val loopIn = f32()
             val loopOut = f32()
@@ -371,8 +432,10 @@ object KeyframeMotion {
                             targetVolume = fixedName16(),
                             targetOffset = vec3f(),
                             targetDir = vec3f(),
-                            easeInStart = f32(), easeInStop = f32(),
-                            easeOutStart = f32(), easeOutStop = f32(),
+                            easeInStart = f32(),
+                            easeInStop = f32(),
+                            easeOutStart = f32(),
+                            easeOutStop = f32(),
                         ),
                     )
                 }
@@ -400,7 +463,11 @@ object KeyframeMotion {
          * an unknown joint name under [allowInvalidJoints] is kept
          * as an inert dummy entry.
          */
-        private fun readJoint(duration: Float, oldVersion: Boolean, allowInvalidJoints: Boolean): JointMotion {
+        private fun readJoint(
+            duration: Float,
+            oldVersion: Boolean,
+            allowInvalidJoints: Boolean,
+        ): JointMotion {
             val name = cstr()
             if (name == "mScreen" || name == "mRoot") throw DecodeReject()
             val priority = s32()
@@ -413,19 +480,21 @@ object KeyframeMotion {
             // times) and the reads below sort by key — same iteration order.
             val rotMap = mutableMapOf<Float, Quat>()
             for (k in 0 until numRotKeys) {
-                val (time, quat) = if (oldVersion) {
-                    val t = f32()
-                    val e = vec3f()
-                    t to mayaQuatZyx(e)
-                } else {
-                    val t = u16ToF32(u16(), 0f, duration)
-                    val q = Quat.fromPacked(
-                        u16ToF32(u16(), -1f, 1f),
-                        u16ToF32(u16(), -1f, 1f),
-                        u16ToF32(u16(), -1f, 1f),
-                    )
-                    t to q
-                }
+                val (time, quat) =
+                    if (oldVersion) {
+                        val t = f32()
+                        val e = vec3f()
+                        t to mayaQuatZyx(e)
+                    } else {
+                        val t = u16ToF32(u16(), 0f, duration)
+                        val q =
+                            Quat.fromPacked(
+                                u16ToF32(u16(), -1f, 1f),
+                                u16ToF32(u16(), -1f, 1f),
+                                u16ToF32(u16(), -1f, 1f),
+                            )
+                        t to q
+                    }
                 rotMap[time] = quat // duplicate times collapse, as in the viewer's std::map
             }
 
@@ -433,23 +502,26 @@ object KeyframeMotion {
             if (numPosKeys < 0) throw DecodeReject()
             val posMap = mutableMapOf<Float, Vec3>()
             for (k in 0 until numPosKeys) {
-                val (time, pos) = if (oldVersion) {
-                    val t = f32()
-                    val p = vec3f()
-                    t to Vec3(
-                        p.x.coerceIn(-MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
-                        p.y.coerceIn(-MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
-                        p.z.coerceIn(-MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
-                    )
-                } else {
-                    val t = u16ToF32(u16(), 0f, duration)
-                    val p = Vec3(
-                        u16ToF32(u16(), -MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
-                        u16ToF32(u16(), -MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
-                        u16ToF32(u16(), -MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
-                    )
-                    t to p
-                }
+                val (time, pos) =
+                    if (oldVersion) {
+                        val t = f32()
+                        val p = vec3f()
+                        t to
+                            Vec3(
+                                p.x.coerceIn(-MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
+                                p.y.coerceIn(-MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
+                                p.z.coerceIn(-MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
+                            )
+                    } else {
+                        val t = u16ToF32(u16(), 0f, duration)
+                        val p =
+                            Vec3(
+                                u16ToF32(u16(), -MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
+                                u16ToF32(u16(), -MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
+                                u16ToF32(u16(), -MAX_PELVIS_OFFSET, MAX_PELVIS_OFFSET),
+                            )
+                        t to p
+                    }
                 posMap[time] = pos
             }
 
@@ -481,7 +553,12 @@ object KeyframeMotion {
          * in `KeyframeMotionTest.legacyVersion01MultiAxisEulerKeysFollowViewerZyx`.
          */
         private fun mayaQuatZyx(eulerDegrees: Vec3): Quat {
-            fun axis(angleDegrees: Float, x: Float, y: Float, z: Float): Quat {
+            fun axis(
+                angleDegrees: Float,
+                x: Float,
+                y: Float,
+                z: Float,
+            ): Quat {
                 // Seam #6: deg * (PI / 180) — probed bit-identical to
                 // java.lang.Math.toRadians over 200k values (JDK 21);
                 // the naive deg / 180 * PI form is NOT bit-identical.
@@ -496,5 +573,60 @@ object KeyframeMotion {
         }
 
         private class DecodeReject : Exception()
+    }
+}
+
+private fun sampleRotationBetween(
+    keys: List<RotKey>,
+    lastIndex: Int,
+    time: Float,
+): Quat {
+    var lo = 1
+    var hi = lastIndex
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (keys[mid].time < time) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    val next = keys[lo]
+    val prev = keys[lo - 1]
+    val span = next.time - prev.time
+    return if (time == next.time || span == 0f) {
+        next.rotation
+    } else {
+        KeyframeMotion.nlerp((time - prev.time) / span, prev.rotation, next.rotation)
+    }
+}
+
+private fun samplePositionBetween(
+    keys: List<PosKey>,
+    lastIndex: Int,
+    time: Float,
+): Vec3 {
+    var lo = 1
+    var hi = lastIndex
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (keys[mid].time < time) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    val next = keys[lo]
+    val prev = keys[lo - 1]
+    val span = next.time - prev.time
+    return if (time == next.time || span == 0f) {
+        next.position
+    } else {
+        val u = (time - prev.time) / span
+        Vec3(
+            prev.position.x + (next.position.x - prev.position.x) * u,
+            prev.position.y + (next.position.y - prev.position.y) * u,
+            prev.position.z + (next.position.z - prev.position.z) * u,
+        )
     }
 }

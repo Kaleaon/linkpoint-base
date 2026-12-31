@@ -13,7 +13,10 @@ import app.linkpoint.core.llsd.XmlLite
  * [app.linkpoint.core.llsd.Base64] codec. The writer is unchanged.
  */
 object XmlRpc {
-    fun methodCall(method: String, struct: Map<String, Any?>): String {
+    fun methodCall(
+        method: String,
+        struct: Map<String, Any?>,
+    ): String {
         val sb = StringBuilder("<?xml version=\"1.0\"?>\n<methodCall>\n<methodName>")
         sb.append(escape(method)).append("</methodName>\n<params>\n<param>\n")
         writeValue(sb, struct)
@@ -21,7 +24,10 @@ object XmlRpc {
         return sb.toString()
     }
 
-    private fun writeValue(sb: StringBuilder, v: Any?) {
+    private fun writeValue(
+        sb: StringBuilder,
+        v: Any?,
+    ) {
         sb.append("<value>")
         when (v) {
             null -> sb.append("<string></string>")
@@ -48,22 +54,30 @@ object XmlRpc {
         sb.append("</value>")
     }
 
-    class Fault(val code: Int, val text: String) : Exception("XML-RPC fault $code: $text")
+    class Fault(
+        val code: Int,
+        val text: String,
+    ) : Exception("XML-RPC fault $code: $text")
 
     /** Parse a methodResponse. Returns the single result value; throws [Fault] for a fault response. */
     fun parseResponse(xml: String): Any? {
-        val root = try {
-            XmlLite.parse(xml)
-        } catch (e: Exception) {
-            throw IllegalArgumentException("The server's response was not valid XML", e)
-        }
+        val root =
+            try {
+                XmlLite.parse(xml)
+            } catch (e: Exception) {
+                throw IllegalArgumentException("The server's response was not valid XML", e)
+            }
         require(root.tag == "methodResponse") { "Not an XML-RPC response" }
         val fault = root.children.firstOrNull { it.tag == "fault" }
         if (fault != null) {
             val value = parseValue(fault.children.first { it.tag == "value" }) as? Map<*, *>
-            throw Fault((value?.get("faultCode") as? Int) ?: 0, value?.get("faultString")?.toString() ?: "Unknown fault")
+            throw Fault(
+                (value?.get("faultCode") as? Int) ?: 0,
+                value?.get("faultString")?.toString() ?: "Unknown fault",
+            )
         }
-        val params = root.children.firstOrNull { it.tag == "params" } ?: throw IllegalArgumentException("No params in response")
+        val params =
+            root.children.firstOrNull { it.tag == "params" } ?: throw IllegalArgumentException("No params in response")
         val param = params.children.first { it.tag == "param" }
         return parseValue(param.children.first { it.tag == "value" })
     }
@@ -73,15 +87,26 @@ object XmlRpc {
         val text = inner.text
         return when (inner.tag) {
             "string" -> text
-            "int", "i4", "i8" -> text.trim().toLongOrNull()?.let { if (it in Int.MIN_VALUE..Int.MAX_VALUE) it.toInt() else it } ?: 0
+            "int", "i4", "i8" ->
+                text.trim().toLongOrNull()?.let {
+                    if (it in
+                        Int.MIN_VALUE..Int.MAX_VALUE
+                    ) {
+                        it.toInt()
+                    } else {
+                        it
+                    }
+                }
+                    ?: 0
             "boolean" -> text.trim() == "1" || text.trim().equals("true", true)
             "double" -> text.trim().toDoubleOrNull() ?: 0.0
             "base64" -> Base64.decode(text.trim())
             "dateTime.iso8601" -> text.trim()
             "nil" -> null
             "struct" -> {
-                val map = LinkedHashMap<String, Any?>()
-                for (member in inner.children.filter { it.tag == "member" }) {
+                val map = LinkedHashMap<String, Any?>(inner.children.size)
+                for (member in inner.children) {
+                    if (member.tag != "member") continue
                     val parts = member.children
                     val name = parts.first { it.tag == "name" }.text
                     map[name] = parseValue(parts.first { it.tag == "value" })
@@ -90,16 +115,27 @@ object XmlRpc {
             }
             "array" -> {
                 val data = inner.children.first { it.tag == "data" }
-                data.children.filter { it.tag == "value" }.map { parseValue(it) }
+                val result = ArrayList<Any?>(data.children.size)
+                for (child in data.children) {
+                    if (child.tag == "value") {
+                        result.add(parseValue(child))
+                    }
+                }
+                result
             }
             else -> throw IllegalArgumentException("Unknown XML-RPC type <${inner.tag}>")
         }
     }
 
-    private fun escape(s: String) = buildString(s.length) {
-        for (c in s) when (c) {
-            '&' -> append("&amp;"); '<' -> append("&lt;"); '>' -> append("&gt;")
-            else -> append(c)
+    private fun escape(s: String) =
+        buildString(s.length) {
+            for (c in s) {
+                when (c) {
+                    '&' -> append("&amp;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    else -> append(c)
+                }
+            }
         }
-    }
 }
