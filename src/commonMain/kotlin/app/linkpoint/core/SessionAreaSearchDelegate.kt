@@ -615,10 +615,7 @@ internal class SessionAreaSearchDelegate(
     }
 
     fun teleportToLandmark(landmarkId: Uuid) {
-        with(ctx) {
-            requireConnected()
-            circuit?.send(Messages.teleportLandmark(agentId, sessionId, landmarkId))
-        }
+        ctx.teleport.teleportToLandmark(landmarkId)
     }
 
     fun startAnimation(animId: Uuid) {

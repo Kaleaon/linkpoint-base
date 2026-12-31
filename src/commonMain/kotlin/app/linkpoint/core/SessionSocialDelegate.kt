@@ -1006,14 +1006,7 @@ internal class SessionSocialDelegate(
             requireConnected()
             when (offer) {
                 is PendingOffer.Lure -> {
-                    val lure = offer.id
-                    connection.startTeleportSession(
-                        offer.fromName.ifBlank { t(StringKeys.SESSION_TELEPORT_DESTINATION) },
-                    )
-                    scope.launch {
-                        connection.settleChildren()
-                        connection.sendTeleportRequest(Messages.teleportLureRequest(agentId, sessionId, lure))
-                    }
+                    teleport.teleportToLure(offer.id, offer.fromName)
                 }
                 is PendingOffer.Friend -> respondToFriendOffer(offer, accept = true)
                 is PendingOffer.Inventory -> acceptInventoryOffer(offer)

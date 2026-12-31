@@ -389,7 +389,7 @@ internal class SessionAutomationDelegate(
     ): CmdLineResult {
         return with(ctx) {
             val region = currentRegionName() ?: return CmdLineResult.Consumed(t(StringKeys.CMD_UNKNOWN_REGION))
-            return runCatching { connection.teleport(region, x, y, z) }.fold(
+            return runCatching { teleport.teleport(region, x, y, z) }.fold(
                 onSuccess = { CmdLineResult.Consumed(successReport) },
                 onFailure = {
                     CmdLineResult.Consumed(
@@ -491,7 +491,7 @@ internal class SessionAutomationDelegate(
                 }
                 CmdLine.Command.TELEPORT_HOME -> {
                     if (!connected) return notConnected()
-                    runCatching { connection.teleportHome() }.fold(
+                    runCatching { teleport.teleportHome() }.fold(
                         onSuccess = { CmdLineResult.Consumed(t(StringKeys.CMD_TELEPORTING_HOME)) },
                         onFailure = {
                             CmdLineResult.Consumed(
@@ -512,7 +512,7 @@ internal class SessionAutomationDelegate(
                             t(StringKeys.CMD_USAGE_TP_REGION, mapOf("word" to word)),
                         )
                     }
-                    runCatching { connection.teleport(args) }.fold(
+                    runCatching { teleport.teleport(args) }.fold(
                         onSuccess = {
                             CmdLineResult.Consumed(
                                 t(StringKeys.CMD_TELEPORTING_TO_REGION, mapOf("region" to args)),

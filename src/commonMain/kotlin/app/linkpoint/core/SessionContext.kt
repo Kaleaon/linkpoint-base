@@ -57,10 +57,8 @@ import app.linkpoint.core.net.Circuit
 import app.linkpoint.core.net.ErrorRecoveryManager
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.Incoming
-import app.linkpoint.core.net.MapBlockInfo
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.NetworkMonitor
-import app.linkpoint.core.net.Outgoing
 import app.linkpoint.core.net.Received
 import app.linkpoint.core.net.XferDownloader
 import app.linkpoint.core.render.AvatarComplexityGatherer
@@ -149,6 +147,7 @@ internal class SessionContext(
     lateinit var inventoryDelegate: SessionInventoryDelegate
     lateinit var economyRender: SessionEconomyRenderDelegate
     lateinit var automation: SessionAutomationDelegate
+    lateinit var teleport: TeleportCoordinator
 
     internal val ids = atomic(1L)
 
@@ -549,9 +548,9 @@ internal class SessionContext(
                 x: Float,
                 y: Float,
                 z: Float,
-            ) = connection.teleport(region, x, y, z)
+            ) = teleport.teleport(region, x, y, z)
 
-            override suspend fun teleportHome() = connection.teleportHome()
+            override suspend fun teleportHome() = teleport.teleportHome()
 
             override suspend fun sit() = connection.sitOnGround()
 
@@ -655,8 +654,6 @@ internal class SessionContext(
 
     internal var logoutDone: CompletableDeferred<Unit>? = null
 
-    internal var mapReply: CompletableDeferred<List<MapBlockInfo>>? = null
-
     internal var coarse: Incoming.CoarseLocations? = null
 
     val selfId: Uuid? get() = if (::agentId.isInitialized) agentId else null
@@ -683,17 +680,7 @@ internal class SessionContext(
 
     @Volatile internal var arrivedAt = 0L
 
-    @Volatile internal var lastTeleportRequest: Outgoing? = null
-
-    @Volatile internal var teleportRetriesLeft = 0
-
-    @Volatile internal var retriedAt = -STALE_FAILURE_WINDOW_MS
-
-    @Volatile internal var awaitingRetryStart = false
-
-    @Volatile internal var teleportAskedAt = 0L
-
-    internal val teleportInFlight get() = teleportAskedAt != 0L && clock() - teleportAskedAt < 60_000
+    internal val teleportInFlight get() = teleport.isInFlight
 
     internal var capsJob: Job? = null
 

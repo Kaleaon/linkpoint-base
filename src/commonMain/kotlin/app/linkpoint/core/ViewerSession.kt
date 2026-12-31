@@ -104,6 +104,7 @@ class ViewerSession(
     private val inventoryDelegate = SessionInventoryDelegate(ctx)
     private val economyRender = SessionEconomyRenderDelegate(ctx)
     private val automation = SessionAutomationDelegate(ctx)
+    private val teleportCoordinator = TeleportCoordinator(ctx)
 
     init {
         ctx.connection = connection
@@ -115,6 +116,7 @@ class ViewerSession(
         ctx.inventoryDelegate = inventoryDelegate
         ctx.economyRender = economyRender
         ctx.automation = automation
+        ctx.teleport = teleportCoordinator
     }
 
     val state get() = ctx.state
@@ -215,22 +217,23 @@ class ViewerSession(
 
     suspend fun connect(result: LoginResult) = connection.connect(result)
 
-    fun startTeleportSession(destination: String): TeleportSessionState = connection.startTeleportSession(destination)
+    fun startTeleportSession(destination: String): TeleportSessionState =
+        teleportCoordinator.startTeleportSession(destination)
 
     fun updateTeleportProgress(
         phase: TeleportPhase,
         stepPercent: Int,
         statusText: String,
         regionName: String? = null,
-    ) = connection.updateTeleportProgress(phase, stepPercent, statusText, regionName)
+    ) = teleportCoordinator.updateTeleportProgress(phase, stepPercent, statusText, regionName)
 
-    fun failTeleportSession(reason: String) = connection.failTeleportSession(reason)
+    fun failTeleportSession(reason: String) = teleportCoordinator.failTeleportSession(reason)
 
-    fun completeTeleportSession(regionName: String? = null) = connection.completeTeleportSession(regionName)
+    fun completeTeleportSession(regionName: String? = null) = teleportCoordinator.completeTeleportSession(regionName)
 
-    fun cancelTeleportSession() = connection.cancelTeleportSession()
+    fun cancelTeleportSession() = teleportCoordinator.cancelTeleportSession()
 
-    fun retryTeleport() = connection.retryTeleport()
+    fun retryTeleport() = teleportCoordinator.retryTeleport()
 
     suspend fun retryRecovery(): Int = connection.retryRecovery()
 
@@ -438,7 +441,7 @@ class ViewerSession(
 
     fun landmarks(): List<InventoryItem> = areaSearch.landmarks()
 
-    fun teleportToLandmark(landmarkId: Uuid) = areaSearch.teleportToLandmark(landmarkId)
+    fun teleportToLandmark(landmarkId: Uuid) = teleportCoordinator.teleportToLandmark(landmarkId)
 
     fun startAnimation(animId: Uuid) = areaSearch.startAnimation(animId)
 
@@ -971,9 +974,9 @@ class ViewerSession(
         x: Float = 128f,
         y: Float = 128f,
         z: Float = 30f,
-    ) = connection.teleport(regionName, x, y, z)
+    ) = teleportCoordinator.teleport(regionName, x, y, z)
 
-    fun teleportHome() = connection.teleportHome()
+    fun teleportHome() = teleportCoordinator.teleportHome()
 
     suspend fun logout() = connection.logout()
 
