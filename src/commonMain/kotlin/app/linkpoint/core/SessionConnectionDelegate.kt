@@ -272,7 +272,7 @@ internal class SessionConnectionDelegate(
             particleScene.clear()
             grassScene.clear()
             heightmap.clear()
-            _nearby.value = emptyList()
+            social.resetNearbyPresence()
             _parcel.value = null
             _parcelMedia.value = null
             _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
@@ -834,7 +834,7 @@ internal class SessionConnectionDelegate(
             _orphanedFolders.value = emptyList()
             _activeConversation.value = null
             _capabilities.value = emptyMap()
-            _nearby.value = emptyList()
+            social.resetNearbyPresence()
             _teleportSession.value = null
             _taskInventories.value = emptyMap()
             _objectProperties.value = emptyMap()
