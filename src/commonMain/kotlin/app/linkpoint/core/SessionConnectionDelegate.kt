@@ -348,7 +348,7 @@ internal class SessionConnectionDelegate(
             particleScene.clear()
             grassScene.clear()
             heightmap.clear()
-            _nearby.value = emptyList()
+            social.resetNearbyPresence()
             _parcel.value = null
             _parcelMedia.value = null
             _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
@@ -938,7 +938,7 @@ internal class SessionConnectionDelegate(
             circuit?.close()
             circuit = null
             closeChildren()
-            _nearby.value = emptyList()
+            social.resetNearbyPresence()
             teleport.resetOnTeardown()
             _presenceStatus.value = app.linkpoint.core.im.PresenceStatus.ONLINE
             presenceAutoResponsePolicy.clearHistory()

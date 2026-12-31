@@ -34,6 +34,8 @@ import app.linkpoint.core.model.FriendRights
 import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.model.RadarPresenceEvent
+import app.linkpoint.core.model.RadarPresenceTransition
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.net.ImDialog
 import app.linkpoint.core.net.Incoming
@@ -381,6 +383,35 @@ internal class SessionSocialDelegate(
         }
     }
 
+    fun requestTeleport(
+        toId: Uuid,
+        message: String = "Please teleport me",
+    ) {
+        with(ctx) {
+            requireConnected()
+            require(toId != agentId) { "You cannot request a teleport from yourself" }
+            circuit!!.send(
+                Messages.instantMessage(
+                    agentId,
+                    sessionId,
+                    login!!.fullName,
+                    toId,
+                    message.trim(),
+                    dialog = ImDialog.REQUEST_LURE,
+                ),
+            )
+            system("Teleport request sent")
+        }
+    }
+
+    internal fun resetNearbyPresence() {
+        with(ctx) {
+            nearbyFirstSeenMs.clear()
+            nearbyPresenceSeeded = false
+            _nearby.value = emptyList()
+        }
+    }
+
     internal fun offerTeleportInternal(
         toId: Uuid,
         message: String,
@@ -396,15 +427,19 @@ internal class SessionSocialDelegate(
 
     internal fun applyCoarse(c: Incoming.CoarseLocations) {
         with(ctx) {
+            val nowMs = clock()
+            val previousById = _nearby.value.associateBy { it.id }
             val me = c.locations.getOrNull(c.youIndex)
             val missing = ArrayList<Uuid>()
             val out = ArrayList<NearbyAvatar>()
+            val presentIds = HashSet<Uuid>()
             // AgentData is parallel to Location and includes our own slot (verified against a live OpenSim 0.9.3; the
             // official viewer also reads the two lists by the same index). A location without an id is skipped.
             for ((i, loc) in c.locations.withIndex()) {
                 if (i == c.youIndex) continue
                 val id = c.ids.getOrNull(i) ?: continue
                 if (id == agentId) continue
+                if (!presentIds.add(id)) continue
                 val z = loc[2] * 4
                 val dist =
                     me?.let {
@@ -413,10 +448,69 @@ internal class SessionSocialDelegate(
                                 (z - it[2] * 4).toDouble().pow(2.0),
                         )
                     }
-                out += NearbyAvatar(id, nameStore.nameOf(id), loc[0], loc[1], z, dist)
+                val firstSeen = nearbyFirstSeenMs.getOrPut(id) { nowMs }
+                val signaledAnims =
+                    appearances
+                        .animation(id)
+                        ?.signaled
+                        ?.keys
+                        .orEmpty()
+                val isTyping = app.linkpoint.core.scene.BuiltInAnimations.TYPE in signaledAnims
+                val seatedOnPrim = (scene.findByFullId(id)?.parentId ?: 0L) != 0L
+                val isSitting =
+                    seatedOnPrim ||
+                        app.linkpoint.core.scene.BuiltInAnimations.SIT in signaledAnims ||
+                        signaledAnims.any { it in app.linkpoint.core.scene.BuiltInAnimations.SIT_VARIANTS }
+                out +=
+                    NearbyAvatar(
+                        id = id,
+                        name = nameStore.nameOf(id),
+                        x = loc[0],
+                        y = loc[1],
+                        z = z,
+                        distance = dist,
+                        firstSeenAtMs = firstSeen,
+                        isTyping = isTyping,
+                        isSitting = isSitting,
+                    )
                 if (nameStore.agentName(id) == null) missing += id
             }
-            _nearby.value = out.sortedBy { it.distance ?: Double.MAX_VALUE }
+            val sorted = out.sortedBy { it.distance ?: Double.MAX_VALUE }
+            val departedIds = nearbyFirstSeenMs.keys.filter { it !in presentIds }
+            for (departed in departedIds) {
+                nearbyFirstSeenMs.remove(departed)
+            }
+            if (nearbyPresenceSeeded) {
+                for (avatar in sorted) {
+                    if (avatar.id !in previousById) {
+                        _radarPresenceEvents.tryEmit(
+                            RadarPresenceEvent(
+                                avatarId = avatar.id,
+                                displayName = avatar.name,
+                                transition = RadarPresenceTransition.ENTER,
+                                distance = avatar.distance,
+                                timestampMs = nowMs,
+                            ),
+                        )
+                    }
+                }
+                for ((prevId, prevAvatar) in previousById) {
+                    if (prevId !in presentIds) {
+                        _radarPresenceEvents.tryEmit(
+                            RadarPresenceEvent(
+                                avatarId = prevId,
+                                displayName = nameStore.nameOf(prevId) ?: prevAvatar.name,
+                                transition = RadarPresenceTransition.LEAVE,
+                                distance = prevAvatar.distance,
+                                timestampMs = nowMs,
+                            ),
+                        )
+                    }
+                }
+            } else {
+                nearbyPresenceSeeded = true
+            }
+            _nearby.value = sorted
             requestNames(missing)
         }
     }
