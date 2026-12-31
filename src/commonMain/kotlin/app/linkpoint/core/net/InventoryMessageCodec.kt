@@ -193,6 +193,21 @@ internal object InventoryMessageCodec {
         return Outgoing(Msg.RemoveInventoryObjects, w.toByteArray(), true)
     }
 
+    /**
+     * PurgeInventoryDescendents (Low 285, zerocoded in the template):
+     * remove all child folders and items inside [folderId] (e.g. Empty Trash).
+     */
+    fun purgeInventoryDescendents(
+        agentId: Uuid,
+        sessionId: Uuid,
+        folderId: Uuid,
+    ): Outgoing =
+        Outgoing(
+            Msg.PurgeInventoryDescendents,
+            agentData(agentId, sessionId).uuid(folderId).toByteArray(),
+            true,
+        )
+
     fun requestTaskInventory(
         agentId: Uuid,
         sessionId: Uuid,

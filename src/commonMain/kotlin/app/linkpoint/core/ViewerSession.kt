@@ -833,6 +833,8 @@ class ViewerSession(
 
     suspend fun deleteInventoryFolder(folderId: Uuid) = inventoryDelegate.deleteInventoryFolder(folderId)
 
+    suspend fun purgeInventoryFolder(folderId: Uuid) = inventoryDelegate.purgeInventoryFolder(folderId)
+
     suspend fun renameInventoryItem(
         itemId: Uuid,
         newName: String,

@@ -841,6 +841,12 @@ object Messages {
         itemIds: List<Uuid>,
     ): Outgoing = InventoryMessageCodec.removeInventoryObjects(agentId, sessionId, folderIds, itemIds)
 
+    fun purgeInventoryDescendents(
+        agentId: Uuid,
+        sessionId: Uuid,
+        folderId: Uuid,
+    ): Outgoing = InventoryMessageCodec.purgeInventoryDescendents(agentId, sessionId, folderId)
+
     fun requestTaskInventory(
         agentId: Uuid,
         sessionId: Uuid,
