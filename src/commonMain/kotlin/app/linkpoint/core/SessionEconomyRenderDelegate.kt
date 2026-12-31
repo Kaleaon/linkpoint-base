@@ -19,8 +19,10 @@
 package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.model.BuyObjectResult
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.model.EstateCovenantInfo
+import app.linkpoint.core.model.ObjectPayPriceInfo
 import app.linkpoint.core.money.LindeXUrls
 import app.linkpoint.core.money.MoneyTransactionType
 import app.linkpoint.core.money.TransactionFlags
@@ -96,6 +98,135 @@ internal class SessionEconomyRenderDelegate(
                 Messages.moneyTransferRequest(agentId, sessionId, destId, amount, transactionType, flags, description),
             )
         }
+    }
+
+    /** Returns the most recently received PayPriceReply for [objectId], if cached. */
+    fun cachedObjectPayPrice(objectId: Uuid): ObjectPayPriceInfo? = ctx.objectPayPrices[objectId]
+
+    /** Fires a non-blocking RequestPayPrice (Low 161) to populate [cachedObjectPayPrice]. */
+    fun requestObjectPayPriceAsync(objectId: Uuid): Boolean {
+        with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return false
+            val activeCircuit = circuit ?: return false
+            activeCircuit.send(Messages.requestPayPrice(objectId))
+            return true
+        }
+    }
+
+    /**
+     * Sends RequestPayPrice (Low 161) and awaits PayPriceReply (Low 162) up to
+     * [timeoutMs], caching and returning the result (or null on timeout).
+     */
+    suspend fun requestObjectPayPrice(
+        objectId: Uuid,
+        timeoutMs: Long = 5_000L,
+    ): ObjectPayPriceInfo? =
+        with(ctx) {
+            requireConnected()
+            val waiter = CompletableDeferred<ObjectPayPriceInfo>()
+            payPriceWaits[objectId]?.cancel()
+            payPriceWaits[objectId] = waiter
+            circuit!!.send(Messages.requestPayPrice(objectId))
+            try {
+                withTimeoutOrNull(timeoutMs) { waiter.await() }
+            } finally {
+                if (payPriceWaits[objectId] === waiter) payPriceWaits.remove(objectId)
+            }
+        }
+
+    /**
+     * Single-shot in-world object purchase (`ObjectBuy`, Low 102).
+     *
+     * Money safety: validates connection, `localId > 0`, `saleType in 1..3`,
+     * `salePrice >= 0`, and known L$ balance before sending any UDP bytes,
+     * never retries automatically on timeout or reconnect, and triggers
+     * [refreshBalance] after transmitting.
+     */
+    suspend fun buyObjectAsync(
+        localId: Long,
+        saleType: Int,
+        salePrice: Int,
+        categoryId: Uuid? = null,
+    ): BuyObjectResult =
+        with(ctx) {
+            val activeCircuit = circuit
+            if (_state.value != ConnectionState.CONNECTED || activeCircuit == null) {
+                return@with BuyObjectResult.Disconnected
+            }
+            if (localId <= 0L) {
+                return@with BuyObjectResult.InvalidSale("Object local ID must be positive.")
+            }
+            if (saleType !in 1..3 || salePrice < 0) {
+                return@with BuyObjectResult.InvalidSale("Object is not validly listed for sale.")
+            }
+            val knownBalance = _balance.value
+            if (salePrice > 0 && knownBalance != null && knownBalance < salePrice) {
+                return@with BuyObjectResult.InsufficientBalance(balance = knownBalance, price = salePrice)
+            }
+            val destFolderId = resolveBuyDestinationFolder(localId, saleType, categoryId)
+            activeCircuit.send(
+                Messages.objectBuy(
+                    agentId = agentId,
+                    sessionId = sessionId,
+                    localId = localId,
+                    saleType = saleType,
+                    salePrice = salePrice,
+                    categoryId = destFolderId,
+                ),
+            )
+            refreshBalance()
+            BuyObjectResult.Sent(destinationFolderId = destFolderId)
+        }
+
+    private fun receivedItemsOrObjectsFolderId(): Uuid {
+        val inv = ctx._inventory.value
+        inv.folders.values
+            .firstOrNull { it.typeDefault == FOLDER_TYPE_RECEIVED_ITEMS }
+            ?.let { return it.id }
+        inv.folders.values
+            .firstOrNull { it.typeDefault == FOLDER_TYPE_OBJECTS }
+            ?.let { return it.id }
+        return inv.rootId ?: Uuid.ZERO
+    }
+
+    private suspend fun resolveBuyDestinationFolder(
+        localId: Long,
+        saleType: Int,
+        explicitCategoryId: Uuid?,
+    ): Uuid {
+        if (explicitCategoryId != null && explicitCategoryId != Uuid.ZERO) {
+            return explicitCategoryId
+        }
+        val baseFolder = receivedItemsOrObjectsFolderId()
+        if (saleType == SALE_TYPE_CONTENTS) {
+            if (baseFolder == Uuid.ZERO) return Uuid.ZERO
+            val objectName = resolveObjectNameForPurchase(localId)
+            return try {
+                ctx.inventoryDelegate.createInventoryFolder(baseFolder, objectName)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                baseFolder
+            }
+        }
+        return ctx._inventory.value.folders.values
+            .firstOrNull { it.typeDefault == FOLDER_TYPE_OBJECTS }
+            ?.id ?: baseFolder
+    }
+
+    private fun resolveObjectNameForPurchase(localId: Long): String {
+        val fullId = ctx.scene.get(localId)?.fullId
+        val propName =
+            fullId?.let { id ->
+                ctx._objectProperties.value[id]
+                    ?.name
+                    ?.takeIf { it.isNotBlank() }
+                    ?: ctx.propertiesStore
+                        .get(id)
+                        ?.name
+                        ?.takeIf { it.isNotBlank() }
+            }
+        return propName ?: "Object"
     }
 
     // ---- Parcel Land Transaction & Estate Covenant Verbs --------------------------------------------
@@ -237,6 +368,12 @@ internal class SessionEconomyRenderDelegate(
             gridKey = gridKey,
             configuredUrl = configuredUrl,
         )
+
+    companion object {
+        private const val FOLDER_TYPE_OBJECTS = 6
+        private const val FOLDER_TYPE_RECEIVED_ITEMS = 50
+        private const val SALE_TYPE_CONTENTS = 3
+    }
 
     fun setRenderSettings(settings: RenderSettings) {
         with(ctx) {

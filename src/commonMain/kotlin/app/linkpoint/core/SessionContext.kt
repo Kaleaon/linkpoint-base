@@ -46,6 +46,7 @@ import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.model.MediaPlayback
 import app.linkpoint.core.model.NearbyAvatar
+import app.linkpoint.core.model.ObjectPayPriceInfo
 import app.linkpoint.core.model.ParcelInfo
 import app.linkpoint.core.model.ParcelMedia
 import app.linkpoint.core.model.PendingOffer
@@ -715,6 +716,16 @@ internal class SessionContext(
     val taskInventories: StateFlow<Map<Uuid, List<TaskInventoryItem>>> = _taskInventories
 
     internal val createItemWaiters = SynchronizedMap<Uuid, CompletableDeferred<InventoryItem>>()
+
+    internal val objectPayPrices = SynchronizedMap<Uuid, ObjectPayPriceInfo>()
+
+    internal val payPriceWaits = SynchronizedMap<Uuid, CompletableDeferred<ObjectPayPriceInfo>>()
+
+    internal fun clearPayPriceState() {
+        objectPayPrices.clear()
+        payPriceWaits.valuesSnapshot().forEach { it.cancel() }
+        payPriceWaits.clear()
+    }
 
     internal val requestedProperties = HashSet<Uuid>()
 
