@@ -51,6 +51,7 @@ import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Received
 import app.linkpoint.core.net.SimEvent
 import app.linkpoint.core.scene.ObjectDecoder
+import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainDecoder
 import kotlinx.coroutines.delay
@@ -367,6 +368,7 @@ internal class SessionDispatchDelegate(
                 // An animesh part is NOT also an attachment (the viewer skips the attachment
                 // path for animeshes), so it is kept out of the attachment store.
                 var animeshChanged = false
+                var attachmentUpdates: MutableList<Pair<SimObject, Uuid>>? = null
                 for (obj in result.full) {
                     if (animesh.noteObject(obj, scene)) animeshChanged = true
                     if (animesh.isAnimeshPart(obj, scene)) continue
@@ -378,14 +380,25 @@ internal class SessionDispatchDelegate(
                         } else {
                             null
                         }
-                    attachments.applyObject(obj, parentAgent)
+                    if (parentAgent != null) {
+                        val list =
+                            attachmentUpdates ?: ArrayList<Pair<SimObject, Uuid>>().also {
+                                attachmentUpdates = it
+                            }
+                        list.add(obj to parentAgent)
+                    }
                 }
                 for (localId in result.killed) {
-                    attachments.removeObject(localId)
                     if (animesh.removeObject(localId)) {
                         animeshChanged =
                             true
                     }
+                }
+                if (attachmentUpdates != null || result.killed.isNotEmpty()) {
+                    attachments.applyPacketBatch(
+                        updates = attachmentUpdates ?: emptyList(),
+                        killedLocalIds = result.killed,
+                    )
                 }
                 // U-57: an avatar or attachment-tree object arriving in full
                 // changes the ARC inputs (appearance, attachments, scale,

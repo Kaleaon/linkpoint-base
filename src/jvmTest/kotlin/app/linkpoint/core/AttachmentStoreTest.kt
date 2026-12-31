@@ -8,8 +8,17 @@ import app.linkpoint.core.scene.LlMesh
 import app.linkpoint.core.scene.RigBinding
 import app.linkpoint.core.scene.SculptInfo
 import app.linkpoint.core.scene.SimObject
-import org.junit.Assert.*
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Attachment state at the store level (U-30): the two simulator sources that must
@@ -92,7 +101,10 @@ class AttachmentStoreTest {
         assertTrue(a.isRigged)
         assertEquals(meshId, a.meshAssetId)
         // A non-mesh sculpt is an attachment but not a rigged one.
-        s.applyObject(SimObject(localId = 8, fullId = objB, parentId = 1, state = 2, sculpt = SculptInfo(meshId, 1)), agent)
+        s.applyObject(
+            SimObject(localId = 8, fullId = objB, parentId = 1, state = 2, sculpt = SculptInfo(meshId, 1)),
+            agent,
+        )
         val skull = s.attachment(agent, AttachmentPoint.Skull)!!
         assertFalse(skull.isRigged)
         assertNull(skull.meshAssetId)
@@ -100,10 +112,16 @@ class AttachmentStoreTest {
         val rig = RigBinding(listOf("mPelvis"), intArrayOf(0), listOf(FloatArray(16)), null, FloatArray(16), null)
         s.setRig(objA, rig)
         val otherMesh = Uuid.fromString("77777777-8888-9999-aaaa-bbbbbbbbbbbb")
-        s.applyObject(SimObject(localId = 7, fullId = objA, parentId = 1, state = 6, sculpt = SculptInfo(otherMesh, 5)), agent)
+        s.applyObject(
+            SimObject(localId = 7, fullId = objA, parentId = 1, state = 6, sculpt = SculptInfo(otherMesh, 5)),
+            agent,
+        )
         assertNull(s.attachment(agent, AttachmentPoint.RightHand)!!.rig)
         s.setRig(objA, rig)
-        s.applyObject(SimObject(localId = 7, fullId = objA, parentId = 1, state = 6, sculpt = SculptInfo(otherMesh, 5)), agent)
+        s.applyObject(
+            SimObject(localId = 7, fullId = objA, parentId = 1, state = 6, sculpt = SculptInfo(otherMesh, 5)),
+            agent,
+        )
         assertSame(rig, s.attachment(agent, AttachmentPoint.RightHand)!!.rig)
     }
 
@@ -171,29 +189,39 @@ class AttachmentStoreTest {
         // The mesh is known first (object update), then the fetch settles it —
         // the real order: markRigResolved only ever runs for a record that
         // already carries the mesh id (see requestAttachmentRig).
-        s.applyObject(SimObject(localId = 7, fullId = objA, parentId = 1, state = 6, sculpt = SculptInfo(meshId, 5)), agent)
+        s.applyObject(
+            SimObject(localId = 7, fullId = objA, parentId = 1, state = 6, sculpt = SculptInfo(meshId, 5)),
+            agent,
+        )
         s.markRigResolved(objA)
         s.applyAppearance(agent, listOf(objA to 6)) // wholesale re-apply keeps the settled flag
         assertTrue(s.attachment(agent, AttachmentPoint.RightHand)!!.rigResolved)
         // Same mesh id keeps the flag through an object update.
-        s.applyObject(SimObject(localId = 7, fullId = objA, parentId = 1, state = 6, sculpt = SculptInfo(meshId, 5)), agent)
+        s.applyObject(
+            SimObject(localId = 7, fullId = objA, parentId = 1, state = 6, sculpt = SculptInfo(meshId, 5)),
+            agent,
+        )
         assertTrue(s.attachment(agent, AttachmentPoint.RightHand)!!.rigResolved)
         // A new mesh id voids both the binding and the settled flag.
         val otherMesh = Uuid.fromString("77777777-8888-9999-aaaa-bbbbbbbbbbbb")
-        s.applyObject(SimObject(localId = 7, fullId = objA, parentId = 1, state = 6, sculpt = SculptInfo(otherMesh, 5)), agent)
+        s.applyObject(
+            SimObject(localId = 7, fullId = objA, parentId = 1, state = 6, sculpt = SculptInfo(otherMesh, 5)),
+            agent,
+        )
         val a = s.attachment(agent, AttachmentPoint.RightHand)!!
         assertNull(a.rig)
         assertFalse(a.rigResolved)
     }
 
     @Test fun rigBindingResolvesJointsAndAliases() {
-        val skin = LlMesh.MeshSkin(
-            jointNames = listOf("mPelvis", "hip", "mNotARealJoint"),
-            bindShape = FloatArray(16),
-            inverseBind = listOf(FloatArray(16), FloatArray(16), FloatArray(16)),
-            altInverseBind = null,
-            pelvisOffset = 0.1f,
-        )
+        val skin =
+            LlMesh.MeshSkin(
+                jointNames = listOf("mPelvis", "hip", "mNotARealJoint"),
+                bindShape = FloatArray(16),
+                inverseBind = listOf(FloatArray(16), FloatArray(16), FloatArray(16)),
+                altInverseBind = null,
+                pelvisOffset = 0.1f,
+            )
         val rig = RigBinding.resolve(skin)!!
         assertEquals(0, rig.boneIndices[0]) // mPelvis is the first skeleton bone
         assertEquals(0, rig.boneIndices[1]) // "hip" is mPelvis's alias
@@ -203,15 +231,117 @@ class AttachmentStoreTest {
         assertEquals(0.1f, rig.pelvisOffset!!, 0f)
         assertNull(RigBinding.resolve(null))
         // A skin of known joints only is fully bound.
-        val clean = LlMesh.MeshSkin(
-            jointNames = listOf("mPelvis", "mTorso"),
-            bindShape = FloatArray(16),
-            inverseBind = listOf(FloatArray(16), FloatArray(16)),
-            altInverseBind = listOf(FloatArray(16), FloatArray(16)),
-            pelvisOffset = null,
-        )
+        val clean =
+            LlMesh.MeshSkin(
+                jointNames = listOf("mPelvis", "mTorso"),
+                bindShape = FloatArray(16),
+                inverseBind = listOf(FloatArray(16), FloatArray(16)),
+                altInverseBind = listOf(FloatArray(16), FloatArray(16)),
+                pelvisOffset = null,
+            )
         val cleanRig = RigBinding.resolve(clean)!!
         assertTrue(cleanRig.fullyBound)
         assertEquals(AvatarSkeleton.BONE_TABLE.indexOfFirst { it.name == "mTorso" }, cleanRig.boneIndices[1])
+    }
+
+    @Test fun applyPacketBatchPublishesOnceForMultipleUpdatesAndKills() =
+        runBlocking {
+            val s = store()
+            val objC = Uuid.fromString("77777777-8888-9999-aaaa-bbbbbbbbbbbb")
+            val objD = Uuid.fromString("88888888-9999-aaaa-bbbb-cccccccccccc")
+            // Seed one existing attachment that will be killed in the batch.
+            s.applyObject(SimObject(localId = 50, fullId = objC, parentId = 2, state = 2), friend)
+
+            val emissions = AtomicInteger(0)
+            val collector =
+                launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                    s.attachments.collect { emissions.incrementAndGet() }
+                }
+            try {
+                assertEquals(1, emissions.get()) // initial StateFlow replay
+
+                val changed =
+                    s.applyPacketBatch(
+                        updates =
+                            listOf(
+                                SimObject(
+                                    localId = 7,
+                                    fullId = objA,
+                                    parentId = 1,
+                                    state = 6,
+                                    sculpt = SculptInfo(meshId, 5),
+                                ) to agent,
+                                SimObject(localId = 8, fullId = objB, parentId = 1, state = 32) to agent,
+                                SimObject(localId = 9, fullId = objD, parentId = 2, state = 1) to friend,
+                            ),
+                        killedLocalIds = listOf(50L, 9999L),
+                    )
+                assertTrue(changed)
+                assertEquals("batch should emit exactly one StateFlow snapshot", 2, emissions.get())
+
+                assertEquals(objA, s.attachmentByLocalId(7)?.objectId)
+                assertEquals(objA, s.attachmentByObjectId(objA)?.objectId)
+                assertEquals(objB, s.attachmentByLocalId(8)?.objectId)
+                assertEquals(objB, s.attachmentByObjectId(objB)?.objectId)
+                assertEquals(objD, s.attachmentByLocalId(9)?.objectId)
+                assertEquals(objD, s.attachmentByObjectId(objD)?.objectId)
+                assertNull(s.attachmentByLocalId(50))
+                assertNull(s.attachmentByObjectId(objC))
+                assertEquals(2, s.attachmentsFor(agent).size)
+                assertEquals(1, s.attachmentsFor(friend).size)
+            } finally {
+                collector.cancel()
+            }
+        }
+
+    @Test fun applyPacketBatchSkipsEmissionWhenNoAttachmentChanges() =
+        runBlocking {
+            val s = store()
+            s.applyObject(SimObject(localId = 7, fullId = objA, parentId = 1, state = 6), agent)
+            val snapshotBefore = s.attachments.value
+
+            val emissions = AtomicInteger(0)
+            val collector =
+                launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                    s.attachments.collect { emissions.incrementAndGet() }
+                }
+            try {
+                assertEquals(1, emissions.get())
+
+                // Empty batch, invalid updates, and non-attachment kills must all be no-ops.
+                assertFalse(s.applyPacketBatch())
+                assertFalse(
+                    s.applyPacketBatch(
+                        updates =
+                            listOf(
+                                SimObject(localId = 10, fullId = objB, parentId = 1, state = 6) to null,
+                                SimObject(localId = 11, fullId = objB, parentId = 1, state = 99) to agent,
+                                SimObject(localId = 12, fullId = null, parentId = 1, state = 6) to agent,
+                            ),
+                        killedLocalIds = listOf(0L, 5000L, 5001L),
+                    ),
+                )
+
+                assertEquals("no-op batches must not emit StateFlow updates", 1, emissions.get())
+                assertSame(
+                    "no-op batches must preserve _attachments.value reference identity",
+                    snapshotBefore,
+                    s.attachments.value,
+                )
+                assertEquals(objA, s.attachmentByLocalId(7)?.objectId)
+                assertEquals(objA, s.attachmentByObjectId(objA)?.objectId)
+            } finally {
+                collector.cancel()
+            }
+        }
+
+    @Test fun removeObjectOnNonAttachmentPreservesSnapshotIdentity() {
+        val s = store()
+        s.applyObject(SimObject(localId = 7, fullId = objA, parentId = 1, state = 6), agent)
+        val snapshotBefore = s.attachments.value
+        s.removeObject(0L)
+        s.removeObject(999L)
+        assertSame(snapshotBefore, s.attachments.value)
+        assertEquals(objA, s.attachmentByLocalId(7)?.objectId)
     }
 }
