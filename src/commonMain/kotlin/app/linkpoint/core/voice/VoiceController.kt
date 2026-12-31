@@ -1,16 +1,13 @@
 package app.linkpoint.core.voice
-import kotlin.concurrent.Volatile
 
 import app.linkpoint.base.Uuid
-import app.linkpoint.core.i18n.LocalizedMessage
 import app.linkpoint.core.net.Http
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlin.concurrent.Volatile
 
 /**
  * The app-facing voice surface of a [app.linkpoint.core.ViewerSession]:
@@ -27,11 +24,19 @@ import kotlinx.coroutines.launch
  * region, so a multi-region client layer can be built on it later; here,
  * entering a new region leaves the previous region's session.
  */
-class VoiceController(
+@Suppress("TooManyFunctions")
+class VoiceController private constructor(
     http: Http,
     private val scope: CoroutineScope,
     private val capabilities: () -> Map<String, String>,
-) {
+    private val channelState: MutableVoiceChannelState,
+) : VoiceChannelState by channelState {
+    constructor(
+        http: Http,
+        scope: CoroutineScope,
+        capabilities: () -> Map<String, String>,
+    ) : this(http, scope, capabilities, MutableVoiceChannelState())
+
     private val signaling = VoiceSignaling(http)
 
     /** The platform WebRTC engine; null until the app installs one. */
@@ -63,49 +68,19 @@ class VoiceController(
      */
     var language: () -> String = { "en" }
 
-    private val _events = MutableSharedFlow<VoiceEvent>(extraBufferCapacity = 16)
-    /** Session events (self-moderator-mute, trickle/ICE failures); the session is the source, this mirrors it. */
-    val events: SharedFlow<VoiceEvent> = _events
-
     private val _availability = MutableStateFlow<VoiceAvailability>(VoiceAvailability.Unknown)
+
     /** The region's voice gate state, from SimulatorFeatures. */
     val availability: StateFlow<VoiceAvailability> = _availability
 
-    private val _state = MutableStateFlow(VoiceSessionState.IDLE)
-    /** The active session's state (IDLE when there is none). */
-    val state: StateFlow<VoiceSessionState> = _state
-
-    private val _failure = MutableStateFlow<String?>(null)
-    /** Why the last session failed, when it did. */
-    val failure: StateFlow<String?> = _failure
-
-    private val _failureCode = MutableStateFlow<VoiceFailureCode?>(null)
-    /** Structured failure code for the last failure, when it occurred. */
-    val failureCode: StateFlow<VoiceFailureCode?> = _failureCode
-
-    private val _failureMessage = MutableStateFlow<LocalizedMessage?>(null)
-    /** Structured localized message for the last failure, when it occurred. */
-    val failureMessage: StateFlow<LocalizedMessage?> = _failureMessage
-
-    private val _failureDiagnostic = MutableStateFlow<String?>(null)
-    /** Technical diagnostic detail for logs only. */
-    val failureDiagnostic: StateFlow<String?> = _failureDiagnostic
-
-    private val _participants = MutableStateFlow<Map<Uuid, VoiceParticipant>>(emptyMap())
-    /** Participants of the active channel, with live speaking levels. */
-    val participants: StateFlow<Map<Uuid, VoiceParticipant>> = _participants
-
-    private val _parcelVoice = MutableStateFlow<ParcelVoiceInfo?>(null)
-    /** The current parcel's voice info, once asked (by a join or [refreshParcelVoice]). */
-    val parcelVoice: StateFlow<ParcelVoiceInfo?> = _parcelVoice
-
     private val _isSpatialChannel = MutableStateFlow(false)
+
     /** Whether the active channel is the spatial (proximal) one — set at join (U-62: moderation is spatial-only). */
     val isSpatialChannel: StateFlow<Boolean> = _isSpatialChannel
 
     @Volatile
     private var session: VoiceChannelSession? = null
-    private var mirrorJobs = mutableListOf<Job>()
+    private var mirrorJob: Job? = null
 
     @Volatile
     var microphoneMuted: Boolean = false
@@ -132,18 +107,20 @@ class VoiceController(
     ) {
         leave()
         _availability.value = VoiceAvailability.Unknown
-        _parcelVoice.value = null
-        val features = when {
-            featuresKnown -> prefetchedFeatures
-            seedUrl.isBlank() -> return
-            else -> try {
-                signaling.simulatorFeatures(seedUrl)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
+        channelState.setParcelVoice(null)
+        val features =
+            when {
+                featuresKnown -> prefetchedFeatures
+                seedUrl.isBlank() -> return
+                else ->
+                    try {
+                        signaling.simulatorFeatures(seedUrl)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
             }
-        }
         if (features != null) {
             _availability.value = VoiceAvailability.fromFeatures(features)
         }
@@ -154,10 +131,12 @@ class VoiceController(
         scope.launch {
             try {
                 leave()
-            } catch (e: Exception) { /* already tearing down */ }
+            } catch (e: Exception) {
+                // already tearing down
+            }
         }
         _availability.value = VoiceAvailability.Unknown
-        _parcelVoice.value = null
+        channelState.setParcelVoice(null)
     }
 
     // ------------------------------------------------------------------
@@ -168,49 +147,52 @@ class VoiceController(
     suspend fun refreshParcelVoice(): ParcelVoiceInfo? {
         val cap = capabilities()["ParcelVoiceInfoRequest"] ?: return null
         val info = signaling.parcelVoiceInfo(cap)
-        if (info != null) _parcelVoice.value = info
+        if (info != null) channelState.setParcelVoice(info)
         return info
     }
 
     /** Join spatial (region/parcel) voice. [primary] marks this the rendered channel. */
-    suspend fun joinLocal(parcelLocalId: Int? = null, primary: Boolean = true) =
-        join(VoiceChannelSpec.Local(parcelLocalId), primary)
+    suspend fun joinLocal(
+        parcelLocalId: Int? = null,
+        primary: Boolean = true,
+    ) = join(VoiceChannelSpec.Local(parcelLocalId), primary)
 
     /** Join a group / conference / P2P call whose channel + credentials came from ChatSessionRequest. */
-    suspend fun joinMultiagent(channel: String, credentials: String) =
-        join(VoiceChannelSpec.Multiagent(channel, credentials), primary = true)
+    suspend fun joinMultiagent(
+        channel: String,
+        credentials: String,
+    ) = join(VoiceChannelSpec.Multiagent(channel, credentials), primary = true)
 
-    suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true) {
-        val eng = engine ?: run {
-            val localized = LocalizedMessage(VoiceFailureCode.NO_ENGINE.stringKey)
-            val msg = localized.resolve(language())
-            _failure.value = msg
-            _failureCode.value = VoiceFailureCode.NO_ENGINE
-            _failureMessage.value = localized
-            _failureDiagnostic.value = "No voice engine installed"
-            throw VoiceException(msg, VoiceFailureCode.NO_ENGINE, localized, diagnostic = "No voice engine installed")
-        }
+    suspend fun join(
+        spec: VoiceChannelSpec,
+        primary: Boolean = true,
+    ) {
+        val eng =
+            engine ?: run {
+                val ex =
+                    channelState.buildFailure(
+                        code = VoiceFailureCode.NO_ENGINE,
+                        language = language(),
+                        diagnostic = "No voice engine installed",
+                    )
+                channelState.recordFailure(ex, language(), markFailed = false)
+                throw ex
+            }
         leave()
         _isSpatialChannel.value = spec is VoiceChannelSpec.Local
-        val s = VoiceChannelSession(
-            signaling = signaling,
-            caps = capabilities,
-            engine = eng,
-            parentScope = scope,
-            gridKey = { gridKey },
-            localAgentId = localAgentId,
-            voiceProcessingSettings = voiceProcessingSettings,
-            language = language,
-        )
+        val s =
+            VoiceChannelSession(
+                signaling = signaling,
+                caps = capabilities,
+                engine = eng,
+                parentScope = scope,
+                gridKey = { gridKey },
+                localAgentId = localAgentId,
+                voiceProcessingSettings = voiceProcessingSettings,
+                language = language,
+            )
         session = s
-        mirrorJobs += scope.launch { s.state.collect { _state.value = it } }
-        mirrorJobs += scope.launch { s.failure.collect { _failure.value = it } }
-        mirrorJobs += scope.launch { s.failureCode.collect { _failureCode.value = it } }
-        mirrorJobs += scope.launch { s.failureMessage.collect { _failureMessage.value = it } }
-        mirrorJobs += scope.launch { s.failureDiagnostic.collect { _failureDiagnostic.value = it } }
-        mirrorJobs += scope.launch { s.participants.collect { _participants.value = it } }
-        mirrorJobs += scope.launch { s.parcelVoice.collect { if (it != null) _parcelVoice.value = it } }
-        mirrorJobs += scope.launch { s.events.collect { _events.tryEmit(it) } }
+        mirrorJob = channelState.mirrorFrom(s, scope)
         s.setMicrophoneEnabled(!microphoneMuted)
         try {
             s.join(spec, primary, _availability.value)
@@ -226,11 +208,10 @@ class VoiceController(
         val s = session ?: return
         session = null
         _isSpatialChannel.value = false
-        mirrorJobs.forEach { it.cancel() }
-        mirrorJobs.clear()
+        mirrorJob?.cancel()
+        mirrorJob = null
         s.leave()
-        _state.value = VoiceSessionState.IDLE
-        _participants.value = emptyMap()
+        channelState.resetAfterLeave()
     }
 
     /** Swap which channel is primary (region crossings): a frame, not a renegotiation. */
@@ -243,7 +224,10 @@ class VoiceController(
         session?.setMicrophoneEnabled(!muted)
     }
 
-    fun setPeerMuted(agentId: Uuid, muted: Boolean) {
+    fun setPeerMuted(
+        agentId: Uuid,
+        muted: Boolean,
+    ) {
         session?.setPeerMuted(agentId, muted)
     }
 
@@ -272,14 +256,20 @@ class VoiceController(
     }
 
     /** [initialJoin] selects the viewer's x200 join scale vs the x220 slider scale. */
-    fun setPeerVolume(agentId: Uuid, volume: Float, initialJoin: Boolean = false) {
+    fun setPeerVolume(
+        agentId: Uuid,
+        volume: Float,
+        initialJoin: Boolean = false,
+    ) {
         session?.setPeerVolume(agentId, volume, initialJoin)
     }
 
     /** Offer the latest spatial state (speaker + listener, global centimetres / scaled quaternions). */
     fun updateSpatial(
-        sp: SlData.GlobalPos, sh: SlData.Heading,
-        lp: SlData.GlobalPos, lh: SlData.Heading,
+        sp: SlData.GlobalPos,
+        sh: SlData.Heading,
+        lp: SlData.GlobalPos,
+        lh: SlData.Heading,
     ) {
         session?.updateSpatial(sp, sh, lp, lh)
     }

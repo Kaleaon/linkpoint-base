@@ -3,8 +3,16 @@ package app.linkpoint.core.voice
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.i18n.LocalizedMessage
 import app.linkpoint.core.i18n.StringKeys
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
-/**
+/*
  * WebRTC voice for Second Life grids: HTTPS LLSD capability signaling in
  * this core, the media engine on the platform side. The full design —
  * flow, gate, app-facing API and the engine boundary — is
@@ -67,10 +75,15 @@ data class VoiceCandidate(
 /** What kind of voice channel a session joins. */
 sealed interface VoiceChannelSpec {
     /** Spatial region/parcel voice. Null parcel id = region-wide channel (the parcel is still asked first; it can veto). */
-    data class Local(val parcelLocalId: Int? = null) : VoiceChannelSpec
+    data class Local(
+        val parcelLocalId: Int? = null,
+    ) : VoiceChannelSpec
 
     /** Group / conference / P2P call; channel + credentials come from ChatSessionRequest, which is app/session work above this layer. */
-    data class Multiagent(val channel: String, val credentials: String) : VoiceChannelSpec
+    data class Multiagent(
+        val channel: String,
+        val credentials: String,
+    ) : VoiceChannelSpec
 }
 
 /** Lifecycle of one voice channel session. */
@@ -98,7 +111,9 @@ sealed interface VoiceAvailability {
     object WebRtc : VoiceAvailability
 
     /** Voice is forced off (kept for callers/parcel-level refusals; the features gate no longer produces it). */
-    data class Unavailable(val reason: String) : VoiceAvailability
+    data class Unavailable(
+        val reason: String,
+    ) : VoiceAvailability
 
     companion object {
         /**
@@ -129,7 +144,9 @@ data class VoiceParticipant(
 )
 
 /** Structured failure codes for voice sessions, mapped to plain-language [StringKeys] entries. */
-enum class VoiceFailureCode(val stringKey: String) {
+enum class VoiceFailureCode(
+    val stringKey: String,
+) {
     NO_ENGINE(StringKeys.VOICE_ERROR_NO_ENGINE),
     SESSION_BUSY(StringKeys.VOICE_ERROR_SESSION_BUSY),
     UNAVAILABLE(StringKeys.VOICE_ERROR_UNAVAILABLE),
@@ -167,7 +184,9 @@ sealed interface VoiceEvent {
      * it on unmute — the user presses push-to-talk again, as in the
      * viewer (`setMutedInfo` + `setUserPTTState(false)`).
      */
-    data class SelfModeratorMuted(val muted: Boolean) : VoiceEvent
+    data class SelfModeratorMuted(
+        val muted: Boolean,
+    ) : VoiceEvent
 }
 
 class VoiceException(
@@ -177,3 +196,130 @@ class VoiceException(
     val diagnostic: String? = null,
     cause: Throwable? = null,
 ) : Exception(message, cause)
+
+/** Read-only observable state shared by [VoiceChannelSession] and [VoiceController]. */
+interface VoiceChannelState {
+    /** The active session's state (IDLE when there is none). */
+    val state: StateFlow<VoiceSessionState>
+
+    /** Why the last session failed, when it did. */
+    val failure: StateFlow<String?>
+
+    /** Structured failure code for the last failure, when it occurred. */
+    val failureCode: StateFlow<VoiceFailureCode?>
+
+    /** Structured localized message for the last failure, when it occurred. */
+    val failureMessage: StateFlow<LocalizedMessage?>
+
+    /** Raw technical diagnostic detail for logs only. */
+    val failureDiagnostic: StateFlow<String?>
+
+    /** Participants of the active channel, with live speaking levels. */
+    val participants: StateFlow<Map<Uuid, VoiceParticipant>>
+
+    /** The current parcel's voice info, once asked. */
+    val parcelVoice: StateFlow<ParcelVoiceInfo?>
+
+    /** Notable session events (self-moderator-mute, trickle/ICE failures). */
+    val events: SharedFlow<VoiceEvent>
+}
+
+internal class MutableVoiceChannelState : VoiceChannelState {
+    private val _state = MutableStateFlow(VoiceSessionState.IDLE)
+    override val state: StateFlow<VoiceSessionState> = _state
+
+    private val _failure = MutableStateFlow<String?>(null)
+    override val failure: StateFlow<String?> = _failure
+
+    private val _failureCode = MutableStateFlow<VoiceFailureCode?>(null)
+    override val failureCode: StateFlow<VoiceFailureCode?> = _failureCode
+
+    private val _failureMessage = MutableStateFlow<LocalizedMessage?>(null)
+    override val failureMessage: StateFlow<LocalizedMessage?> = _failureMessage
+
+    private val _failureDiagnostic = MutableStateFlow<String?>(null)
+    override val failureDiagnostic: StateFlow<String?> = _failureDiagnostic
+
+    private val _participants = MutableStateFlow<Map<Uuid, VoiceParticipant>>(emptyMap())
+    override val participants: StateFlow<Map<Uuid, VoiceParticipant>> = _participants
+
+    private val _parcelVoice = MutableStateFlow<ParcelVoiceInfo?>(null)
+    override val parcelVoice: StateFlow<ParcelVoiceInfo?> = _parcelVoice
+
+    private val _events = MutableSharedFlow<VoiceEvent>(extraBufferCapacity = 16)
+    override val events: SharedFlow<VoiceEvent> = _events
+
+    fun setState(value: VoiceSessionState) {
+        _state.value = value
+    }
+
+    fun setParcelVoice(value: ParcelVoiceInfo?) {
+        _parcelVoice.value = value
+    }
+
+    fun updateParticipants(transform: (Map<Uuid, VoiceParticipant>) -> Map<Uuid, VoiceParticipant>) {
+        _participants.update(transform)
+    }
+
+    fun emitEvent(event: VoiceEvent): Boolean = _events.tryEmit(event)
+
+    fun buildFailure(
+        code: VoiceFailureCode,
+        language: String,
+        diagnostic: String? = null,
+        cause: Throwable? = null,
+    ): VoiceException {
+        val localized = LocalizedMessage(code.stringKey)
+        return VoiceException(localized.resolve(language), code, localized, diagnostic, cause)
+    }
+
+    fun recordFailure(
+        reason: String,
+        code: VoiceFailureCode = VoiceFailureCode.FAILED,
+        localized: LocalizedMessage = LocalizedMessage(code.stringKey),
+        diagnostic: String? = null,
+        markFailed: Boolean,
+    ) {
+        _failure.value = reason
+        _failureCode.value = code
+        _failureMessage.value = localized
+        _failureDiagnostic.value = diagnostic
+        if (markFailed) {
+            _state.value = VoiceSessionState.FAILED
+        }
+    }
+
+    fun recordFailure(
+        exception: VoiceException,
+        language: String,
+        markFailed: Boolean,
+    ) {
+        recordFailure(
+            reason = exception.message ?: exception.localized.resolve(language),
+            code = exception.code,
+            localized = exception.localized,
+            diagnostic = exception.diagnostic,
+            markFailed = markFailed,
+        )
+    }
+
+    fun mirrorFrom(
+        source: VoiceChannelState,
+        scope: CoroutineScope,
+    ): Job =
+        scope.launch {
+            launch { source.state.collect { _state.value = it } }
+            launch { source.failure.collect { _failure.value = it } }
+            launch { source.failureCode.collect { _failureCode.value = it } }
+            launch { source.failureMessage.collect { _failureMessage.value = it } }
+            launch { source.failureDiagnostic.collect { _failureDiagnostic.value = it } }
+            launch { source.participants.collect { _participants.value = it } }
+            launch { source.parcelVoice.collect { if (it != null) _parcelVoice.value = it } }
+            launch { source.events.collect { _events.tryEmit(it) } }
+        }
+
+    fun resetAfterLeave() {
+        _state.value = VoiceSessionState.IDLE
+        _participants.value = emptyMap()
+    }
+}
