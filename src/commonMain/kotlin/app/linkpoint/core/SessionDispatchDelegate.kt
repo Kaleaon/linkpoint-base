@@ -156,8 +156,14 @@ internal class SessionDispatchDelegate(
                     }
                 }
                 "ChatterBoxInvitation" -> {
-                    groupStore.applyInvitation(e.body)?.let { invite ->
-                        system(t(StringKeys.CHAT_SESSION_INVITED, mapOf("name" to invite.fromName)))
+                    app.linkpoint.core.groups.parseInvitation(e.body)?.let { invite ->
+                        if (
+                            !muteStore.isMutedAny(invite.fromId, invite.fromName) &&
+                            !muteStore.isMutedAny(invite.sessionId, null)
+                        ) {
+                            groupStore.applyInvitation(invite)
+                            system(t(StringKeys.CHAT_SESSION_INVITED, mapOf("name" to invite.fromName)))
+                        }
                     }
                 }
                 "ForceCloseChatterBoxSession" -> {
@@ -935,18 +941,27 @@ internal class SessionDispatchDelegate(
                         // replace the store with what the grid actually holds.
                         xfer.download(m.filename) { bytes ->
                             if (bytes != null) {
+                                resetMuteListRetryState()
                                 muteStore.replaceAll(
                                     app.linkpoint.core.mute
                                         .parseMuteListFile(bytes),
                                 )
+                                social.purgeMutedOffers()
+                            } else {
+                                onMuteListXferFailed()
                             }
                         }
                     }
-                is Incoming.UseCachedMuteList -> if (m.agentId == selfId) muteStore.markLoaded()
+                is Incoming.UseCachedMuteList ->
+                    if (m.agentId == selfId) {
+                        resetMuteListRetryState()
+                        muteStore.markLoaded()
+                    }
                 is Incoming.GenericMessage ->
                     if (m.method == "emptymutelist") {
                         // OpenSim's answer to a list request when the list is
                         // empty: a real answer, not missing data.
+                        resetMuteListRetryState()
                         muteStore.replaceAll(emptyList())
                     }
                 is Incoming.XferPacket -> xfer.onPacket(m)
@@ -1193,30 +1208,32 @@ internal class SessionDispatchDelegate(
                 // accepting just hands the URL to the shell (U-24).
                 // Omnifilter (U-65): a matching rule suppresses it outright.
                 28 ->
-                    parseGotoUrlBucket(m.binaryBucket)?.let { url ->
-                        val offer =
-                            PendingOffer.LoadUrl(
-                                Uuid.random(),
-                                from,
-                                m.fromName,
-                                text,
-                                url,
-                                null,
-                                ownerIsGroup = false,
-                            )
-                        val haystack =
-                            MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.LOAD_URL)
-                        if (!automation.maybeAutoAnswerLoadUrl(haystack)) {
-                            _offers.update { it + offer }
-                            system(
-                                t(
-                                    StringKeys.NOTICES_WEB_PAGE_OFFER_RECEIVED,
-                                    mapOf(
-                                        "name" to m.fromName,
-                                        "message" to text,
+                    if (!muteStore.isMutedAny(from, m.fromName)) {
+                        parseGotoUrlBucket(m.binaryBucket)?.let { url ->
+                            val offer =
+                                PendingOffer.LoadUrl(
+                                    Uuid.random(),
+                                    from,
+                                    m.fromName,
+                                    text,
+                                    url,
+                                    null,
+                                    ownerIsGroup = false,
+                                )
+                            val haystack =
+                                MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.LOAD_URL)
+                            if (!automation.maybeAutoAnswerLoadUrl(haystack)) {
+                                _offers.update { it + offer }
+                                system(
+                                    t(
+                                        StringKeys.NOTICES_WEB_PAGE_OFFER_RECEIVED,
+                                        mapOf(
+                                            "name" to m.fromName,
+                                            "message" to text,
+                                        ),
                                     ),
-                                ),
-                            )
+                                )
+                            }
                         }
                     }
                 // A message box (1) is display-only — the protocol has no
@@ -1225,7 +1242,10 @@ internal class SessionDispatchDelegate(
                 1 -> system(text)
                 // GroupVote (7) is a proposal/vote notification from a group —
                 // not a group notice (those are dialogs 32/37, below).
-                7 -> system(t(StringKeys.GROUPS_VOTE_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
+                7 ->
+                    if (!muteStore.isMutedAny(from, m.fromName)) {
+                        system(t(StringKeys.GROUPS_VOTE_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
+                    }
                 // A group session start (15): the session id is the group id.
                 // A cardless/conference start (16) registers its session the
                 // same way; neither carries chat text of its own.
@@ -1272,36 +1292,39 @@ internal class SessionDispatchDelegate(
                         groupStore.forgetSession(m.sessionId)
                         conversationStore.clearTyping(m.sessionId)
                     }
-                22 -> {
-                    val offer = PendingOffer.Lure(m.sessionId, from, m.fromName, text)
-                    // Omnifilter (U-65): a matching rule answers the lure
-                    // silently and it never surfaces.
-                    val haystack =
-                        MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.TP_LURE)
-                    if (!automation.maybeAutoAnswerOffer(offer, haystack)) {
-                        val header = t(StringKeys.TELEPORT_OFFER_RECEIVED, mapOf("name" to m.fromName))
-                        system(if (text.isNotBlank()) "$header: $text" else header)
-                        _offers.update { it + offer }
+                22 ->
+                    if (!muteStore.isMutedAny(from, m.fromName)) {
+                        val offer = PendingOffer.Lure(m.sessionId, from, m.fromName, text)
+                        // Omnifilter (U-65): a matching rule answers the lure
+                        // silently and it never surfaces.
+                        val haystack =
+                            MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.TP_LURE)
+                        if (!automation.maybeAutoAnswerOffer(offer, haystack)) {
+                            val header = t(StringKeys.TELEPORT_OFFER_RECEIVED, mapOf("name" to m.fromName))
+                            system(if (text.isNotBlank()) "$header: $text" else header)
+                            _offers.update { it + offer }
+                        }
                     }
-                }
                 // Group notices: 32 is a fresh push (announce it), 37 answers
                 // our GroupNoticeRequest. Both feed the one notice store.
                 // Omnifilter (U-65, D65.6): a matching rule auto-answers a
                 // notice's attachment only — the notice always lands.
                 32 ->
-                    app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { notice ->
-                        groupStore.applyNotice(notice)
-                        val groupName = _groups.value.firstOrNull { it.id == notice.groupId }?.name ?: m.fromName
-                        system(
-                            t(
-                                StringKeys.GROUPS_NOTICE_RECEIVED,
-                                mapOf(
-                                    "name" to groupName,
-                                    "subject" to notice.subject,
+                    if (!muteStore.isMutedAny(from, m.fromName)) {
+                        app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { notice ->
+                            groupStore.applyNotice(notice)
+                            val groupName = _groups.value.firstOrNull { it.id == notice.groupId }?.name ?: m.fromName
+                            system(
+                                t(
+                                    StringKeys.GROUPS_NOTICE_RECEIVED,
+                                    mapOf(
+                                        "name" to groupName,
+                                        "subject" to notice.subject,
+                                    ),
                                 ),
-                            ),
-                        )
-                        automation.maybeAutoAnswerGroupNotice(notice, groupName)
+                            )
+                            automation.maybeAutoAnswerGroupNotice(notice, groupName)
+                        }
                     }
                 37 ->
                     app.linkpoint.core.groups
@@ -1338,17 +1361,18 @@ internal class SessionDispatchDelegate(
                     )
                 }
                 40 -> system(t(StringKeys.FRIENDS_OFFER_DECLINED, mapOf("name" to m.fromName)))
-                38 -> {
-                    val offer = PendingOffer.Friend(m.sessionId, from, m.fromName, text)
-                    // Omnifilter (U-65): a matching rule answers the
-                    // friendship offer silently and it never surfaces.
-                    val haystack =
-                        MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.FRIENDSHIP)
-                    if (!automation.maybeAutoAnswerOffer(offer, haystack)) {
-                        system(t(StringKeys.FRIENDS_OFFER_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
-                        _offers.update { it + offer }
+                38 ->
+                    if (!muteStore.isMutedAny(from, m.fromName)) {
+                        val offer = PendingOffer.Friend(m.sessionId, from, m.fromName, text)
+                        // Omnifilter (U-65): a matching rule answers the
+                        // friendship offer silently and it never surfaces.
+                        val haystack =
+                            MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.FRIENDSHIP)
+                        if (!automation.maybeAutoAnswerOffer(offer, haystack)) {
+                            system(t(StringKeys.FRIENDS_OFFER_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
+                            _offers.update { it + offer }
+                        }
                     }
-                }
                 // Typing indications (41 start / 42 stop, U-18): state for
                 // the conversation store, never chat text. (Dialog 41 was
                 // previously grouped with the friendship offer above —
@@ -1439,6 +1463,39 @@ internal class SessionDispatchDelegate(
                         .parseOverridePayload(m.data)
                 }.getOrNull() ?: return
             scene.applyOverride(payload.localId.toLong(), payload.faces)
+        }
+    }
+
+    internal fun resetMuteListRetryState() {
+        with(ctx) {
+            muteListRetryJob?.cancel()
+            muteListRetryJob = null
+            muteListXferRetries = 0
+        }
+    }
+
+    internal fun onMuteListXferFailed() {
+        with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return
+            if (muteListXferRetries < MUTE_LIST_XFER_MAX_RETRIES) {
+                val attempt = ++muteListXferRetries
+                val backoffMs = muteListRetryInitialBackoffMs * (1L shl (attempt - 1))
+                muteListRetryJob?.cancel()
+                muteListRetryJob =
+                    scope.launch {
+                        delay(backoffMs)
+                        if (_state.value == ConnectionState.CONNECTED) {
+                            circuit?.send(Messages.muteListRequest(agentId, sessionId))
+                        }
+                    }
+            } else {
+                muteListRetryJob?.cancel()
+                muteListRetryJob = null
+                system(
+                    "Could not load your mute list after $MUTE_LIST_XFER_MAX_RETRIES attempts. " +
+                        "Mute protection is incomplete until you reconnect.",
+                )
+            }
         }
     }
 
