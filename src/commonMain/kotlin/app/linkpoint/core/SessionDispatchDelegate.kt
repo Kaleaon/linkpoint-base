@@ -52,6 +52,7 @@ import app.linkpoint.core.scene.ObjectDecoder
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainDecoder
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
@@ -64,6 +65,41 @@ internal class SessionDispatchDelegate(
     internal suspend fun onEvent(e: SimEvent) {
         with(ctx) {
             when (e.message) {
+                "DirLandReply" -> {
+                    val queryBlock =
+                        (e.body["QueryData"] as? List<*>)?.firstOrNull() as? Map<*, *>
+                            ?: (e.body["QueryData"] as? Map<*, *>)
+                    val queryId =
+                        when (val raw = queryBlock?.get("QueryID")) {
+                            is Uuid -> raw
+                            is String -> Uuid.parse(raw)
+                            else -> null
+                        } ?: return
+                    val replyRows =
+                        (e.body["QueryReplies"] as? List<*>).orEmpty().mapNotNull { entry ->
+                            val row = entry as? Map<*, *> ?: return@mapNotNull null
+                            val parcelId =
+                                when (val raw = row["ParcelID"]) {
+                                    is Uuid -> raw
+                                    is String -> Uuid.parse(raw)
+                                    else -> null
+                                } ?: return@mapNotNull null
+                            val name = row["Name"]?.toString() ?: ""
+                            val auction = (row["Auction"] as? Boolean) ?: ((row["Auction"] as? Number)?.toInt() != 0)
+                            val forSale = (row["ForSale"] as? Boolean) ?: ((row["ForSale"] as? Number)?.toInt() != 0)
+                            val salePrice = (row["SalePrice"] as? Number)?.toInt() ?: 0
+                            val actualArea = (row["ActualArea"] as? Number)?.toInt() ?: 0
+                            app.linkpoint.core.directory.LandHit(
+                                parcelId = parcelId,
+                                name = name,
+                                auction = auction,
+                                forSale = forSale,
+                                salePrice = salePrice,
+                                actualArea = actualArea,
+                            )
+                        }
+                    landWaits.remove(queryId)?.complete(replyRows)
+                }
                 "TeleportFinish" -> {
                     val info =
                         (e.body["Info"] as? List<*>)?.firstOrNull() as? Map<*, *> ?: (e.body["Info"] as? Map<*, *>)
@@ -510,6 +546,21 @@ internal class SessionDispatchDelegate(
                 is Incoming.EventsSearchResults -> {
                     eventsWaits.remove(m.queryId)?.complete(m.hits to m.status)
                 }
+                is Incoming.GroupsSearchResults -> {
+                    groupsWaits.remove(m.queryId)?.complete(m.hits)
+                }
+                is Incoming.ClassifiedsSearchResults -> {
+                    directoryClassifiedsWaits.remove(m.queryId)?.complete(m.hits to m.status)
+                }
+                is Incoming.LandSearchResults -> {
+                    landWaits.remove(m.queryId)?.complete(m.hits)
+                }
+                is Incoming.ParcelInfoReply -> {
+                    parcelInfoWaits.remove(m.info.parcelId)?.complete(m.info)
+                }
+                is Incoming.EventInfoReply -> {
+                    eventInfoWaits.remove(m.info.eventId)?.complete(m.info)
+                }
                 is Incoming.ObjectPropertiesFamily -> {
                     // The reply lands in the store whether or not a
                     // request is still outstanding for it — a late answer
@@ -791,7 +842,10 @@ internal class SessionDispatchDelegate(
                     )
                 }
                 is Incoming.GroupNoticesList -> groupStore.applyNoticesList(m.groupId, m.entries)
-                is Incoming.GroupProfileReply -> groupStore.applyProfile(m.profile)
+                is Incoming.GroupProfileReply -> {
+                    groupStore.applyProfile(m.profile)
+                    groupProfileWaits.remove(m.profile.id)?.complete(m.profile)
+                }
                 is Incoming.GroupCreated ->
                     system(
                         if (m.success) {
@@ -802,12 +856,14 @@ internal class SessionDispatchDelegate(
                             t(StringKeys.GROUPS_CREATE_FAILED)
                         },
                     )
-                is Incoming.GroupJoined ->
+                is Incoming.GroupJoined -> {
+                    joinGroupWaits.remove(m.groupId)?.complete(m.success)
                     if (m.success) {
                         system(t(StringKeys.GROUPS_JOINED))
                     } else {
                         system(t(StringKeys.GROUPS_JOIN_REFUSED))
                     }
+                }
                 is Incoming.GroupMemberEjected ->
                     system(
                         t(if (m.success) StringKeys.GROUPS_MEMBER_EJECTED else StringKeys.GROUPS_EJECT_REFUSED),

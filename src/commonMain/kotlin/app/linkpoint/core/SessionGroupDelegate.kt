@@ -24,17 +24,20 @@ import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.GroupChatInvite
+import app.linkpoint.core.model.GroupProfile
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.net.GroupRoleChange
 import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.ImDialog
 import app.linkpoint.core.net.Messages
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class SessionGroupDelegate(
     private val ctx: SessionContext,
@@ -193,6 +196,24 @@ internal class SessionGroupDelegate(
         }
     }
 
+    suspend fun requestGroupProfileAsync(
+        groupId: Uuid,
+        timeoutMs: Long = ctx.directoryTimeoutMs,
+    ): GroupProfile? {
+        return with(ctx) {
+            requireConnected()
+            val waiter = CompletableDeferred<GroupProfile>()
+            groupProfileWaits[groupId]?.cancel()
+            groupProfileWaits[groupId] = waiter
+            circuit!!.send(Messages.groupProfileRequest(agentId, sessionId, groupId))
+            return try {
+                withTimeoutOrNull(timeoutMs) { waiter.await() }
+            } finally {
+                if (groupProfileWaits[groupId] === waiter) groupProfileWaits.remove(groupId)
+            }
+        }
+    }
+
     fun requestGroupRoles(groupId: Uuid) {
         with(ctx) {
             requireConnected()
@@ -272,6 +293,24 @@ internal class SessionGroupDelegate(
         with(ctx) {
             requireConnected()
             circuit!!.send(Messages.joinGroupRequest(agentId, sessionId, groupId))
+        }
+    }
+
+    suspend fun joinGroupAsync(
+        groupId: Uuid,
+        timeoutMs: Long = ctx.directoryTimeoutMs,
+    ): Boolean? {
+        return with(ctx) {
+            requireConnected()
+            val waiter = CompletableDeferred<Boolean>()
+            joinGroupWaits[groupId]?.cancel()
+            joinGroupWaits[groupId] = waiter
+            circuit!!.send(Messages.joinGroupRequest(agentId, sessionId, groupId))
+            return try {
+                withTimeoutOrNull(timeoutMs) { waiter.await() }
+            } finally {
+                if (joinGroupWaits[groupId] === waiter) joinGroupWaits.remove(groupId)
+            }
         }
     }
 

@@ -1,9 +1,12 @@
 package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.directory.ClassifiedHit
 import app.linkpoint.core.directory.DirectoryPage
 import app.linkpoint.core.directory.DirectoryStore
 import app.linkpoint.core.directory.EventHit
+import app.linkpoint.core.directory.GroupHit
+import app.linkpoint.core.directory.LandHit
 import app.linkpoint.core.directory.PlaceHit
 import app.linkpoint.core.names.PeopleHit
 import org.junit.Assert.assertEquals
@@ -18,7 +21,6 @@ import org.junit.Test
  * one hit past a full page is the dataserver's more-pages signal.
  */
 class DirectoryStoreTest {
-
     private val query = Uuid(1L, 2L)
 
     private fun placeHits(n: Int) = List(n) { PlaceHit(Uuid(0L, it.toLong()), "P$it", false, false, 0f) }
@@ -48,10 +50,26 @@ class DirectoryStoreTest {
         store.recordEvents(events)
         assertEquals(events, store.eventsPage.value)
 
+        val groups = DirectoryPage(query, 0, listOf(GroupHit(Uuid(9L, 10L), "Builders", 42, 1.0f)), 0)
+        store.recordGroups(groups)
+        assertEquals(groups, store.groupsPage.value)
+
+        val classifieds =
+            DirectoryPage(query, 0, listOf(ClassifiedHit(Uuid(11L, 12L), "Shop Ad", 4, 100L, 200L, 50)), 0)
+        store.recordClassifieds(classifieds)
+        assertEquals(classifieds, store.classifiedsPage.value)
+
+        val land = DirectoryPage(query, 0, listOf(LandHit(Uuid(13L, 14L), "Shore Lot", false, true, 1000, 512)), 0)
+        store.recordLand(land)
+        assertEquals(land, store.landPage.value)
+
         store.clear()
         assertNull(store.peoplePage.value)
         assertNull(store.placesPage.value)
         assertNull(store.eventsPage.value)
+        assertNull(store.groupsPage.value)
+        assertNull(store.classifiedsPage.value)
+        assertNull(store.landPage.value)
     }
 
     @Test fun hasMoreIsTheExtraHitPastAFullPage() {

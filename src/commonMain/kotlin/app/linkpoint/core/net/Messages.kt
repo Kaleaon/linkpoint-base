@@ -516,6 +516,39 @@ object Messages {
         queryStart: Int,
     ) = AgentMessageCodec.dirPlacesQuery(agentId, sessionId, queryId, text, flags, category, simName, queryStart)
 
+    fun dirClassifiedQuery(
+        agentId: Uuid,
+        sessionId: Uuid,
+        queryId: Uuid,
+        text: String,
+        flags: Int,
+        category: Int,
+        queryStart: Int,
+    ) = AgentMessageCodec.dirClassifiedQuery(agentId, sessionId, queryId, text, flags, category, queryStart)
+
+    fun dirLandQuery(
+        agentId: Uuid,
+        sessionId: Uuid,
+        queryId: Uuid,
+        flags: Int,
+        searchType: Int,
+        price: Int,
+        area: Int,
+        queryStart: Int,
+    ) = AgentMessageCodec.dirLandQuery(agentId, sessionId, queryId, flags, searchType, price, area, queryStart)
+
+    fun parcelInfoRequest(
+        agentId: Uuid,
+        sessionId: Uuid,
+        parcelId: Uuid,
+    ) = AgentMessageCodec.parcelInfoRequest(agentId, sessionId, parcelId)
+
+    fun eventInfoRequest(
+        agentId: Uuid,
+        sessionId: Uuid,
+        eventId: Long,
+    ) = AgentMessageCodec.eventInfoRequest(agentId, sessionId, eventId)
+
     fun moneyBalanceRequest(
         agentId: Uuid,
         sessionId: Uuid,
