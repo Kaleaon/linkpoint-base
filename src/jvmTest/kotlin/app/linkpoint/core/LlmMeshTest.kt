@@ -2,12 +2,13 @@ package app.linkpoint.core
 
 import app.linkpoint.core.scene.LlmMesh
 import app.linkpoint.core.scene.Vec3
-import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 
 /**
  * AV-7: the .llm decoder against a synthetic stream built to the viewer's
@@ -15,37 +16,58 @@ import org.junit.Test
  * including the loader's synthesised physics morph clones.
  */
 class LlmMeshTest {
-
     private class Writer {
         private val out = ByteArrayOutputStream()
+
         fun u8(v: Int) = out.write(v and 0xFF)
+
         fun u16(v: Int) {
-            out.write(v and 0xFF); out.write((v shr 8) and 0xFF)
+            out.write(v and 0xFF)
+            out.write((v shr 8) and 0xFF)
         }
+
         fun s32(v: Int) {
             for (i in 0 until 4) out.write((v shr (8 * i)) and 0xFF)
         }
+
         fun u32(v: Int) = s32(v)
+
         fun f32(v: Float) = s32(v.toBits())
-        fun vec3(x: Float, y: Float, z: Float) {
-            f32(x); f32(y); f32(z)
+
+        fun vec3(
+            x: Float,
+            y: Float,
+            z: Float,
+        ) {
+            f32(x)
+            f32(y)
+            f32(z)
         }
-        fun vec2(x: Float, y: Float) {
-            f32(x); f32(y)
+
+        fun vec2(
+            x: Float,
+            y: Float,
+        ) {
+            f32(x)
+            f32(y)
         }
+
         fun raw(b: ByteArray) = out.write(b)
+
         fun name64(s: String) {
             val bytes = s.encodeToByteArray()
             out.write(bytes)
             repeat(64 - bytes.size) { out.write(0) }
         }
+
         fun bytes(): ByteArray = out.toByteArray()
     }
 
     private fun syntheticLlm(): ByteArray {
         val w = Writer()
         w.raw("Linden Binary Mesh 1.0".encodeToByteArray())
-        w.u8(0); w.u8(0) // header padding to 24 bytes
+        w.u8(0)
+        w.u8(0) // header padding to 24 bytes
         w.u8(1) // HasWeights
         w.u8(0) // HasDetailTexCoords
         w.vec3(0f, 0f, 0f) // position
@@ -53,13 +75,20 @@ class LlmMeshTest {
         w.u8(0) // rotation order
         w.vec3(1f, 1f, 1f) // scale
         w.u16(2) // vertices
-        w.vec3(0f, 0f, 0f); w.vec3(1f, 0f, 0f) // coords
-        w.vec3(0f, 0f, 1f); w.vec3(0f, 0f, 1f) // normals
-        w.vec3(1f, 0f, 0f); w.vec3(1f, 0f, 0f) // binormals
-        w.vec2(0f, 0f); w.vec2(1f, 1f) // tex coords
-        w.f32(0.5f); w.f32(0.25f) // weights
+        w.vec3(0f, 0f, 0f)
+        w.vec3(1f, 0f, 0f) // coords
+        w.vec3(0f, 0f, 1f)
+        w.vec3(0f, 0f, 1f) // normals
+        w.vec3(1f, 0f, 0f)
+        w.vec3(1f, 0f, 0f) // binormals
+        w.vec2(0f, 0f)
+        w.vec2(1f, 1f) // tex coords
+        w.f32(0.5f)
+        w.f32(0.25f) // weights
         w.u16(1) // faces
-        w.u16(0); w.u16(1); w.u16(0)
+        w.u16(0)
+        w.u16(1)
+        w.u16(0)
         w.u16(1) // skin joints
         w.name64("mPelvis")
         // Morph: Small_Butt, one vertex.
@@ -81,7 +110,8 @@ class LlmMeshTest {
         w.name64("End Morphs")
         // Remaps: vertex 0 is shared with vertex 1.
         w.s32(1)
-        w.s32(0); w.s32(1)
+        w.s32(0)
+        w.s32(1)
         return w.bytes()
     }
 
@@ -129,5 +159,54 @@ class LlmMeshTest {
         assertNull(LlmMesh.parse("not a mesh at all, just text padding......".encodeToByteArray()))
         val truncated = syntheticLlm().copyOf(40)
         assertNull(LlmMesh.parse(truncated))
+    }
+
+    private fun minimalLlmWithMorphCount(
+        count: Int,
+        trailingBytes: Int = 0,
+    ): ByteArray {
+        val w = Writer()
+        w.raw("Linden Binary Mesh 1.0".encodeToByteArray())
+        w.u8(0)
+        w.u8(0) // header padding to 24 bytes
+        w.u8(0) // HasWeights
+        w.u8(0) // HasDetailTexCoords
+        w.vec3(0f, 0f, 0f) // position
+        w.vec3(0f, 0f, 0f) // rotation
+        w.u8(0) // rotation order
+        w.vec3(1f, 1f, 1f) // scale
+        w.u16(0) // vertices
+        w.u16(0) // faces
+        w.name64("test_morph")
+        w.s32(count)
+        if (trailingBytes > 0) {
+            w.raw(ByteArray(trailingBytes))
+        }
+        return w.bytes()
+    }
+
+    @Test fun dropsMorphWithIntMaxVertexCountWithoutOom() {
+        val malformed = minimalLlmWithMorphCount(Int.MAX_VALUE)
+        assertEquals(135, malformed.size)
+        val mesh = LlmMesh.parse(malformed)
+        assertNotNull(mesh)
+        assertFalse(mesh!!.morphs.containsKey("test_morph"))
+    }
+
+    @Test fun dropsMorphWhenVertexCountExceedsRemainingBytes() {
+        // 2 morph vertices require 96 bytes; provide only 48 bytes.
+        val truncatedMorph = minimalLlmWithMorphCount(count = 2, trailingBytes = 48)
+        val mesh = LlmMesh.parse(truncatedMorph)
+        assertNotNull(mesh)
+        assertFalse(mesh!!.morphs.containsKey("test_morph"))
+    }
+
+    @Test fun acceptsEmptyMorphTargetWithZeroVertices() {
+        val emptyMorph = minimalLlmWithMorphCount(count = 0)
+        val mesh = LlmMesh.parse(emptyMorph)
+        assertNotNull(mesh)
+        val morph = mesh!!.morphs["test_morph"]
+        assertNotNull(morph)
+        assertEquals(0, morph!!.numIndices)
     }
 }
