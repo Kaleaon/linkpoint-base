@@ -18,7 +18,10 @@ data class RunningMotion(
 )
 
 /** One joint's blended pose: a rotation, and a position only when some contributing motion keys positions. */
-data class JointPose(val rotation: Quat, val position: Vec3?)
+data class JointPose(
+    val rotation: Quat,
+    val position: Vec3?,
+)
 
 /**
  * Blends running motions into one pose per joint, the official viewer's
@@ -47,71 +50,209 @@ data class JointPose(val rotation: Quat, val position: Vec3?)
  */
 object AnimationBlending {
     const val MAX_JOINT_STATES: Int = 6
+    private const val SMALL_MAP_THRESHOLD: Int = 3
+    private const val MIN_MAP_CAPACITY: Int = 4
+    private const val MAP_LOAD_NUMERATOR: Int = 4
+    private const val MAP_LOAD_DENOMINATOR: Int = 3
 
-    private data class Contribution(
-        val priority: Int,
-        val startedAt: Double,
-        val rotation: Quat?,
-        val position: Vec3?,
+    private class ActiveMotion(
+        val motion: RunningMotion,
+        val time: Float,
         val weight: Float,
     )
 
+    private class Contribution(
+        val priority: Int,
+        val startedAt: Double,
+        val joint: JointMotion,
+        val time: Float,
+        val weight: Float,
+    )
+
+    private val CONTRIBUTION_COMPARATOR =
+        Comparator<Contribution> { a, b ->
+            val byPriority = b.priority.compareTo(a.priority)
+            if (byPriority != 0) byPriority else b.startedAt.compareTo(a.startedAt)
+        }
+
     /** The blended pose of [running] at [now] (player-clock seconds), keyed by canonical joint name. */
-    fun samplePose(running: List<RunningMotion>, now: Double): Map<String, JointPose> {
-        val byJoint = HashMap<String, MutableList<Contribution>>()
-        for (motion in running) {
+    fun samplePose(
+        running: List<RunningMotion>,
+        now: Double,
+    ): Map<String, JointPose> =
+        when (running.size) {
+            0 -> emptyMap()
+            1 -> sampleIfActive(running[0], now)
+            else -> sampleMultipleMotions(running, now)
+        }
+
+    private fun sampleIfActive(
+        motion: RunningMotion,
+        now: Double,
+    ): Map<String, JointPose> {
+        val stoppedFor = motion.stoppedAt?.let { (now - it).toFloat() } ?: -1f
+        val timing =
+            KeyframeMotion.animationTiming(
+                motion.animation,
+                (now - motion.startedAt).toFloat(),
+                stoppedFor,
+            )
+        return if (timing.weight <= 0f) {
+            emptyMap()
+        } else {
+            sampleSingleMotion(motion, timing.time, timing.weight)
+        }
+    }
+
+    private fun sampleMultipleMotions(
+        running: List<RunningMotion>,
+        now: Double,
+    ): Map<String, JointPose> {
+        val active = ArrayList<ActiveMotion>(running.size)
+        for (i in 0 until running.size) {
+            val motion = running[i]
             val stoppedFor = motion.stoppedAt?.let { (now - it).toFloat() } ?: -1f
-            val timing = KeyframeMotion.animationTiming(motion.animation, (now - motion.startedAt).toFloat(), stoppedFor)
-            if (timing.weight <= 0f) continue
-            for (joint in motion.animation.joints) {
-                val rotation = KeyframeMotion.sampleRotation(joint, timing.time)
-                val position = KeyframeMotion.samplePosition(joint, timing.time)
-                if (rotation == null && position == null) continue
-                val priority =
-                    if (joint.priority == KeyframeMotion.USE_MOTION_PRIORITY) motion.animation.basePriority else joint.priority
-                byJoint.getOrPut(joint.name) { ArrayList() }.add(
-                    Contribution(priority, motion.startedAt, rotation, position, timing.weight),
+            val timing =
+                KeyframeMotion.animationTiming(
+                    motion.animation,
+                    (now - motion.startedAt).toFloat(),
+                    stoppedFor,
                 )
+            if (timing.weight > 0f) {
+                active.add(ActiveMotion(motion, timing.time, timing.weight))
             }
         }
-        val out = HashMap<String, JointPose>()
-        for ((name, list) in byJoint) {
-            list.sortWith(compareByDescending<Contribution> { it.priority }.thenByDescending { it.startedAt })
-            var rotAcc: Quat? = null
-            var rotSum = 0f
-            var posAcc: Vec3? = null
-            var posSum = 0f
-            for (c in list.take(MAX_JOINT_STATES)) {
-                if (c.rotation != null && rotSum < 1f) {
-                    val acc = rotAcc
-                    if (acc == null) {
-                        rotAcc = c.rotation; rotSum = c.weight
-                    } else {
-                        val newSum = minOf(1f, rotSum + c.weight)
-                        rotAcc = KeyframeMotion.nlerp(rotSum / newSum, c.rotation, acc)
-                        rotSum = newSum
-                    }
+        return when (active.size) {
+            0 -> emptyMap()
+            1 -> sampleSingleMotion(active[0].motion, active[0].time, active[0].weight)
+            else -> blendActiveMotions(active)
+        }
+    }
+
+    private fun sampleSingleMotion(
+        motion: RunningMotion,
+        time: Float,
+        weight: Float,
+    ): Map<String, JointPose> {
+        val joints = motion.animation.joints
+        if (joints.isEmpty()) return emptyMap()
+        val out = HashMap<String, JointPose>(mapCapacity(joints.size))
+        var hasDuplicate = false
+        for (i in 0 until joints.size) {
+            val joint = joints[i]
+            if (joint.rotations.isNotEmpty() || joint.positions.isNotEmpty()) {
+                if (out.containsKey(joint.name)) {
+                    hasDuplicate = true
+                    break
                 }
-                if (c.position != null && posSum < 1f) {
-                    val acc = posAcc
-                    if (acc == null) {
-                        posAcc = c.position; posSum = c.weight
-                    } else {
-                        val newSum = minOf(1f, posSum + c.weight)
-                        val u = posSum / newSum
-                        posAcc = Vec3(
-                            c.position.x + (acc.x - c.position.x) * u,
-                            c.position.y + (acc.y - c.position.y) * u,
-                            c.position.z + (acc.z - c.position.z) * u,
-                        )
-                        posSum = newSum
-                    }
-                }
+                val rotation = KeyframeMotion.sampleRotation(joint, time)
+                val position = KeyframeMotion.samplePosition(joint, time)
+                out[joint.name] = JointPose(rotation ?: Quat.IDENTITY, position)
             }
-            out[name] = JointPose(rotAcc ?: Quat.IDENTITY, posAcc)
+        }
+        return if (hasDuplicate) blendActiveMotions(listOf(ActiveMotion(motion, time, weight))) else out
+    }
+
+    private fun blendActiveMotions(active: List<ActiveMotion>): Map<String, JointPose> {
+        var maxJoints = 0
+        for (i in 0 until active.size) {
+            val count =
+                active[i]
+                    .motion.animation.joints.size
+            if (count > maxJoints) maxJoints = count
+        }
+        val byJoint = collectContributions(active, maxJoints)
+        if (byJoint.isEmpty()) return emptyMap()
+        val out = HashMap<String, JointPose>(mapCapacity(byJoint.size))
+        for ((name, list) in byJoint) {
+            out[name] = blendJoint(list)
         }
         return out
     }
+
+    private fun collectContributions(
+        active: List<ActiveMotion>,
+        maxJoints: Int,
+    ): HashMap<String, ArrayList<Contribution>> {
+        val byJoint = HashMap<String, ArrayList<Contribution>>(mapCapacity(maxJoints))
+        for (i in 0 until active.size) {
+            val a = active[i]
+            val anim = a.motion.animation
+            val basePriority = anim.basePriority
+            val startedAt = a.motion.startedAt
+            val joints = anim.joints
+            for (j in 0 until joints.size) {
+                val joint = joints[j]
+                if (joint.rotations.isEmpty() && joint.positions.isEmpty()) continue
+                val priority =
+                    if (joint.priority == KeyframeMotion.USE_MOTION_PRIORITY) basePriority else joint.priority
+                var list = byJoint[joint.name]
+                if (list == null) {
+                    list = ArrayList(active.size)
+                    byJoint[joint.name] = list
+                }
+                list.add(Contribution(priority, startedAt, joint, a.time, a.weight))
+            }
+        }
+        return byJoint
+    }
+
+    private fun blendJoint(list: ArrayList<Contribution>): JointPose {
+        if (list.size > 1) {
+            list.sortWith(CONTRIBUTION_COMPARATOR)
+        }
+        var rotAcc: Quat? = null
+        var rotSum = 0f
+        var posAcc: Vec3? = null
+        var posSum = 0f
+        val limit = minOf(list.size, MAX_JOINT_STATES)
+        for (i in 0 until limit) {
+            val c = list[i]
+            val rotation = if (rotSum < 1f) KeyframeMotion.sampleRotation(c.joint, c.time) else null
+            if (rotation != null) {
+                val newSum = if (rotAcc == null) c.weight else minOf(1f, rotSum + c.weight)
+                rotAcc = blendRotation(rotAcc, rotation, rotSum, newSum)
+                rotSum = newSum
+            }
+            val position = if (posSum < 1f) KeyframeMotion.samplePosition(c.joint, c.time) else null
+            if (position != null) {
+                val newSum = if (posAcc == null) c.weight else minOf(1f, posSum + c.weight)
+                posAcc = blendPosition(posAcc, position, posSum, newSum)
+                posSum = newSum
+            }
+            if (rotSum >= 1f && posSum >= 1f) break
+        }
+        return JointPose(rotAcc ?: Quat.IDENTITY, posAcc)
+    }
+
+    private fun blendRotation(
+        acc: Quat?,
+        rotation: Quat,
+        rotSum: Float,
+        newSum: Float,
+    ): Quat = if (acc == null) rotation else KeyframeMotion.nlerp(rotSum / newSum, rotation, acc)
+
+    private fun blendPosition(
+        acc: Vec3?,
+        position: Vec3,
+        posSum: Float,
+        newSum: Float,
+    ): Vec3 {
+        if (acc == null) return position
+        val u = posSum / newSum
+        return Vec3(
+            position.x + (acc.x - position.x) * u,
+            position.y + (acc.y - position.y) * u,
+            position.z + (acc.z - position.z) * u,
+        )
+    }
+
+    private fun mapCapacity(expectedSize: Int): Int =
+        if (expectedSize < SMALL_MAP_THRESHOLD) {
+            MIN_MAP_CAPACITY
+        } else {
+            (expectedSize * MAP_LOAD_NUMERATOR) / MAP_LOAD_DENOMINATOR + 1
+        }
 }
 
 /**
@@ -141,7 +282,10 @@ class AnimationPlayer(
     private val clock: () -> Double,
 ) {
     /** One wanted animation from a signaled list: its ID and the AnimSequenceID it arrived with. */
-    data class Request(val id: Uuid, val sequenceId: Int)
+    data class Request(
+        val id: Uuid,
+        val sequenceId: Int,
+    )
 
     private sealed interface Slot {
         val sequenceId: Int
@@ -159,9 +303,14 @@ class AnimationPlayer(
         val animation: KeyframeAnimation,
         override val startedAt: Double,
         val stoppedAt: Double?,
-    ) : Slot
+    ) : Slot {
+        val runningMotion: RunningMotion = RunningMotion(animation, startedAt, stoppedAt)
+    }
 
-    private class LoadEntry(val deferred: Deferred<KeyframeAnimation?>, var failedAt: Double?)
+    private class LoadEntry(
+        val deferred: Deferred<KeyframeAnimation?>,
+        var failedAt: Double?,
+    )
 
     private val lock = SynchronizedObject()
     private val cache = HashMap<Uuid, LoadEntry>()
@@ -189,11 +338,12 @@ class AnimationPlayer(
             val entry = LoadEntry(result, null)
             cache[id] = entry
             scope.launch {
-                val anim = try {
-                    loader(id)
-                } catch (e: Exception) {
-                    null
-                }
+                val anim =
+                    try {
+                        loader(id)
+                    } catch (e: Exception) {
+                        null
+                    }
                 if (anim == null) {
                     synchronized(lock) { if (cache[id] === entry) entry.failedAt = clock() }
                 }
@@ -204,7 +354,11 @@ class AnimationPlayer(
     }
 
     /** A failed download is asked for again while the animation is still wanted, up to [MAX_RETRIES] times. */
-    private fun retryLater(subjectId: Uuid, id: Uuid, sequenceId: Int) {
+    private fun retryLater(
+        subjectId: Uuid,
+        id: Uuid,
+        sequenceId: Int,
+    ) {
         val key = "$subjectId:$id"
         synchronized(lock) {
             val attempts = (retries[key] ?: 0) + 1
@@ -216,10 +370,18 @@ class AnimationPlayer(
         }
         scope.launch {
             delay(((RETRY_AFTER_SECONDS + 0.1) * 1000).toLong())
-            val request = synchronized(lock) {
-                val req = wanted[subjectId]?.get(id)
-                if (req == null || req.sequenceId != sequenceId || running[subjectId]?.containsKey(id) == true) null else req
-            } ?: return@launch
+            val request =
+                synchronized(lock) {
+                    val req = wanted[subjectId]?.get(id)
+                    if (req == null ||
+                        req.sequenceId != sequenceId ||
+                        running[subjectId]?.containsKey(id) == true
+                    ) {
+                        null
+                    } else {
+                        req
+                    }
+                } ?: return@launch
             val current = synchronized(lock) { wanted[subjectId]?.values?.toList() } ?: return@launch
             if (current.any { it.id == request.id }) setAnimations(subjectId, current)
         }
@@ -230,7 +392,10 @@ class AnimationPlayer(
      * AvatarAnimation list). New IDs start now, a changed sequence ID
      * restarts, disappeared IDs ease out.
      */
-    fun setAnimations(subjectId: Uuid, animations: List<Request>) {
+    fun setAnimations(
+        subjectId: Uuid,
+        animations: List<Request>,
+    ) {
         val now = clock()
         val toLoad = ArrayList<Triple<Uuid, Int, Double>>()
         synchronized(lock) {
@@ -247,15 +412,17 @@ class AnimationPlayer(
                 if (!newWanted.containsKey(id)) {
                     when (slot) {
                         is Pending -> it.remove()
-                        is Entry -> if (slot.stoppedAt == null) {
-                            current[id] = slot.copy(stoppedAt = now)
-                        }
+                        is Entry ->
+                            if (slot.stoppedAt == null) {
+                                current[id] = slot.copy(stoppedAt = now)
+                            }
                     }
                 }
             }
             for ((id, request) in newWanted) {
                 val existing = current[id]
-                if (existing != null && existing.sequenceId == request.sequenceId &&
+                if (existing != null &&
+                    existing.sequenceId == request.sequenceId &&
                     !(existing is Entry && existing.stoppedAt != null)
                 ) {
                     continue
@@ -287,31 +454,50 @@ class AnimationPlayer(
     }
 
     /** Blended joint pose for [subjectId] at [now]; empty when nothing is running. Finished motions drop out. */
-    fun pose(subjectId: Uuid, now: Double = clock()): Map<String, JointPose> {
-        val live = ArrayList<RunningMotion>()
-        synchronized(lock) {
-            val current = running[subjectId] ?: return emptyMap()
-            val it = current.entries.iterator()
-            while (it.hasNext()) {
-                val slot = it.next().value
-                if (slot !is Entry) continue
-                if (slot.stoppedAt != null && now - slot.stoppedAt >= maxOf(slot.animation.easeOut.toDouble(), 0.001)) {
-                    it.remove()
-                    continue
+    fun pose(
+        subjectId: Uuid,
+        now: Double = clock(),
+    ): Map<String, JointPose> {
+        val live =
+            synchronized(lock) {
+                val current = running[subjectId]
+                if (current.isNullOrEmpty()) {
+                    emptyList()
+                } else {
+                    val collected = ArrayList<RunningMotion>(current.size)
+                    val it = current.entries.iterator()
+                    while (it.hasNext()) {
+                        val slot = it.next().value
+                        if (slot !is Entry) continue
+                        if (slot.stoppedAt != null &&
+                            now - slot.stoppedAt >= maxOf(slot.animation.easeOut.toDouble(), 0.001)
+                        ) {
+                            it.remove()
+                            continue
+                        }
+                        if (!slot.animation.loop &&
+                            slot.stoppedAt == null &&
+                            now - slot.startedAt >= slot.animation.duration
+                        ) {
+                            continue // finished: the joint falls back to lower-priority motion / rest
+                        }
+                        collected.add(slot.runningMotion)
+                    }
+                    collected
                 }
-                if (!slot.animation.loop && slot.stoppedAt == null && now - slot.startedAt >= slot.animation.duration) {
-                    continue // finished: the joint falls back to lower-priority motion / rest
-                }
-                live.add(RunningMotion(slot.animation, slot.startedAt, slot.stoppedAt))
             }
-        }
-        return AnimationBlending.samplePose(live, now)
+        return if (live.isEmpty()) emptyMap() else AnimationBlending.samplePose(live, now)
     }
 
     /** The animations currently loaded and playing (or easing out) on [subjectId]. */
-    fun playing(subjectId: Uuid): Set<Uuid> = synchronized(lock) {
-        running[subjectId]?.values?.filterIsInstance<Entry>()?.map { it.id }?.toSet() ?: emptySet()
-    }
+    fun playing(subjectId: Uuid): Set<Uuid> =
+        synchronized(lock) {
+            running[subjectId]
+                ?.values
+                ?.filterIsInstance<Entry>()
+                ?.map { it.id }
+                ?.toSet() ?: emptySet()
+        }
 
     /**
      * When each animation on [subjectId] started, in player-clock seconds
@@ -319,23 +505,26 @@ class AnimationPlayer(
      * the poser's motion-state capture (`Poser.captureMotionStates`):
      * `lastUpdateTime` is `now - startedAt`.
      */
-    fun playingStartedAt(subjectId: Uuid): Map<Uuid, Double> = synchronized(lock) {
-        running[subjectId]?.entries?.associate { (id, slot) -> id to slot.startedAt } ?: emptyMap()
-    }
+    fun playingStartedAt(subjectId: Uuid): Map<Uuid, Double> =
+        synchronized(lock) {
+            running[subjectId]?.entries?.associate { (id, slot) -> id to slot.startedAt } ?: emptyMap()
+        }
 
     /** True while [subjectId] has any animation that still changes its pose. */
-    fun isAnimating(subjectId: Uuid): Boolean = synchronized(lock) {
-        val current = running[subjectId] ?: return false
-        val now = clock()
-        current.values.any { slot ->
-            when (slot) {
-                is Pending -> true
-                is Entry ->
-                    slot.animation.loop || slot.stoppedAt != null ||
-                        now - slot.startedAt < slot.animation.duration + slot.animation.easeOut
+    fun isAnimating(subjectId: Uuid): Boolean =
+        synchronized(lock) {
+            val current = running[subjectId] ?: return false
+            val now = clock()
+            current.values.any { slot ->
+                when (slot) {
+                    is Pending -> true
+                    is Entry ->
+                        slot.animation.loop ||
+                            slot.stoppedAt != null ||
+                            now - slot.startedAt < slot.animation.duration + slot.animation.easeOut
+                }
             }
         }
-    }
 
     fun remove(subjectId: Uuid) {
         synchronized(lock) {
@@ -356,7 +545,9 @@ class AnimationPlayer(
     fun subjects(): Set<Uuid> = synchronized(lock) { running.keys.toSet() }
 
     companion object {
-        /** A failed download is retried after this many seconds (an unknown animation is not hammered every message). */
+        /**
+         * A failed download is retried after this many seconds (an unknown animation is not hammered every message).
+         */
         const val RETRY_AFTER_SECONDS: Double = 30.0
 
         /** A download that fails is tried again this many times before waiting to be signaled again. */
