@@ -654,6 +654,39 @@ object Messages {
         toggles: List<Pair<Uuid, Boolean>>,
     ): Outgoing = AgentMessageCodec.agentAnimation(agentId, sessionId, toggles)
 
+    fun activateGestures(
+        agentId: Uuid,
+        sessionId: Uuid,
+        gestures: List<Pair<Uuid, Uuid>>,
+        flags: Long = 0L,
+    ): Outgoing = AgentMessageCodec.activateGestures(agentId, sessionId, gestures, flags)
+
+    fun deactivateGestures(
+        agentId: Uuid,
+        sessionId: Uuid,
+        itemIds: List<Uuid>,
+        flags: Long = 0L,
+    ): Outgoing = AgentMessageCodec.deactivateGestures(agentId, sessionId, itemIds, flags)
+
+    fun soundTrigger(
+        soundId: Uuid,
+        ownerId: Uuid,
+        objectId: Uuid,
+        parentId: Uuid,
+        regionHandle: Long,
+        position: FloatArray,
+        gain: Float = 1f,
+    ): Outgoing =
+        AgentMessageCodec.soundTrigger(
+            soundId,
+            ownerId,
+            objectId,
+            parentId,
+            regionHandle,
+            position,
+            gain,
+        )
+
     fun avatarAppearance(
         agentId: Uuid,
         isTrial: Boolean,

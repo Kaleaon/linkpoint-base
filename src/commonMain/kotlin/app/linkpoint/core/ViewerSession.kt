@@ -178,6 +178,8 @@ class ViewerSession(
     val materialFetcher get() = ctx.materialFetcher
     val meshFetcher get() = ctx.meshFetcher
     val gestureFetcher get() = ctx.gestureFetcher
+    val activeGestureIds get() = ctx.activeGestureIds
+    val activeGestureTriggers get() = ctx.activeGestureTriggers
     val materialWriter get() = ctx.materialWriter
     val materialUpdatesPending get() = ctx.materialUpdatesPending
     val materialFlushNeeded get() = ctx.materialFlushNeeded
@@ -504,6 +506,21 @@ class ViewerSession(
     fun playGesture(itemId: Uuid): Boolean = areaSearch.playGesture(itemId)
 
     fun playGestureAsset(assetId: Uuid): Boolean = areaSearch.playGestureAsset(assetId)
+
+    fun setGestureActive(
+        itemId: Uuid,
+        active: Boolean,
+    ): Boolean = areaSearch.setGestureActive(itemId, active)
+
+    fun refreshActiveGestureTriggers() = areaSearch.refreshActiveGestureTriggers()
+
+    fun sendSoundTrigger(
+        soundId: Uuid,
+        gain: Float = 1f,
+        position: FloatArray? = null,
+        objectId: Uuid? = null,
+        parentId: Uuid = Uuid.ZERO,
+    ): Boolean = areaSearch.sendSoundTrigger(soundId, gain, position, objectId, parentId)
 
     fun posedPose(
         subjectId: Uuid,
@@ -879,6 +896,25 @@ class ViewerSession(
         bodyText: String,
         description: String = "",
     ): InventoryItem = inventoryDelegate.createNotecardAsync(folderId, name, bodyText, description)
+
+    suspend fun saveGesture(
+        itemId: Uuid,
+        gesture: app.linkpoint.core.scene.Gesture,
+    ): Uuid = inventoryDelegate.saveGesture(itemId, gesture)
+
+    suspend fun saveGestureData(
+        itemId: Uuid,
+        encoded: ByteArray,
+    ): Uuid = inventoryDelegate.saveGestureData(itemId, encoded)
+
+    suspend fun createGestureAsync(
+        folderId: Uuid,
+        name: String,
+        gesture: app.linkpoint.core.scene.Gesture =
+            app.linkpoint.core.scene
+                .Gesture(0, 0L, "", "", emptyList()),
+        description: String = "",
+    ): InventoryItem = inventoryDelegate.createGestureAsync(folderId, name, gesture, description)
 
     fun giveInventoryItem(
         itemId: Uuid,

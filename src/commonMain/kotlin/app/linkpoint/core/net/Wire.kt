@@ -208,6 +208,12 @@ object Msg {
     val MoneyTransferRequest = low(311)
     val MoneyBalanceRequest = low(313)
     val MoneyBalanceReply = low(314)
+
+    @Suppress("MagicNumber")
+    val ActivateGestures = low(316)
+
+    @Suppress("MagicNumber")
+    val DeactivateGestures = low(317)
     val MuteListUpdate = low(318)
     val UseCachedMuteList = low(319)
     val GrantUserRights = low(320)

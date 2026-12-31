@@ -458,6 +458,16 @@ internal class SessionContext(
             _capabilities.value["ViewerAsset"]
         }, { !_textModeSettings.value.noAssetFetch })
 
+    /** Active inventory gesture item IDs tracked by this session. */
+    internal val _activeGestureIds = MutableStateFlow<Set<Uuid>>(emptySet())
+
+    val activeGestureIds: StateFlow<Set<Uuid>> get() = _activeGestureIds
+
+    /** Parsed trigger/replacement metadata for active or loaded inventory gestures. */
+    internal val _activeGestureTriggers = MutableStateFlow<List<ActiveGestureTrigger>>(emptyList())
+
+    val activeGestureTriggers: StateFlow<List<ActiveGestureTrigger>> get() = _activeGestureTriggers
+
     val materialWriter: app.linkpoint.core.scene.MaterialWriter =
         app.linkpoint.core.scene.MaterialWriter(http, {
             _capabilities.value["ModifyMaterialParams"]
@@ -726,6 +736,8 @@ internal class SessionContext(
 
     internal lateinit var sessionId: Uuid
 
+    internal val isSessionIdInitialized: Boolean get() = ::sessionId.isInitialized
+
     @Volatile internal var circuit: Circuit? = null
 
     internal var jobs = mutableListOf<Job>()
@@ -820,6 +832,7 @@ internal class SessionContext(
                             app.linkpoint.core.scene
                                 .Vec3(0f, 0f, 0f)
                         }
+                    areaSearch.sendSoundTrigger(id, position = p)
                     _soundEvents.tryEmit(
                         app.linkpoint.core.audio.SoundEvent
                             .Trigger(id, agentId, agentId, at, 1f),
@@ -888,3 +901,15 @@ internal class SessionContext(
         }
     }
 }
+
+/**
+ * Parsed chat-trigger metadata for an inventory gesture asset (asset type 21).
+ * Exposed via [ViewerSession.activeGestureTriggers] for shell-side composer
+ * expansion and playback.
+ */
+data class ActiveGestureTrigger(
+    val itemId: Uuid,
+    val assetId: Uuid,
+    val trigger: String,
+    val replaceWith: String,
+)
