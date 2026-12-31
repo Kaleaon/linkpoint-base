@@ -110,6 +110,8 @@ internal class SessionConnectionDelegate(
             materialFetcher.clear()
             meshFetcher.clear()
             gestureFetcher.clear()
+            _activeGestureIds.value = emptySet()
+            _activeGestureTriggers.value = emptyList()
             ownAnimations.clear()
             materialWriter.clear()
             _materialUpdatesPending.value =
@@ -912,6 +914,9 @@ internal class SessionConnectionDelegate(
             requestedNames.clear()
             animationPlayer.clear()
             animationAssets.clear()
+            gestureFetcher.clear()
+            _activeGestureIds.value = emptySet()
+            _activeGestureTriggers.value = emptyList()
             centralBake.onDisconnected()
             ownAppearance.onDisconnected()
             voice.onDisconnected()

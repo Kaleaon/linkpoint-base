@@ -26,6 +26,7 @@ import app.linkpoint.core.i18n.StringKeys
 import app.linkpoint.core.inventory.InventoryOrphans
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.mode.TextModeSettings
+import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.net.Incoming
@@ -660,7 +661,119 @@ internal class SessionAreaSearchDelegate(
                     _notices.tryEmit(ViewerNotice.Error(t(StringKeys.GESTURE_NO_ASSET)))
                     return false
                 }
+            cacheGestureTriggerMetadata(itemId, assetId)
             return playGestureAsset(assetId)
+        }
+    }
+
+    fun setGestureActive(
+        itemId: Uuid,
+        active: Boolean,
+    ): Boolean {
+        return with(ctx) {
+            requireConnected()
+            val c = circuit ?: return false
+            if (active) {
+                val item =
+                    _inventory.value.items.values
+                        .flatten()
+                        .firstOrNull { it.id == itemId }
+                        ?: run {
+                            _notices.tryEmit(ViewerNotice.Error(t(StringKeys.GESTURE_NOT_IN_INVENTORY)))
+                            return false
+                        }
+                val assetId =
+                    item.assetId ?: run {
+                        _notices.tryEmit(ViewerNotice.Error(t(StringKeys.GESTURE_NO_ASSET)))
+                        return false
+                    }
+                c.send(Messages.activateGestures(agentId, sessionId, listOf(itemId to assetId)))
+                _activeGestureIds.value = _activeGestureIds.value + itemId
+                cacheGestureTriggerMetadata(itemId, assetId)
+            } else {
+                c.send(Messages.deactivateGestures(agentId, sessionId, listOf(itemId)))
+                _activeGestureIds.value = _activeGestureIds.value - itemId
+                _activeGestureTriggers.value = _activeGestureTriggers.value.filterNot { it.itemId == itemId }
+            }
+            return true
+        }
+    }
+
+    /**
+     * Scans loaded inventory gestures (asset type 21) and asynchronously
+     * populates [SessionContext.activeGestureTriggers] with any non-blank
+     * trigger/replaceWith metadata when asset fetch is allowed. Never blocks
+     * chat sending.
+     */
+    fun refreshActiveGestureTriggers() {
+        with(ctx) {
+            if (!isSessionIdInitialized || _textModeSettings.value.noAssetFetch) return
+            val items =
+                _inventory.value.items.values
+                    .flatten()
+                    .filter { it.assetType == 21 }
+            for (item in items) {
+                val assetId = item.assetId ?: continue
+                cacheGestureTriggerMetadata(item.id, assetId)
+            }
+        }
+    }
+
+    private fun cacheGestureTriggerMetadata(
+        itemId: Uuid,
+        assetId: Uuid,
+    ) {
+        with(ctx) {
+            val deferred = gestureFetcher.request(assetId) ?: return
+            scope.launch {
+                val gesture = runCatching { deferred.await().getOrNull() }.getOrNull() ?: return@launch
+                val trigger = gesture.trigger.trim()
+                if (trigger.isEmpty()) return@launch
+                val entry =
+                    ActiveGestureTrigger(
+                        itemId = itemId,
+                        assetId = assetId,
+                        trigger = trigger,
+                        replaceWith = gesture.replaceWith.trim(),
+                    )
+                val current = _activeGestureTriggers.value.filterNot { it.itemId == itemId }
+                _activeGestureTriggers.value = current + entry
+            }
+        }
+    }
+
+    /**
+     * Sends an outbound [Msg.SoundTrigger] UDP packet so nearby avatars hear a
+     * triggered sound (such as a gesture sound step). Returns false when not
+     * connected.
+     */
+    fun sendSoundTrigger(
+        soundId: Uuid,
+        gain: Float = 1f,
+        position: FloatArray? = null,
+        objectId: Uuid? = null,
+        parentId: Uuid = Uuid.ZERO,
+    ): Boolean {
+        return with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return false
+            val c = circuit ?: return false
+            val pos =
+                position?.takeIf { it.size == 3 }
+                    ?: _region.value?.position?.takeIf { it.size == 3 }
+                    ?: floatArrayOf(0f, 0f, 0f)
+            val regionHandle = _region.value?.handle ?: 0L
+            c.send(
+                Messages.soundTrigger(
+                    soundId = soundId,
+                    ownerId = agentId,
+                    objectId = objectId ?: agentId,
+                    parentId = parentId,
+                    regionHandle = regionHandle,
+                    position = pos,
+                    gain = gain.coerceIn(0f, 1f),
+                ),
+            )
+            return true
         }
     }
 

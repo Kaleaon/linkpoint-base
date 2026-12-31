@@ -121,4 +121,42 @@ class GestureTest {
         assertNull(Gesture.parse("not a gesture".encodeToByteArray()))
         assertNull(Gesture.parse(ByteArray(0)))
     }
+
+    @Test fun encodeRoundTripsAllStepKinds() {
+        val original =
+            Gesture(
+                triggerKey = 113,
+                triggerKeyMask = 3L,
+                trigger = "/wave",
+                replaceWith = "*waves warmly*",
+                steps =
+                    listOf(
+                        GestureStep.Animation(animId, "Wave Start", start = true),
+                        GestureStep.Animation(animId, "Wave Stop", start = false),
+                        GestureStep.Sound(soundId, "Chime"),
+                        GestureStep.Chat("Hello everyone!"),
+                        GestureStep.Wait(1.25f, forTime = true, forAnimation = false),
+                        GestureStep.Wait(0f, forTime = false, forAnimation = true),
+                        GestureStep.Wait(2.5f, forTime = true, forAnimation = true),
+                        GestureStep.Wait(0f, forTime = false, forAnimation = false),
+                    ),
+            )
+        val encoded = Gesture.encode(original)
+        val parsed = Gesture.parse(encoded)
+        assertEquals(original, parsed)
+        assertEquals(original, Gesture.parse(original.encode()))
+    }
+
+    @Test fun encodeRoundTripsEmptySteps() {
+        val original =
+            Gesture(
+                triggerKey = 0,
+                triggerKeyMask = 0L,
+                trigger = "",
+                replaceWith = "",
+                steps = emptyList(),
+            )
+        val parsed = Gesture.parse(Gesture.encode(original))
+        assertEquals(original, parsed)
+    }
 }
