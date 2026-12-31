@@ -26,10 +26,12 @@ import app.linkpoint.core.macro.MacroSource
 import app.linkpoint.core.mode.TextModeSettings
 import app.linkpoint.core.mode.ViewerMode
 import app.linkpoint.core.model.AvatarProfile
+import app.linkpoint.core.model.BuyObjectResult
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.GroupChatInvite
 import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.InventoryItem
+import app.linkpoint.core.model.ObjectPayPriceInfo
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.TaskInventoryItem
 import app.linkpoint.core.model.TeleportPhase
@@ -942,6 +944,26 @@ class ViewerSession(
     ) = social.respondToGroupNoticeAttachment(notice, accept)
 
     fun refreshBalance() = economyRender.refreshBalance()
+
+    /** Returns the most recently received PayPriceReply for [objectId], if cached. */
+    fun cachedObjectPayPrice(objectId: Uuid): ObjectPayPriceInfo? = economyRender.cachedObjectPayPrice(objectId)
+
+    /** Fires a non-blocking RequestPayPrice (Low 161) to populate [cachedObjectPayPrice]. */
+    fun requestObjectPayPriceAsync(objectId: Uuid): Boolean = economyRender.requestObjectPayPriceAsync(objectId)
+
+    /** Sends RequestPayPrice (Low 161) and awaits PayPriceReply (Low 162) up to [timeoutMs]. */
+    suspend fun requestObjectPayPrice(
+        objectId: Uuid,
+        timeoutMs: Long = 5_000L,
+    ): ObjectPayPriceInfo? = economyRender.requestObjectPayPrice(objectId, timeoutMs)
+
+    /** Sends a single-shot ObjectBuy (Low 102) purchase request and refreshes L$ balance. */
+    suspend fun buyObjectAsync(
+        localId: Long,
+        saleType: Int,
+        salePrice: Int,
+        categoryId: Uuid? = null,
+    ): BuyObjectResult = economyRender.buyObjectAsync(localId, saleType, salePrice, categoryId)
 
     fun payResident(
         residentId: Uuid,

@@ -160,8 +160,8 @@
     <ID>CyclomaticComplexMethod:VoiceSession.kt$VoiceChannelSession$suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true, availability: VoiceAvailability)</ID>
     <ID>CyclomaticComplexMethod:WebAddress.kt$WebAddress.Companion$fun parse(input: String): WebAddress?</ID>
     <ID>CyclomaticComplexMethod:WebAddress.kt$WebAddress.Companion$private fun parseHost(hostPort: String): String?</ID>
-    <ID>CyclomaticComplexMethod:Wire.kt$PacketCodec$fun decode(data: ByteArray, length: Int = data.size): Packet</ID>
-    <ID>CyclomaticComplexMethod:Wire.kt$PacketCodec$fun encodeZeroCoded(sequence: Int, flags: Int, messageId: Int, body: ByteArray): ByteArray</ID>
+    <ID>CyclomaticComplexMethod:Wire.kt$PacketCodec$fun decode( data: ByteArray, length: Int = data.size, ): Packet</ID>
+    <ID>CyclomaticComplexMethod:Wire.kt$PacketCodec$fun encodeZeroCoded( sequence: Int, flags: Int, messageId: Int, body: ByteArray, ): ByteArray</ID>
     <ID>CyclomaticComplexMethod:XmlLite.kt$XmlLite.Parser$private fun parseElement(depth: Int): Element</ID>
     <ID>CyclomaticComplexMethod:XmlLite.kt$XmlLite.Parser$private fun readEntity(): String</ID>
     <ID>CyclomaticComplexMethod:XmlRpc.kt$XmlRpc$private fun parseValue(value: XmlLite.Element): Any?</ID>
@@ -238,8 +238,8 @@
     <ID>LongMethod:ViewerSession.kt$ViewerSession$suspend fun connect(result: LoginResult)</ID>
     <ID>LongMethod:ViewerSession.kt$ViewerSession$suspend fun runChatCommand(line: String): CmdLineResult</ID>
     <ID>LongMethod:VoiceSession.kt$VoiceChannelSession$suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true, availability: VoiceAvailability)</ID>
-    <ID>LongMethod:Wire.kt$PacketCodec$fun decode(data: ByteArray, length: Int = data.size): Packet</ID>
-    <ID>LongMethod:Wire.kt$PacketCodec$fun encodeZeroCoded(sequence: Int, flags: Int, messageId: Int, body: ByteArray): ByteArray</ID>
+    <ID>LongMethod:Wire.kt$PacketCodec$fun decode( data: ByteArray, length: Int = data.size, ): Packet</ID>
+    <ID>LongMethod:Wire.kt$PacketCodec$fun encodeZeroCoded( sequence: Int, flags: Int, messageId: Int, body: ByteArray, ): ByteArray</ID>
     <ID>LongParameterList:AisClient.kt$AisOperations$(destFolderId: String, linkedId: String, type: Int, invType: Int, name: String, desc: String)</ID>
     <ID>LongParameterList:AnimationFetcher.kt$AnimationFetcher$( http: Http, scope: CoroutineScope, capability: () -&gt; String?, enabled: () -&gt; Boolean = { true }, maxConcurrent: Int = 4, maxIoConcurrent: Int = maxConcurrent, maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
     <ID>LongParameterList:AnimationOverrideTest.kt$AnimationOverrideTest$( state: AoState, steps: List&lt;AoStep&gt; = emptyList(), cycle: Boolean = false, random: Boolean = false, cycleTime: Float = 0f, tracks: List&lt;AoTrack&gt; = emptyList(), )</ID>
@@ -6246,7 +6246,7 @@
     <ID>ReturnCount:WebAddress.kt$WebAddress.Companion$fun parse(input: String): WebAddress?</ID>
     <ID>ReturnCount:WebAddress.kt$WebAddress.Companion$private fun isValidHostname(host: String): Boolean</ID>
     <ID>ReturnCount:WebAddress.kt$WebAddress.Companion$private fun parseHost(hostPort: String): String?</ID>
-    <ID>ReturnCount:Wire.kt$PacketCodec$private fun messageNumberLength(data: ByteArray, offset: Int, end: Int): Int</ID>
+    <ID>ReturnCount:Wire.kt$PacketCodec$private fun messageNumberLength( data: ByteArray, offset: Int, end: Int, ): Int</ID>
     <ID>ReturnCount:ZlibInflater.kt$ZlibInflater.Huffman$fun decode(inf: ZlibInflater): Int</ID>
     <ID>SwallowedException:AisClient.kt$AisClient$e: Exception</ID>
     <ID>SwallowedException:AnimationPlayer.kt$AnimationPlayer$e: Exception</ID>

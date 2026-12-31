@@ -37,6 +37,7 @@ import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.FriendRights
 import app.linkpoint.core.model.MediaPlayback
 import app.linkpoint.core.model.MediaState
+import app.linkpoint.core.model.ObjectPayPriceInfo
 import app.linkpoint.core.model.ParcelInfo
 import app.linkpoint.core.model.ParcelMedia
 import app.linkpoint.core.model.PendingOffer
@@ -52,6 +53,7 @@ import app.linkpoint.core.scene.ObjectDecoder
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainDecoder
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
@@ -411,6 +413,11 @@ internal class SessionDispatchDelegate(
                 is Incoming.ScriptDialog -> onScriptDialog(m)
                 is Incoming.ScriptQuestion -> onScriptQuestion(m)
                 is Incoming.LoadUrl -> onLoadUrl(m)
+                is Incoming.PayPriceReply -> {
+                    val info = ObjectPayPriceInfo(m.objectId, m.defaultPayPrice, m.buttons)
+                    objectPayPrices[m.objectId] = info
+                    payPriceWaits.remove(m.objectId)?.complete(info)
+                }
                 is Incoming.RegionHandshake -> {
                     circuit?.send(Messages.regionHandshakeReply(agentId, sessionId))
                     circuit?.send(

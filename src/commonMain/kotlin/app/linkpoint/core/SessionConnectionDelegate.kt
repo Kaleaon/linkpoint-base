@@ -166,6 +166,7 @@ internal class SessionConnectionDelegate(
                 false
             _taskInventories.value = emptyMap()
             _objectProperties.value = emptyMap()
+            clearPayPriceState()
             for ((txId, _) in createItemWaiters.entriesSnapshot()) {
                 createItemWaiters.remove(txId)?.cancel()
             }
@@ -347,6 +348,7 @@ internal class SessionConnectionDelegate(
             _parcel.value = null
             _parcelMedia.value = null
             _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
+            clearPayPriceState()
         }
     }
 
@@ -914,6 +916,7 @@ internal class SessionConnectionDelegate(
             animationAssets.clear()
             centralBake.onDisconnected()
             ownAppearance.onDisconnected()
+            clearPayPriceState()
             voice.onDisconnected()
             gameControl.clear()
             _gameControlEnabled.value = false

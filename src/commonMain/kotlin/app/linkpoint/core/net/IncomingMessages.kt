@@ -86,6 +86,13 @@ sealed class Incoming {
         val url: String,
     ) : Incoming()
 
+    /** Scripted object pay-price reply (PayPriceReply, Low 162). */
+    data class PayPriceReply(
+        val objectId: Uuid,
+        val defaultPayPrice: Int,
+        val buttons: List<Int>,
+    ) : Incoming()
+
     data class RegionHandshake(
         val regionName: String,
         val simAccess: Int,
