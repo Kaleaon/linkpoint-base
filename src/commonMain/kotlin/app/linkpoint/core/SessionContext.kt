@@ -57,10 +57,8 @@ import app.linkpoint.core.net.Circuit
 import app.linkpoint.core.net.ErrorRecoveryManager
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.Incoming
-import app.linkpoint.core.net.MapBlockInfo
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.NetworkMonitor
-import app.linkpoint.core.net.Outgoing
 import app.linkpoint.core.net.Received
 import app.linkpoint.core.net.XferDownloader
 import app.linkpoint.core.render.AvatarComplexityGatherer
@@ -126,6 +124,10 @@ internal const val MAX_EVENT_QUEUE_RECOVERIES = 3
 internal const val CAPS_RECOVERY_MAX_RETRIES = 3
 internal const val CIRCUIT_RECOVERY_MAX_RETRIES = 2
 
+/** Bounded retry budget and initial backoff when a mute-list Xfer download fails. */
+internal const val MUTE_LIST_XFER_MAX_RETRIES = 3
+internal const val MUTE_LIST_XFER_INITIAL_BACKOFF_MS = 1_000L
+
 internal class SessionContext(
     val http: Http,
     val scope: CoroutineScope,
@@ -149,6 +151,7 @@ internal class SessionContext(
     lateinit var inventoryDelegate: SessionInventoryDelegate
     lateinit var economyRender: SessionEconomyRenderDelegate
     lateinit var automation: SessionAutomationDelegate
+    lateinit var teleport: TeleportCoordinator
 
     internal val ids = atomic(1L)
 
@@ -356,6 +359,14 @@ internal class SessionContext(
 
     internal val xfer = XferDownloader(send = { circuit?.send(it) })
 
+    internal var muteListLoadTimeoutMs: Long = 20_000L
+
+    internal var muteListRetryInitialBackoffMs: Long = MUTE_LIST_XFER_INITIAL_BACKOFF_MS
+
+    @Volatile internal var muteListXferRetries: Int = 0
+
+    internal var muteListRetryJob: Job? = null
+
     val centralBake: app.linkpoint.core.scene.BakeController =
         app.linkpoint.core.scene.BakeController(
             http,
@@ -370,6 +381,7 @@ internal class SessionContext(
             agentId = { selfId },
             sessionId = { if (::sessionId.isInitialized) sessionId else null },
             requestBake = { cof -> scope.launch { centralBake.requestBake(cof) } },
+            requestForcedBake = { cof -> scope.launch { centralBake.requestBake(cof, force = true) } },
         )
 
     val animationAssets: app.linkpoint.core.scene.AnimationFetcher =
@@ -567,9 +579,9 @@ internal class SessionContext(
                 x: Float,
                 y: Float,
                 z: Float,
-            ) = connection.teleport(region, x, y, z)
+            ) = teleport.teleport(region, x, y, z)
 
-            override suspend fun teleportHome() = connection.teleportHome()
+            override suspend fun teleportHome() = teleport.teleportHome()
 
             override suspend fun sit() = connection.sitOnGround()
 
@@ -673,8 +685,6 @@ internal class SessionContext(
 
     internal var logoutDone: CompletableDeferred<Unit>? = null
 
-    internal var mapReply: CompletableDeferred<List<MapBlockInfo>>? = null
-
     internal var coarse: Incoming.CoarseLocations? = null
 
     val selfId: Uuid? get() = if (::agentId.isInitialized) agentId else null
@@ -701,17 +711,7 @@ internal class SessionContext(
 
     @Volatile internal var arrivedAt = 0L
 
-    @Volatile internal var lastTeleportRequest: Outgoing? = null
-
-    @Volatile internal var teleportRetriesLeft = 0
-
-    @Volatile internal var retriedAt = -STALE_FAILURE_WINDOW_MS
-
-    @Volatile internal var awaitingRetryStart = false
-
-    @Volatile internal var teleportAskedAt = 0L
-
-    internal val teleportInFlight get() = teleportAskedAt != 0L && clock() - teleportAskedAt < 60_000
+    internal val teleportInFlight get() = teleport.isInFlight
 
     internal var capsJob: Job? = null
 

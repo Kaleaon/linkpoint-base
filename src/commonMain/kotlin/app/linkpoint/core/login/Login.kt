@@ -14,10 +14,25 @@ data class Grid(
     val key: String,
     val label: String,
     val loginUrl: String,
+    /** HTTPS URL where this grid's Terms of Service can be read, or empty when unpublished. */
+    val termsUrl: String = "",
 ) {
     companion object {
-        val AGNI = Grid("agni", "Second Life (Main Grid - Agni)", "https://login.agni.lindenlab.com/cgi-bin/login.cgi")
-        val ADITI = Grid("aditi", "Second Life Beta (Aditi)", "https://login.aditi.lindenlab.com/cgi-bin/login.cgi")
+        const val SECOND_LIFE_TERMS_URL = "https://lindenlab.com/legal/second-life-terms-and-conditions"
+        val AGNI =
+            Grid(
+                "agni",
+                "Second Life (Main Grid - Agni)",
+                "https://login.agni.lindenlab.com/cgi-bin/login.cgi",
+                termsUrl = SECOND_LIFE_TERMS_URL,
+            )
+        val ADITI =
+            Grid(
+                "aditi",
+                "Second Life Beta (Aditi)",
+                "https://login.aditi.lindenlab.com/cgi-bin/login.cgi",
+                termsUrl = SECOND_LIFE_TERMS_URL,
+            )
         val OSGRID = Grid("osgrid", "OSgrid (OpenSim)", "https://login.osgrid.org/")
         val KITELY = Grid("kitely", "Kitely (OpenSim)", "https://grid.kitely.com:8002/")
 
@@ -29,7 +44,10 @@ data class Grid(
     }
 }
 
-/** What a grid refused a login for. The UI uses [code], [mfaRequired], and [localized] to respond. */
+/**
+ * What a grid refused a login for. The UI uses [code], [mfaRequired], [tosRequired],
+ * [criticalRequired], [noticeUrl], [gridMessage], and [localized] to respond.
+ */
 class LoginFailure(
     val reason: String,
     val code: String,
@@ -38,6 +56,15 @@ class LoginFailure(
     val gridMessage: String? = null,
     val localized: LocalizedMessage = LocalizedMessage(StringKeys.LOGIN_ERROR_FAILED),
     val diagnostic: String? = gridMessage,
+    /** True when the grid refused login with `reason = "tos"` until Terms of Service are accepted. */
+    val tosRequired: Boolean = false,
+    /** True when the grid refused login with `reason = "critical"` until a critical notice is acknowledged. */
+    val criticalRequired: Boolean = false,
+    /**
+     * Validated `https://` notice URL returned by the grid (for example on `"tos"` or
+     * `"critical"` refusals), or null.
+     */
+    val noticeUrl: String? = null,
 ) : Exception(message)
 
 data class LoginRequest(
@@ -68,6 +95,22 @@ data class LoginRequest(
      * accident.
      */
     val allowCleartextHttp: Boolean = false,
+    /**
+     * Explicit opt-in indicating the resident has been shown this grid's Terms
+     * of Service and accepted them. Serialized to `agree_to_tos`; defaults to
+     * `false` so no caller asserts legal acceptance by accident. Native shells
+     * (including Apple's `SessionBridge.swift`) pass their stored per-grid
+     * acceptance state here.
+     */
+    val tosAccepted: Boolean = false,
+    /**
+     * Explicit opt-in indicating the resident has read and acknowledged a
+     * grid's critical notice (after a `reason = "critical"` refusal).
+     * Serialized to `read_critical`; defaults to `false`. Native shells
+     * (including Apple's `SessionBridge.swift`) pass their session notice
+     * acknowledgment state here.
+     */
+    val criticalRead: Boolean = false,
 )
 
 data class Buddy(
@@ -313,6 +356,18 @@ object LoginClient {
         }
     }
 
+    /**
+     * Validates a notice URL extracted from a grid login failure response.
+     * Returns the trimmed URL only when it is a well-formed `https://` URL
+     * without control characters or userinfo; returns `null` otherwise without
+     * throwing.
+     */
+    fun validateNoticeUrl(rawUrl: String?): String? =
+        rawUrl
+            ?.takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
+            ?.trim()
+            ?.takeIf { parseHttpUrl(it)?.scheme == "https" }
+
     private fun isHostOrSubdomain(
         host: String,
         domain: String,
@@ -349,20 +404,24 @@ object LoginClient {
         language: String = "en",
     ): String {
         val value = start.trim().ifEmpty { "last" }
-        if (value == "first" || value == "home") return "home"
-        if (!value.startsWith("uri:", ignoreCase = true)) return "last"
-        val parts = value.substring(4).split('&')
-        val region = parts[0]
-        val coords = parts.drop(1)
-        require(
-            Regex("""[\w .'-]{1,64}""").matches(region) &&
-                (coords.isEmpty() || coords.size == 3) &&
-                coords.all { Regex("""-?\d{1,4}""").matches(it) },
-        ) {
-            LocalizedMessage(StringKeys.LOGIN_VALIDATION_START_LOCATION_INVALID).resolve(language)
+        return when {
+            value == "first" || value == "home" -> "home"
+            !value.startsWith("uri:", ignoreCase = true) -> "last"
+            else -> {
+                val parts = value.substring(4).split('&')
+                val region = parts[0]
+                val coords = parts.drop(1)
+                require(
+                    Regex("""[\w .'-]{1,64}""").matches(region) &&
+                        (coords.isEmpty() || coords.size == 3) &&
+                        coords.all { Regex("""-?\d{1,4}""").matches(it) },
+                ) {
+                    LocalizedMessage(StringKeys.LOGIN_VALIDATION_START_LOCATION_INVALID).resolve(language)
+                }
+                val resolvedCoords = if (coords.size == 3) coords else listOf("128", "128", "30")
+                "uri:" + (listOf(region) + resolvedCoords).joinToString("&")
+            }
         }
-        return "uri:" +
-            (listOf(region) + (if (coords.size == 3) coords else listOf("128", "128", "30"))).joinToString("&")
     }
 
     fun buildParams(
@@ -385,13 +444,28 @@ object LoginClient {
         params["mac"] = md5Hex(req.deviceId + ":mac")
         params["id0"] = md5Hex(req.deviceId)
         params["viewer_digest"] = md5Hex(ViewerIdentity.IDENTITY)
-        params["agree_to_tos"] = true
-        params["read_critical"] = true
+        params["agree_to_tos"] = req.tosAccepted
+        params["read_critical"] = req.criticalRead
         params["options"] = OPTIONS
         if (req.mfaToken.isNotBlank()) params["token"] = req.mfaToken.replace(Regex("\\s+"), "").take(32)
         if (req.mfaHash.isNotBlank()) params["mfa_hash"] = req.mfaHash.take(256)
         return params
     }
+
+    private fun renderFailureMessage(
+        known: Pair<String, String>?,
+        localized: LocalizedMessage,
+        gridMessage: String?,
+        includeGridMessage: Boolean,
+        language: String,
+    ): String =
+        when {
+            includeGridMessage && known != null && !gridMessage.isNullOrBlank() ->
+                "${localized.resolve(language)} $gridMessage"
+            known != null -> localized.resolve(language)
+            !gridMessage.isNullOrBlank() -> gridMessage
+            else -> localized.resolve(language)
+        }
 
     fun describeFailure(
         response: Map<String, Any?>,
@@ -400,6 +474,9 @@ object LoginClient {
         val reason = response["reason"]?.toString() ?: ""
         val known = REASONS[reason]
         val gridMessage = response["message"]?.toString()
+        val tosRequired = reason == "tos"
+        val criticalRequired = reason == "critical"
+        val noticeUrl = validateNoticeUrl(response["url"]?.toString())
         val localized =
             when {
                 known != null -> LocalizedMessage(known.second)
@@ -411,11 +488,13 @@ object LoginClient {
                 else -> LocalizedMessage(StringKeys.LOGIN_ERROR_FAILED)
             }
         val rendered =
-            when {
-                known != null -> localized.resolve(language)
-                !gridMessage.isNullOrBlank() -> gridMessage
-                else -> localized.resolve(language)
-            }
+            renderFailureMessage(
+                known = known,
+                localized = localized,
+                gridMessage = gridMessage,
+                includeGridMessage = tosRequired || criticalRequired,
+                language = language,
+            )
         return LoginFailure(
             reason = reason,
             code = known?.first ?: "login_failed",
@@ -424,6 +503,9 @@ object LoginClient {
             gridMessage = gridMessage,
             localized = localized,
             diagnostic = gridMessage ?: reason.takeIf { it.isNotBlank() },
+            tosRequired = tosRequired,
+            criticalRequired = criticalRequired,
+            noticeUrl = noticeUrl,
         )
     }
 
@@ -443,6 +525,40 @@ object LoginClient {
         }
     }
 
+    private fun parseLoginResponseMap(
+        response: app.linkpoint.core.net.HttpResponse,
+        language: String,
+    ): Map<String, Any?> {
+        if (!response.ok) {
+            val localized =
+                LocalizedMessage.of(
+                    StringKeys.LOGIN_ERROR_SERVER_HTTP,
+                    "status" to response.status.toString(),
+                )
+            throw HttpException(localized.resolve(language), response.status, localized = localized)
+        }
+        val value =
+            try {
+                XmlRpc.parseResponse(response.text)
+            } catch (e: XmlRpc.Fault) {
+                val localized = LocalizedMessage.of(StringKeys.LOGIN_ERROR_FAILED_REASON, "reason" to e.text)
+                throw LoginFailure(
+                    reason = "",
+                    code = "login_failed",
+                    mfaRequired = false,
+                    message = localized.resolve(language),
+                    gridMessage = e.text,
+                    localized = localized,
+                    diagnostic = e.text,
+                )
+            }
+
+        @Suppress("UNCHECKED_CAST")
+        return requireNotNull(value as? Map<String, Any?>) {
+            LocalizedMessage(StringKeys.LOGIN_ERROR_UNEXPECTED_RESPONSE).resolve(language)
+        }
+    }
+
     /** Log in. Throws [LoginFailure] when the grid refuses, or another exception for transport problems. */
     suspend fun login(
         http: Http,
@@ -459,41 +575,12 @@ object LoginClient {
             // HTTP seam's step 4 the transport failure is the common HttpException
             // (the migration the seam's step 2 deferred to this file's own move).
             // English message string unchanged; the status and LocalizedMessage ride along on the type.
-            if (!response.ok) {
-                val localized =
-                    LocalizedMessage.of(
-                        StringKeys.LOGIN_ERROR_SERVER_HTTP,
-                        "status" to response.status.toString(),
-                    )
-                throw HttpException(localized.resolve(language), response.status, localized = localized)
-            }
-            val value =
-                try {
-                    XmlRpc.parseResponse(response.text)
-                } catch (e: XmlRpc.Fault) {
-                    val localized = LocalizedMessage.of(StringKeys.LOGIN_ERROR_FAILED_REASON, "reason" to e.text)
-                    throw LoginFailure(
-                        reason = "",
-                        code = "login_failed",
-                        mfaRequired = false,
-                        message = localized.resolve(language),
-                        gridMessage = e.text,
-                        localized = localized,
-                        diagnostic = e.text,
-                    )
-                }
-
-            @Suppress("UNCHECKED_CAST")
-            val map =
-                value as? Map<String, Any?>
-                    ?: throw IllegalArgumentException(
-                        LocalizedMessage(StringKeys.LOGIN_ERROR_UNEXPECTED_RESPONSE).resolve(language),
-                    )
-            when (map["login"]?.toString()) {
-                "true" -> return parseResult(map, language)
-                "indeterminate" -> {
+            val map = parseLoginResponseMap(response, language)
+            val next = if (map["login"]?.toString() == "indeterminate") map["next_url"]?.toString() else null
+            when {
+                map["login"]?.toString() == "true" -> return parseResult(map, language)
+                next != null -> {
                     // The grid redirects the login to another service, with extra options to request.
-                    val next = map["next_url"]?.toString() ?: throw describeFailure(map, language)
                     validateRedirectUrl(req.grid.loginUrl, next)
                     requireAllowedLoginUrl(next, req.allowCleartextHttp)
                     url = next
@@ -507,6 +594,53 @@ object LoginClient {
         throw LoginFailure("", "login_failed", false, localized.resolve(language), localized = localized)
     }
 
+    private fun parseBuddies(m: Map<String, Any?>): List<Buddy> =
+        (m["buddy-list"] as? List<*>).orEmpty().mapNotNull { b ->
+            val bm = b as? Map<*, *> ?: return@mapNotNull null
+            val id = bm["buddy_id"]?.toString() ?: return@mapNotNull null
+            Buddy(
+                id,
+                (bm["buddy_rights_given"] as? Number)?.toInt() ?: 0,
+                (bm["buddy_rights_has"] as? Number)?.toInt() ?: 0,
+            )
+        }
+
+    private fun parseInventorySkeleton(m: Map<String, Any?>): List<InventoryFolder> =
+        (m["inventory-skeleton"] as? List<*>).orEmpty().mapNotNull { f ->
+            val fm = f as? Map<*, *> ?: return@mapNotNull null
+            // The skeleton's ids are the common Uuid now (InventoryFolder is a
+            // common type since this move). Uuid.parse is the failure-tolerant
+            // counterpart of the runCatching { UUID.fromString(...) } this was:
+            // a missing or malformed id drops the folder, exactly as before.
+            // Strict-canonical parsing is the audited tightening of
+            // docs/UUID-DECISION.md — grid-emitted ids are canonical.
+            val id = Uuid.parse(fm["folder_id"]?.toString() ?: "") ?: return@mapNotNull null
+            val parent = Uuid.parse(fm["parent_id"]?.toString() ?: "")?.takeIf { it != Uuid.ZERO }
+            InventoryFolder(
+                id,
+                parent,
+                fm["name"]?.toString() ?: "",
+                (fm["type_default"] as? Number)?.toInt() ?: -1,
+                (fm["version"] as? Number)?.toInt() ?: 0,
+            )
+        }
+
+    private fun parseFirstLogin(rawValue: Any?): Boolean? =
+        // `first_login` (U-56): the grid may answer a Boolean, an
+        // integer 1/0, or the string "1"/"true"; anything else (or
+        // absent) is null — the flag is surfaced, never assumed.
+        when (rawValue) {
+            is Boolean -> rawValue
+            is Number -> rawValue.toInt() != 0
+            is String ->
+                when (rawValue.trim().lowercase()) {
+                    "1", "true" -> true
+                    "0", "false" -> false
+                    else -> null
+                }
+            else -> null
+        }
+
     fun parseResult(
         m: Map<String, Any?>,
         language: String = "en",
@@ -514,43 +648,10 @@ object LoginClient {
         fun str(k: String) = m[k]?.toString() ?: ""
 
         fun int(k: String) = (m[k] as? Number)?.toInt() ?: str(k).toIntOrNull() ?: 0
-        val buddies =
-            (m["buddy-list"] as? List<*>).orEmpty().mapNotNull { b ->
-                val bm = b as? Map<*, *> ?: return@mapNotNull null
-                val id = bm["buddy_id"]?.toString() ?: return@mapNotNull null
-                Buddy(
-                    id,
-                    (bm["buddy_rights_given"] as? Number)?.toInt() ?: 0,
-                    (bm["buddy_rights_has"] as? Number)?.toInt() ?: 0,
-                )
-            }
         val root = ((m["inventory-root"] as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("folder_id")?.toString()
-        val skeleton =
-            (m["inventory-skeleton"] as? List<*>).orEmpty().mapNotNull { f ->
-                val fm = f as? Map<*, *> ?: return@mapNotNull null
-                // The skeleton's ids are the common Uuid now (InventoryFolder is a
-                // common type since this move). Uuid.parse is the failure-tolerant
-                // counterpart of the runCatching { UUID.fromString(...) } this was:
-                // a missing or malformed id drops the folder, exactly as before.
-                // Strict-canonical parsing is the audited tightening of
-                // docs/UUID-DECISION.md — grid-emitted ids are canonical.
-                val id = Uuid.parse(fm["folder_id"]?.toString() ?: "") ?: return@mapNotNull null
-                val parent = Uuid.parse(fm["parent_id"]?.toString() ?: "")?.takeIf { it != Uuid.ZERO }
-                InventoryFolder(
-                    id,
-                    parent,
-                    fm["name"]?.toString() ?: "",
-                    (fm["type_default"] as? Number)?.toInt() ?: -1,
-                    (fm["version"] as? Number)?.toInt() ?: 0,
-                )
-            }
         require(str("agent_id").isNotEmpty() && str("session_id").isNotEmpty()) {
             LocalizedMessage(StringKeys.LOGIN_ERROR_MISSING_SESSION).resolve(language)
         }
-        // `first_login` (U-56): the grid may answer a Boolean, an
-        // integer 1/0, or the string "1"/"true"; anything else (or
-        // absent) is null — the flag is surfaced, never assumed.
-        val firstLogin: Boolean? = parseFirstLogin(m["first_login"])
         return LoginResult(
             agentId = str("agent_id"),
             sessionId = str("session_id"),
@@ -564,25 +665,12 @@ object LoginClient {
             regionX = int("region_x"),
             regionY = int("region_y"),
             message = str("message"),
-            buddies = buddies,
+            buddies = parseBuddies(m),
             inventoryRootId = root,
-            inventorySkeleton = skeleton,
+            inventorySkeleton = parseInventorySkeleton(m),
             mfaHash = m["mfa_hash"]?.toString()?.takeIf { it.isNotEmpty() },
-            firstLogin = firstLogin,
+            firstLogin = parseFirstLogin(m["first_login"]),
             raw = m,
         )
     }
-
-    private fun parseFirstLogin(value: Any?): Boolean? =
-        when (value) {
-            is Boolean -> value
-            is Number -> value.toInt() != 0
-            is String ->
-                when (value.trim().lowercase()) {
-                    "1", "true" -> true
-                    "0", "false" -> false
-                    else -> null
-                }
-            else -> null
-        }
 }

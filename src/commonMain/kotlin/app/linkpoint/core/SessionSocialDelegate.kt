@@ -460,6 +460,7 @@ internal class SessionSocialDelegate(
             // Bounded wait: a region whose capability fetch never settles
             // still gets its legacy retrieval rather than none.
             withTimeoutOrNull(20_000) { capsSettled.await() }
+            withTimeoutOrNull(muteListLoadTimeoutMs) { muteStore.loaded.first { it } }
             val caps = _capabilities.value
             val capUrl = caps["ReadOfflineMsgs"]
             if (capUrl != null && caps.containsKey("AcceptFriendship") && caps.containsKey("AcceptGroupInvite")) {
@@ -746,6 +747,7 @@ internal class SessionSocialDelegate(
     fun requestMuteList() {
         with(ctx) {
             requireConnected()
+            dispatch.resetMuteListRetryState()
             circuit!!.send(Messages.muteListRequest(agentId, sessionId))
         }
     }
@@ -762,7 +764,38 @@ internal class SessionSocialDelegate(
                 app.linkpoint.core.mute
                     .MuteEntry(type, id, name, flags)
             muteStore.addOrUpdate(entry)
+            purgeMutedOffers()
             circuit!!.send(Messages.updateMuteListEntry(agentId, sessionId, entry))
+        }
+    }
+
+    internal fun isOfferMuted(offer: PendingOffer): Boolean =
+        with(ctx) {
+            if (muteStore.isMutedAny(offer.fromId, offer.fromName)) return true
+            when (offer) {
+                is PendingOffer.Lure,
+                is PendingOffer.Friend,
+                is PendingOffer.GroupInvite,
+                -> false
+                is PendingOffer.Inventory ->
+                    offer.objectId != null && muteStore.isMutedAny(offer.objectId, null)
+                is PendingOffer.ScriptDialog ->
+                    muteStore.isMutedAny(offer.objectId, null) ||
+                        (offer.ownerId != null && muteStore.isMutedAny(offer.ownerId, null))
+                is PendingOffer.ScriptPermissions ->
+                    muteStore.isMutedAny(offer.taskId, null)
+                is PendingOffer.LoadUrl ->
+                    offer.objectId != null && muteStore.isMutedAny(offer.objectId, null)
+            }
+        }
+
+    internal fun purgeMutedOffers() {
+        with(ctx) {
+            _offers.update { list -> list.filterNot { isOfferMuted(it) } }
+            groupStore.removeInvitesMatching { invite ->
+                muteStore.isMutedAny(invite.fromId, invite.fromName) ||
+                    muteStore.isMutedAny(invite.sessionId, null)
+            }
         }
     }
 
@@ -1032,14 +1065,7 @@ internal class SessionSocialDelegate(
             requireConnected()
             when (offer) {
                 is PendingOffer.Lure -> {
-                    val lure = offer.id
-                    connection.startTeleportSession(
-                        offer.fromName.ifBlank { t(StringKeys.SESSION_TELEPORT_DESTINATION) },
-                    )
-                    scope.launch {
-                        connection.settleChildren()
-                        connection.sendTeleportRequest(Messages.teleportLureRequest(agentId, sessionId, lure))
-                    }
+                    teleport.teleportToLure(offer.id, offer.fromName)
                 }
                 is PendingOffer.Friend -> respondToFriendOffer(offer, accept = true)
                 is PendingOffer.Inventory -> acceptInventoryOffer(offer)

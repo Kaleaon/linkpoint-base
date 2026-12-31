@@ -41,16 +41,15 @@ import app.linkpoint.core.model.ParcelInfo
 import app.linkpoint.core.model.ParcelMedia
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.RegionInfo
-import app.linkpoint.core.model.TeleportPhase
 import app.linkpoint.core.model.TerrainInfo
 import app.linkpoint.core.model.ViewerNotice
-import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.ImDialog
 import app.linkpoint.core.net.Incoming
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Received
 import app.linkpoint.core.net.SimEvent
 import app.linkpoint.core.scene.ObjectDecoder
+import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainDecoder
 import kotlinx.coroutines.delay
@@ -79,58 +78,7 @@ internal class SessionDispatchDelegate(
                     val port = (info["SimPort"] as? Number)?.toInt() ?: return
                     val seed = info["SeedCapability"]?.toString() ?: ""
                     val code = (info["CircuitCode"] as? Number)?.toInt() ?: login!!.circuitCode
-                    _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_ARRIVING)))
-                    connection.updateTeleportProgress(
-                        TeleportPhase.ARRIVING,
-                        90,
-                        t(StringKeys.SESSION_TELEPORT_ARRIVING_PROGRESS),
-                    )
-                    val retry = lastTeleportRequest?.takeIf { teleportRetriesLeft > 0 }
-                    try {
-                        // With a retry available, do not wait the full handshake budget on a connection that is not going to work.
-                        connection.enterSimulator(
-                            ip,
-                            port,
-                            seed,
-                            if (retry !=
-                                null
-                            ) {
-                                minOf(handshakeTimeoutMs, TELEPORT_ARRIVAL_TIMEOUT_MS)
-                            } else {
-                                handshakeTimeoutMs
-                            },
-                            circuitCode = code,
-                        )
-                        lastTeleportRequest = null
-                    } catch (ex: Exception) {
-                        if (retry != null && teleportRetriesLeft > 0) {
-                            teleportRetriesLeft--
-                            _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_RETRYING)))
-                            connection.updateTeleportProgress(
-                                TeleportPhase.CONTACTING,
-                                40,
-                                t(StringKeys.SESSION_TELEPORT_RETRYING),
-                            )
-                            delay(1_000)
-                            teleportAskedAt = clock()
-                            retriedAt = clock()
-                            awaitingRetryStart = true
-                            circuit?.send(retry)
-                        } else {
-                            val reason = (ex as? HttpException)?.localized?.let { t(it) } ?: ex.message
-                            connection.failTeleportSession(reason ?: t(StringKeys.SESSION_TELEPORT_FAILED_GENERIC))
-                            _notices.tryEmit(
-                                ViewerNotice.Error(
-                                    t(
-                                        StringKeys.SESSION_TELEPORT_FAILED,
-                                        mapOf(
-                                            "reason" to (reason ?: ""),
-                                        ),
-                                    ),
-                                ),
-                            )
-                        }
-                    }
+                    teleport.onTeleportFinish(ip, port, seed, code)
                 }
                 // Event bodies are LLSD values: since seam #4 their uuid entries are the
                 // common Uuid, used directly.
@@ -156,8 +104,14 @@ internal class SessionDispatchDelegate(
                     }
                 }
                 "ChatterBoxInvitation" -> {
-                    groupStore.applyInvitation(e.body)?.let { invite ->
-                        system(t(StringKeys.CHAT_SESSION_INVITED, mapOf("name" to invite.fromName)))
+                    app.linkpoint.core.groups.parseInvitation(e.body)?.let { invite ->
+                        if (
+                            !muteStore.isMutedAny(invite.fromId, invite.fromName) &&
+                            !muteStore.isMutedAny(invite.sessionId, null)
+                        ) {
+                            groupStore.applyInvitation(invite)
+                            system(t(StringKeys.CHAT_SESSION_INVITED, mapOf("name" to invite.fromName)))
+                        }
                     }
                 }
                 "ForceCloseChatterBoxSession" -> {
@@ -367,6 +321,7 @@ internal class SessionDispatchDelegate(
                 // An animesh part is NOT also an attachment (the viewer skips the attachment
                 // path for animeshes), so it is kept out of the attachment store.
                 var animeshChanged = false
+                var attachmentUpdates: MutableList<Pair<SimObject, Uuid>>? = null
                 for (obj in result.full) {
                     if (animesh.noteObject(obj, scene)) animeshChanged = true
                     if (animesh.isAnimeshPart(obj, scene)) continue
@@ -378,14 +333,25 @@ internal class SessionDispatchDelegate(
                         } else {
                             null
                         }
-                    attachments.applyObject(obj, parentAgent)
+                    if (parentAgent != null) {
+                        val list =
+                            attachmentUpdates ?: ArrayList<Pair<SimObject, Uuid>>().also {
+                                attachmentUpdates = it
+                            }
+                        list.add(obj to parentAgent)
+                    }
                 }
                 for (localId in result.killed) {
-                    attachments.removeObject(localId)
                     if (animesh.removeObject(localId)) {
                         animeshChanged =
                             true
                     }
+                }
+                if (attachmentUpdates != null || result.killed.isNotEmpty()) {
+                    attachments.applyPacketBatch(
+                        updates = attachmentUpdates ?: emptyList(),
+                        killedLocalIds = result.killed,
+                    )
                 }
                 // U-57: an avatar or attachment-tree object arriving in full
                 // changes the ARC inputs (appearance, attachments, scale,
@@ -493,7 +459,7 @@ internal class SessionDispatchDelegate(
                     if (m.regionHandle != 0L && m.regionHandle != oldHandle) directorPoser.endDirectorPlayback()
                     movementDone?.complete(Unit)
                     connection.sendAgentUpdate()
-                    connection.completeTeleportSession(_region.value?.name)
+                    teleport.completeTeleportSession(_region.value?.name)
                 }
                 is Incoming.OnlineStatus ->
                     _friends.update { list ->
@@ -550,25 +516,7 @@ internal class SessionDispatchDelegate(
                     // request is still outstanding for it — a late answer
                     // after a timeout is still an answer — and completes
                     // the wait of the call that asked, if any.
-                    val props =
-                        app.linkpoint.core.scene.ObjectProperties(
-                            fullId = m.objectId,
-                            ownerId = m.ownerId,
-                            groupId = m.groupId,
-                            baseMask = m.baseMask,
-                            ownerMask = m.ownerMask,
-                            groupMask = m.groupMask,
-                            everyoneMask = m.everyoneMask,
-                            nextOwnerMask = m.nextOwnerMask,
-                            ownershipCost = m.ownershipCost,
-                            saleType = m.saleType,
-                            salePrice = m.salePrice,
-                            category = m.category,
-                            lastOwnerId = m.lastOwnerId,
-                            name = m.name,
-                            description = m.description,
-                            requestFlags = m.requestFlags,
-                        )
+                    val props = m.properties
                     propertiesStore.put(props)
                     _objectProperties.value = _objectProperties.value + (props.fullId to props)
                     propertiesWaits.remove(props.fullId)?.complete(props)
@@ -616,61 +564,10 @@ internal class SessionDispatchDelegate(
                         }
                     }
                 }
-                is Incoming.TeleportStart -> {
-                    awaitingRetryStart = false
-                    connection.updateTeleportProgress(
-                        TeleportPhase.CONTACTING,
-                        40,
-                        t(StringKeys.SESSION_TELEPORT_CONTACTING),
-                    )
-                    _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_STARTED)))
-                }
-                is Incoming.TeleportProgress -> {
-                    val currentPct = _teleportSession.value?.stepPercent ?: 40
-                    val nextPct = if (currentPct < 65) 65 else currentPct
-                    val msg = m.message.ifBlank { "Preparing avatar transfer..." }
-                    connection.updateTeleportProgress(TeleportPhase.PREPARING, nextPct, msg)
-                    _notices.tryEmit(
-                        ViewerNotice.Teleport(m.message.ifBlank { t(StringKeys.SESSION_TELEPORT_TELEPORTING) }),
-                    )
-                }
-                is Incoming.TeleportFailed ->
-                    if (awaitingRetryStart && clock() - retriedAt < STALE_FAILURE_WINDOW_MS) {
-                        // OpenSim reports the abandoned first attempt as failed before it starts the one we re-requested
-                        // (it handles the new request only once the old transfer has timed out).
-                        awaitingRetryStart = false
-                        connection.updateTeleportProgress(
-                            TeleportPhase.CONTACTING,
-                            40,
-                            t(StringKeys.SESSION_TELEPORT_CONTINUING),
-                        )
-                        _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_CONTINUING)))
-                    } else {
-                        teleportAskedAt = 0
-                        connection.failTeleportSession(m.reason)
-                        _notices.tryEmit(
-                            ViewerNotice.Error(
-                                t(
-                                    StringKeys.SESSION_TELEPORT_FAILED,
-                                    mapOf(
-                                        "reason" to m.reason,
-                                    ),
-                                ),
-                            ),
-                        )
-                    }
-                is Incoming.TeleportLocal -> {
-                    // Same region, new spot: our position (which is also the camera we report) must follow.
-                    teleportAskedAt = 0
-                    lastTeleportRequest = null
-                    _region.update { it?.copy(position = m.position) }
-                    connection.sendAgentUpdate()
-                    if (_teleportSession.value != null) {
-                        connection.completeTeleportSession()
-                    }
-                    _notices.tryEmit(ViewerNotice.Teleport(t(StringKeys.SESSION_TELEPORT_WITHIN_REGION)))
-                    connection.processPendingChildren()
-                }
+                is Incoming.TeleportStart -> teleport.onTeleportStart()
+                is Incoming.TeleportProgress -> teleport.onTeleportProgress(m.message)
+                is Incoming.TeleportFailed -> teleport.onTeleportFailed(m.reason)
+                is Incoming.TeleportLocal -> teleport.onTeleportLocal(m.position)
                 is Incoming.CrossedRegion -> {
                     scope.launch {
                         try {
@@ -691,7 +588,7 @@ internal class SessionDispatchDelegate(
                         }
                     }
                 }
-                is Incoming.MapBlocks -> mapReply?.complete(m.blocks)
+                is Incoming.MapBlocks -> teleport.onMapBlocks(m.blocks)
                 is Incoming.KickUser -> {
                     _notices.tryEmit(
                         ViewerNotice.Disconnected(m.reason.ifBlank { t(StringKeys.SESSION_DISCONNECTED_BY_SIMULATOR) }),
@@ -935,18 +832,27 @@ internal class SessionDispatchDelegate(
                         // replace the store with what the grid actually holds.
                         xfer.download(m.filename) { bytes ->
                             if (bytes != null) {
+                                resetMuteListRetryState()
                                 muteStore.replaceAll(
                                     app.linkpoint.core.mute
                                         .parseMuteListFile(bytes),
                                 )
+                                social.purgeMutedOffers()
+                            } else {
+                                onMuteListXferFailed()
                             }
                         }
                     }
-                is Incoming.UseCachedMuteList -> if (m.agentId == selfId) muteStore.markLoaded()
+                is Incoming.UseCachedMuteList ->
+                    if (m.agentId == selfId) {
+                        resetMuteListRetryState()
+                        muteStore.markLoaded()
+                    }
                 is Incoming.GenericMessage ->
                     if (m.method == "emptymutelist") {
                         // OpenSim's answer to a list request when the list is
                         // empty: a real answer, not missing data.
+                        resetMuteListRetryState()
                         muteStore.replaceAll(emptyList())
                     }
                 is Incoming.XferPacket -> xfer.onPacket(m)
@@ -1232,30 +1138,32 @@ internal class SessionDispatchDelegate(
                 // accepting just hands the URL to the shell (U-24).
                 // Omnifilter (U-65): a matching rule suppresses it outright.
                 28 ->
-                    parseGotoUrlBucket(m.binaryBucket)?.let { url ->
-                        val offer =
-                            PendingOffer.LoadUrl(
-                                Uuid.random(),
-                                from,
-                                m.fromName,
-                                text,
-                                url,
-                                null,
-                                ownerIsGroup = false,
-                            )
-                        val haystack =
-                            MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.LOAD_URL)
-                        if (!automation.maybeAutoAnswerLoadUrl(haystack)) {
-                            _offers.update { it + offer }
-                            system(
-                                t(
-                                    StringKeys.NOTICES_WEB_PAGE_OFFER_RECEIVED,
-                                    mapOf(
-                                        "name" to m.fromName,
-                                        "message" to text,
+                    if (!muteStore.isMutedAny(from, m.fromName)) {
+                        parseGotoUrlBucket(m.binaryBucket)?.let { url ->
+                            val offer =
+                                PendingOffer.LoadUrl(
+                                    Uuid.random(),
+                                    from,
+                                    m.fromName,
+                                    text,
+                                    url,
+                                    null,
+                                    ownerIsGroup = false,
+                                )
+                            val haystack =
+                                MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.LOAD_URL)
+                            if (!automation.maybeAutoAnswerLoadUrl(haystack)) {
+                                _offers.update { it + offer }
+                                system(
+                                    t(
+                                        StringKeys.NOTICES_WEB_PAGE_OFFER_RECEIVED,
+                                        mapOf(
+                                            "name" to m.fromName,
+                                            "message" to text,
+                                        ),
                                     ),
-                                ),
-                            )
+                                )
+                            }
                         }
                     }
                 // A message box (1) is display-only — the protocol has no
@@ -1264,7 +1172,10 @@ internal class SessionDispatchDelegate(
                 1 -> system(text)
                 // GroupVote (7) is a proposal/vote notification from a group —
                 // not a group notice (those are dialogs 32/37, below).
-                7 -> system(t(StringKeys.GROUPS_VOTE_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
+                7 ->
+                    if (!muteStore.isMutedAny(from, m.fromName)) {
+                        system(t(StringKeys.GROUPS_VOTE_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
+                    }
                 // A group session start (15): the session id is the group id.
                 // A cardless/conference start (16) registers its session the
                 // same way; neither carries chat text of its own.
@@ -1311,36 +1222,39 @@ internal class SessionDispatchDelegate(
                         groupStore.forgetSession(m.sessionId)
                         conversationStore.clearTyping(m.sessionId)
                     }
-                22 -> {
-                    val offer = PendingOffer.Lure(m.sessionId, from, m.fromName, text)
-                    // Omnifilter (U-65): a matching rule answers the lure
-                    // silently and it never surfaces.
-                    val haystack =
-                        MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.TP_LURE)
-                    if (!automation.maybeAutoAnswerOffer(offer, haystack)) {
-                        val header = t(StringKeys.TELEPORT_OFFER_RECEIVED, mapOf("name" to m.fromName))
-                        system(if (text.isNotBlank()) "$header: $text" else header)
-                        _offers.update { it + offer }
+                22 ->
+                    if (!muteStore.isMutedAny(from, m.fromName)) {
+                        val offer = PendingOffer.Lure(m.sessionId, from, m.fromName, text)
+                        // Omnifilter (U-65): a matching rule answers the lure
+                        // silently and it never surfaces.
+                        val haystack =
+                            MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.TP_LURE)
+                        if (!automation.maybeAutoAnswerOffer(offer, haystack)) {
+                            val header = t(StringKeys.TELEPORT_OFFER_RECEIVED, mapOf("name" to m.fromName))
+                            system(if (text.isNotBlank()) "$header: $text" else header)
+                            _offers.update { it + offer }
+                        }
                     }
-                }
                 // Group notices: 32 is a fresh push (announce it), 37 answers
                 // our GroupNoticeRequest. Both feed the one notice store.
                 // Omnifilter (U-65, D65.6): a matching rule auto-answers a
                 // notice's attachment only — the notice always lands.
                 32 ->
-                    app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { notice ->
-                        groupStore.applyNotice(notice)
-                        val groupName = _groups.value.firstOrNull { it.id == notice.groupId }?.name ?: m.fromName
-                        system(
-                            t(
-                                StringKeys.GROUPS_NOTICE_RECEIVED,
-                                mapOf(
-                                    "name" to groupName,
-                                    "subject" to notice.subject,
+                    if (!muteStore.isMutedAny(from, m.fromName)) {
+                        app.linkpoint.core.groups.groupNoticeFromIm(m)?.let { notice ->
+                            groupStore.applyNotice(notice)
+                            val groupName = _groups.value.firstOrNull { it.id == notice.groupId }?.name ?: m.fromName
+                            system(
+                                t(
+                                    StringKeys.GROUPS_NOTICE_RECEIVED,
+                                    mapOf(
+                                        "name" to groupName,
+                                        "subject" to notice.subject,
+                                    ),
                                 ),
-                            ),
-                        )
-                        automation.maybeAutoAnswerGroupNotice(notice, groupName)
+                            )
+                            automation.maybeAutoAnswerGroupNotice(notice, groupName)
+                        }
                     }
                 37 ->
                     app.linkpoint.core.groups
@@ -1377,26 +1291,27 @@ internal class SessionDispatchDelegate(
                     )
                 }
                 40 -> system(t(StringKeys.FRIENDS_OFFER_DECLINED, mapOf("name" to m.fromName)))
-                38 -> {
-                    val transactionId = m.sessionId.takeIf { it != Uuid.ZERO }
-                    val offer =
-                        PendingOffer.Friend(
-                            id = transactionId ?: from,
-                            fromId = from,
-                            fromName = m.fromName,
-                            text = text,
-                            transactionId = transactionId,
-                            offline = transactionId == null && m.offline != 0,
-                        )
-                    // Omnifilter (U-65): a matching rule answers the
-                    // friendship offer silently and it never surfaces.
-                    val haystack =
-                        MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.FRIENDSHIP)
-                    if (!automation.maybeAutoAnswerOffer(offer, haystack)) {
-                        system(t(StringKeys.FRIENDS_OFFER_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
-                        _offers.update { it + offer }
+                38 ->
+                    if (!muteStore.isMutedAny(from, m.fromName)) {
+                        val transactionId = m.sessionId.takeIf { it != Uuid.ZERO }
+                        val offer =
+                            PendingOffer.Friend(
+                                id = transactionId ?: from,
+                                fromId = from,
+                                fromName = m.fromName,
+                                text = text,
+                                transactionId = transactionId,
+                                offline = transactionId == null && m.offline != 0,
+                            )
+                        // Omnifilter (U-65): a matching rule answers the
+                        // friendship offer silently and it never surfaces.
+                        val haystack =
+                            MessageHaystack(m.fromName, text, _region.value?.name, from, MessageSourceType.FRIENDSHIP)
+                        if (!automation.maybeAutoAnswerOffer(offer, haystack)) {
+                            system(t(StringKeys.FRIENDS_OFFER_RECEIVED, mapOf("name" to m.fromName, "message" to text)))
+                            _offers.update { it + offer }
+                        }
                     }
-                }
                 // Typing indications (41 start / 42 stop, U-18): state for
                 // the conversation store, never chat text. (Dialog 41 was
                 // previously grouped with the friendship offer above —
@@ -1487,6 +1402,39 @@ internal class SessionDispatchDelegate(
                         .parseOverridePayload(m.data)
                 }.getOrNull() ?: return
             scene.applyOverride(payload.localId.toLong(), payload.faces)
+        }
+    }
+
+    internal fun resetMuteListRetryState() {
+        with(ctx) {
+            muteListRetryJob?.cancel()
+            muteListRetryJob = null
+            muteListXferRetries = 0
+        }
+    }
+
+    internal fun onMuteListXferFailed() {
+        with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return
+            if (muteListXferRetries < MUTE_LIST_XFER_MAX_RETRIES) {
+                val attempt = ++muteListXferRetries
+                val backoffMs = muteListRetryInitialBackoffMs * (1L shl (attempt - 1))
+                muteListRetryJob?.cancel()
+                muteListRetryJob =
+                    scope.launch {
+                        delay(backoffMs)
+                        if (_state.value == ConnectionState.CONNECTED) {
+                            circuit?.send(Messages.muteListRequest(agentId, sessionId))
+                        }
+                    }
+            } else {
+                muteListRetryJob?.cancel()
+                muteListRetryJob = null
+                system(
+                    "Could not load your mute list after $MUTE_LIST_XFER_MAX_RETRIES attempts. " +
+                        "Mute protection is incomplete until you reconnect.",
+                )
+            }
         }
     }
 

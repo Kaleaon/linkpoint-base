@@ -18,6 +18,8 @@ import platform.CFNetwork.CFHTTPMessageRef
 import platform.CFNetwork.CFHTTPMessageSetBody
 import platform.CFNetwork.CFHTTPMessageSetHeaderFieldValue
 import platform.CFNetwork.CFReadStreamCreateForHTTPRequest
+import platform.CFNetwork.kCFHTTPVersion1_1
+import platform.CFNetwork.kCFStreamPropertyHTTPAttemptPersistentConnection
 import platform.CFNetwork.kCFStreamPropertyHTTPResponseHeader
 import platform.CFNetwork.kCFStreamPropertyHTTPShouldAutoredirect
 import platform.CoreFoundation.CFDataCreate
@@ -41,6 +43,7 @@ import platform.CoreFoundation.CFURLCreateWithString
 import platform.CoreFoundation.CFURLRef
 import platform.CoreFoundation.kCFAllocatorDefault
 import platform.CoreFoundation.kCFBooleanFalse
+import platform.CoreFoundation.kCFBooleanTrue
 import platform.CoreFoundation.kCFStringEncodingUTF8
 
 /**
@@ -84,6 +87,11 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
  * - Transport failures throw [HttpException] with the CFError's
  *   description — the native spelling of the JVM actual's IOException
  *   throws; no message the tests assert on originates in a client.
+ * - HTTP/1.1 persistent connections: requests use `kCFHTTPVersion1_1`
+ *   with `kCFStreamPropertyHTTPAttemptPersistentConnection` enabled,
+ *   and healthy response streams are drained to EOF directly into a
+ *   single growable [HttpResponseBuffer] before `CFReadStreamClose` so
+ *   CFNetwork returns the socket to its persistent connection pool.
  * - No cookie handling: CFHTTP streams keep no persistent cookie
  *   store, so the client never accepts or sends a cookie — the JVM
  *   client has no cookie handling either.
@@ -181,7 +189,7 @@ class CFNetworkHttp : BaseHttp() {
             val cfMethod = cfString(method) ?: throw HttpException("Unsupported method: $method")
             request =
                 try {
-                    CFHTTPMessageCreateRequest(kCFAllocatorDefault, cfMethod, cfUrl, null)
+                    CFHTTPMessageCreateRequest(kCFAllocatorDefault, cfMethod, cfUrl, kCFHTTPVersion1_1)
                         ?: throw HttpException("Could not create the request")
                 } finally {
                     CFRelease(cfMethod)
@@ -194,9 +202,14 @@ class CFNetworkHttp : BaseHttp() {
             if (body != null) {
                 setHeader(req, "Content-Type", contentType ?: "application/octet-stream")
                 val cfData: CFDataRef =
-                    body.usePinned { pinned ->
-                        CFDataCreate(kCFAllocatorDefault, pinned.addressOf(0).reinterpret(), body.size.convert())
+                    if (body.isEmpty()) {
+                        CFDataCreate(kCFAllocatorDefault, null, 0.convert())
                             ?: throw HttpException("Could not create the request body")
+                    } else {
+                        body.usePinned { pinned ->
+                            CFDataCreate(kCFAllocatorDefault, pinned.addressOf(0).reinterpret(), body.size.convert())
+                                ?: throw HttpException("Could not create the request body")
+                        }
                     }
                 try {
                     CFHTTPMessageSetBody(req, cfData)
@@ -211,49 +224,11 @@ class CFNetworkHttp : BaseHttp() {
             val strm: CFReadStreamRef = stream
             try {
                 CFReadStreamSetProperty(strm, kCFStreamPropertyHTTPShouldAutoredirect, kCFBooleanFalse)
+                CFReadStreamSetProperty(strm, kCFStreamPropertyHTTPAttemptPersistentConnection, kCFBooleanTrue)
                 if (!CFReadStreamOpen(strm)) {
                     throw streamError(strm, "Could not open the connection")
                 }
-                val chunks = mutableListOf<ByteArray>()
-                var total = 0L
-                val buffer = ByteArray(READ_CHUNK)
-                var failure: HttpException? = null
-                readLoop@ while (true) {
-                    val read =
-                        buffer.usePinned { pinned ->
-                            CFReadStreamRead(strm, pinned.addressOf(0).reinterpret(), READ_CHUNK.convert())
-                        }
-                    when {
-                        read > 0 -> {
-                            val count = read.toInt()
-                            total += count.toLong()
-                            if (total > maxResponseBytes.toLong()) {
-                                val status = responseStatusAndLocation(strm).first.takeIf { it > 0 }
-                                failure =
-                                    HttpException(
-                                        "HTTP response exceeded limit of $maxResponseBytes bytes",
-                                        status,
-                                    )
-                                break@readLoop
-                            }
-                            chunks.add(buffer.copyOf(count))
-                        }
-                        read == 0L -> break@readLoop
-                        else -> {
-                            failure = streamError(strm, "The connection failed while reading")
-                            break@readLoop
-                        }
-                    }
-                }
-                if (failure != null) throw failure
-                val (status, location) = responseStatusAndLocation(strm)
-                val responseBody = ByteArray(total.toInt())
-                var offset = 0
-                for (chunk in chunks) {
-                    chunk.copyInto(responseBody, offset)
-                    offset += chunk.size
-                }
-                return HttpResponse(status, responseBody) to location
+                return readResponse(strm, method, maxResponseBytes)
             } finally {
                 CFReadStreamClose(strm)
             }
@@ -264,35 +239,113 @@ class CFNetworkHttp : BaseHttp() {
         }
     }
 
-    /** Sets (replacing) one header field on the request message. */
-    private fun setHeader(
-        request: CFHTTPMessageRef,
-        name: String,
-        value: String,
-    ) {
-        val cfName = cfString(name) ?: return
-        try {
-            val cfValue = cfString(value) ?: return
-            try {
-                CFHTTPMessageSetHeaderFieldValue(request, cfName, cfValue)
-            } finally {
-                CFRelease(cfValue)
+    private data class ResponseHeaderInfo(
+        val status: Int,
+        val location: String?,
+        val contentLength: Long?,
+    )
+
+    /**
+     * Drains [stream] directly into a single growable [HttpResponseBuffer] so
+     * healthy streams reach EOF before [CFReadStreamClose] returns the socket
+     * to CFNetwork's persistent connection pool.
+     */
+    private fun readResponse(
+        stream: CFReadStreamRef,
+        method: String,
+        maxResponseBytes: Int,
+    ): Pair<HttpResponse, String?> {
+        val accumulator = HttpResponseBuffer(maxResponseBytes, READ_CHUNK)
+        val eofProbe = ByteArray(1)
+        var headerInfo: ResponseHeaderInfo? = null
+        var done = false
+        while (!done) {
+            if (accumulator.shouldProbeEof()) {
+                done = probeEofByte(stream, accumulator, eofProbe, headerInfo, maxResponseBytes)
+            } else {
+                val read = readNextChunk(stream, accumulator)
+                if (read == 0) {
+                    done = true
+                } else if (headerInfo == null) {
+                    headerInfo = captureAndValidateHeaders(stream, method, accumulator, maxResponseBytes)
+                }
             }
-        } finally {
-            CFRelease(cfName)
+        }
+        val resolvedHeaders = headerInfo ?: responseHeaderInfo(stream)
+        return HttpResponse(resolvedHeaders.status, accumulator.toByteArray()) to resolvedHeaders.location
+    }
+
+    /** Probes 1 byte for EOF when [accumulator] is at capacity or exact Content-Length. Returns true on EOF. */
+    private fun probeEofByte(
+        stream: CFReadStreamRef,
+        accumulator: HttpResponseBuffer,
+        eofProbe: ByteArray,
+        headerInfo: ResponseHeaderInfo?,
+        maxResponseBytes: Int,
+    ): Boolean {
+        val probed =
+            eofProbe.usePinned { pinned ->
+                CFReadStreamRead(stream, pinned.addressOf(0).reinterpret(), 1.convert())
+            }
+        return when {
+            probed == 0L -> true
+            probed < 0L -> throw streamError(stream, "The connection failed while reading")
+            !accumulator.appendByte(eofProbe[0]) -> {
+                val status = (headerInfo ?: responseHeaderInfo(stream)).status.takeIf { it > 0 }
+                throw HttpException("HTTP response exceeded limit of $maxResponseBytes bytes", status)
+            }
+            else -> false
         }
     }
 
-    /** The response status code (or 0) and Location header value (when present). */
-    private fun responseStatusAndLocation(stream: CFReadStreamRef): Pair<Int, String?> {
+    /** Reads the next chunk directly into [accumulator]'s backing array. Returns 0 on EOF. */
+    private fun readNextChunk(
+        stream: CFReadStreamRef,
+        accumulator: HttpResponseBuffer,
+    ): Int {
+        val available = accumulator.ensureWritableSpace()
+        val target = accumulator.backingArray
+        val offset = accumulator.size
+        val read =
+            target.usePinned { pinned ->
+                CFReadStreamRead(stream, pinned.addressOf(offset).reinterpret(), available.convert())
+            }
+        if (read < 0L) throw streamError(stream, "The connection failed while reading")
+        val count = read.toInt()
+        if (count > 0) {
+            accumulator.commitWritten(count)
+        }
+        return count
+    }
+
+    private fun captureAndValidateHeaders(
+        stream: CFReadStreamRef,
+        method: String,
+        accumulator: HttpResponseBuffer,
+        maxResponseBytes: Int,
+    ): ResponseHeaderInfo {
+        val info = responseHeaderInfo(stream)
+        val contentLength = info.contentLength
+        if (method != "HEAD" && contentLength != null && !accumulator.applyContentLength(contentLength)) {
+            throw HttpException(
+                "HTTP response exceeded limit of $maxResponseBytes bytes",
+                info.status.takeIf { it > 0 },
+            )
+        }
+        return info
+    }
+
+    /** The response status code (or 0), Location header, and parsed Content-Length (when present). */
+    private fun responseHeaderInfo(stream: CFReadStreamRef): ResponseHeaderInfo {
         val header =
             CFReadStreamCopyProperty(stream, kCFStreamPropertyHTTPResponseHeader)
-                ?: return 0 to null
+                ?: return ResponseHeaderInfo(0, null, null)
         return try {
             val message = header as CFHTTPMessageRef
             val status = CFHTTPMessageGetResponseStatusCode(message).toInt()
             val location = copyHeaderValue(message, "Location")
-            status to location
+            val contentLength = HttpResponseBuffer.parseContentLength(copyHeaderValue(message, "Content-Length"))
+            ResponseHeaderInfo(status, location, contentLength)
         } finally {
             CFRelease(header)
         }
@@ -355,14 +408,33 @@ class CFNetworkHttp : BaseHttp() {
         }
     }
 
-    private fun cfString(value: String): CFStringRef? =
-        CFStringCreateWithCString(kCFAllocatorDefault, value, kCFStringEncodingUTF8)
-
     private companion object {
         const val READ_CHUNK = 16 * 1024
         const val MAX_REDIRECTS = 20
     }
 }
+
+/** Sets (replacing) one header field on the request message. */
+private fun setHeader(
+    request: CFHTTPMessageRef,
+    name: String,
+    value: String,
+) {
+    val cfName = cfString(name) ?: return
+    try {
+        val cfValue = cfString(value) ?: return
+        try {
+            CFHTTPMessageSetHeaderFieldValue(request, cfName, cfValue)
+        } finally {
+            CFRelease(cfValue)
+        }
+    } finally {
+        CFRelease(cfName)
+    }
+}
+
+private fun cfString(value: String): CFStringRef? =
+    CFStringCreateWithCString(kCFAllocatorDefault, value, kCFStringEncodingUTF8)
 
 /** The appleMain actual: the system CFNetwork stack via [CFNetworkHttp]. */
 actual fun createHttp(): Http = CFNetworkHttp()

@@ -160,6 +160,9 @@ class OfflineSessionTest {
                     .toByteArray(),
             ),
         )
+        socket.enqueue(
+            packet(2, Msg.UseCachedMuteList, WireWriter().uuid(agent).toByteArray()),
+        )
         session.connect(
             LoginResult(
                 agentId = agent.toString(),
@@ -197,7 +200,7 @@ class OfflineSessionTest {
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, FakeHttp { _, _ -> HttpResponse(200, ByteArray(0)) })
             connect(session, socket)
-            var seq = 1
+            var seq = 2
 
             // No seed capability → the legacy request goes out, exactly once.
             await("legacy retrieval sent") { sentPackets(socket, Msg.RetrieveInstantMessages).isNotEmpty() }
