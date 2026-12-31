@@ -153,6 +153,8 @@ class ViewerSession(
     val conversationStore get() = ctx.conversationStore
     val chatHistoryStore get() = ctx.chatHistoryStore
     val activeConversation get() = ctx.activeConversation
+    val presenceStatus get() = ctx.presenceStatus
+    val presenceAutoResponseConfig get() = ctx.presenceAutoResponseConfig
     val centralBake get() = ctx.centralBake
     val ownAppearance get() = ctx.ownAppearance
     val animationAssets get() = ctx.animationAssets
@@ -1119,4 +1121,14 @@ class ViewerSession(
         targetId: Uuid,
         offset: FloatArray? = null,
     ) = connection.requestSitOnObject(targetId, offset)
+
+    fun setPresenceStatus(status: app.linkpoint.core.im.PresenceStatus) = connection.setPresenceStatus(status)
+
+    fun updatePresenceAutoResponseConfig(config: app.linkpoint.core.im.PresenceAutoResponseConfig) =
+        connection.updatePresenceAutoResponseConfig(config)
+
+    fun sendBusyAutoResponse(
+        toId: Uuid,
+        text: String,
+    ) = social.sendBusyAutoResponse(toId, text)
 }

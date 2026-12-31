@@ -1037,7 +1037,46 @@ internal class SessionDispatchDelegate(
                                     noteConversationInbound(m)
                                 }
                         }
-                    } else if (!muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)) {
+                    } else {
+                        val isMuted =
+                            muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)
+                        if (!isMuted) {
+                            val entry =
+                                ChatEntry(
+                                    nextId(),
+                                    ChatKind.IM,
+                                    from,
+                                    m.fromName,
+                                    text,
+                                    1,
+                                    m.sessionId,
+                                    false,
+                                    imTimestampMs(m),
+                                    offline =
+                                        m.offline != 0,
+                                )
+                            automation
+                                .filterInboundChat(
+                                    entry,
+                                    MessageHaystack(
+                                        m.fromName,
+                                        text,
+                                        _region.value?.name,
+                                        from,
+                                        MessageSourceType.INSTANT_MESSAGE,
+                                    ),
+                                )?.let {
+                                    addChat(it)
+                                    noteConversationInbound(m)
+                                    social.noteChatHistoryLiveInbound(m)
+                                }
+                        }
+                        maybeSendPresenceAutoResponse(m, isMuted = isMuted)
+                    }
+                ImDialog.BUSY_AUTO_RESPONSE ->
+                    if (!m.fromGroup &&
+                        !muteStore.isMuted(from, m.fromName, app.linkpoint.core.mute.MuteFlags.TEXT_CHAT)
+                    ) {
                         val entry =
                             ChatEntry(
                                 nextId(),
@@ -1461,6 +1500,31 @@ internal class SessionDispatchDelegate(
         with(ctx) {
             if (m.fromAgentId == selfId) return
             conversationStore.noteInbound(m.sessionId, m.fromAgentId, m.sessionId == _activeConversation.value, clock())
+        }
+    }
+
+    internal fun maybeSendPresenceAutoResponse(
+        m: Incoming.InstantMessage,
+        isMuted: Boolean,
+    ) {
+        with(ctx) {
+            if (_state.value != ConnectionState.CONNECTED) return
+            val from = m.fromAgentId
+            val isFriend = _friends.value.any { it.id == from }
+            val decision =
+                presenceAutoResponsePolicy.evaluateReply(
+                    status = _presenceStatus.value,
+                    config = _presenceAutoResponseConfig.value,
+                    senderId = from,
+                    selfId = selfId,
+                    dialog = m.dialog,
+                    fromGroup = m.fromGroup,
+                    offline = m.offline,
+                    nowMs = clock(),
+                    isFriend = isFriend,
+                    isMuted = isMuted,
+                ) ?: return
+            social.sendBusyAutoResponse(from, decision.message, m.sessionId)
         }
     }
 

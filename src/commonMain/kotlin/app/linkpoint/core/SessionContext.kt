@@ -336,6 +336,24 @@ internal class SessionContext(
 
     val activeConversation: StateFlow<Uuid?> = _activeConversation
 
+    internal val _presenceStatus =
+        MutableStateFlow(app.linkpoint.core.im.PresenceStatus.ONLINE)
+
+    val presenceStatus: StateFlow<app.linkpoint.core.im.PresenceStatus> = _presenceStatus
+
+    internal val _presenceAutoResponseConfig =
+        MutableStateFlow(
+            app.linkpoint.core.im
+                .PresenceAutoResponseConfig(),
+        )
+
+    val presenceAutoResponseConfig: StateFlow<app.linkpoint.core.im.PresenceAutoResponseConfig> =
+        _presenceAutoResponseConfig
+
+    internal val presenceAutoResponsePolicy =
+        app.linkpoint.core.im
+            .PresenceAutoResponsePolicy()
+
     internal val xfer = XferDownloader(send = { circuit?.send(it) })
 
     val centralBake: app.linkpoint.core.scene.BakeController =
