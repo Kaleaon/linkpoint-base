@@ -516,6 +516,52 @@ object Messages {
         queryStart: Int,
     ) = AgentMessageCodec.dirPlacesQuery(agentId, sessionId, queryId, text, flags, category, simName, queryStart)
 
+    fun parcelBuy(
+        agentId: Uuid,
+        sessionId: Uuid,
+        groupId: Uuid,
+        isGroupOwned: Boolean,
+        removeContribution: Boolean,
+        localId: Int,
+        final: Boolean = true,
+        price: Int,
+        area: Int,
+    ) = ParcelMessageCodec.parcelBuy(
+        agentId = agentId,
+        sessionId = sessionId,
+        groupId = groupId,
+        isGroupOwned = isGroupOwned,
+        removeContribution = removeContribution,
+        localId = localId,
+        final = final,
+        price = price,
+        area = area,
+    )
+
+    fun parcelBuyPass(
+        agentId: Uuid,
+        sessionId: Uuid,
+        localId: Int,
+    ) = ParcelMessageCodec.parcelBuyPass(agentId, sessionId, localId)
+
+    fun parcelDeedToGroup(
+        agentId: Uuid,
+        sessionId: Uuid,
+        groupId: Uuid,
+        localId: Int,
+    ) = ParcelMessageCodec.parcelDeedToGroup(agentId, sessionId, groupId, localId)
+
+    fun parcelRelease(
+        agentId: Uuid,
+        sessionId: Uuid,
+        localId: Int,
+    ) = ParcelMessageCodec.parcelRelease(agentId, sessionId, localId)
+
+    fun estateCovenantRequest(
+        agentId: Uuid,
+        sessionId: Uuid,
+    ) = ParcelMessageCodec.estateCovenantRequest(agentId, sessionId)
+
     fun moneyBalanceRequest(
         agentId: Uuid,
         sessionId: Uuid,

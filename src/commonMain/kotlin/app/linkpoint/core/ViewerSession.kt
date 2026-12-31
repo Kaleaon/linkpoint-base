@@ -27,6 +27,7 @@ import app.linkpoint.core.mode.TextModeSettings
 import app.linkpoint.core.mode.ViewerMode
 import app.linkpoint.core.model.AvatarProfile
 import app.linkpoint.core.model.ChatEntry
+import app.linkpoint.core.model.EstateCovenantInfo
 import app.linkpoint.core.model.GroupChatInvite
 import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.InventoryItem
@@ -968,6 +969,72 @@ class ViewerSession(
         flags: Int,
         description: String,
     ) = economyRender.transferMoney(destId, amount, transactionType, flags, description)
+
+    /**
+     * Send `ParcelBuy` (Low 213) for [localId] for personal or group ownership.
+     * Exported Objective-C selector:
+     * `buyParcelLocalId:forGroup:groupId:removeContribution:parcelArea:parcelPrice:`.
+     */
+    fun buyParcel(
+        localId: Int,
+        forGroup: Boolean,
+        groupId: Uuid?,
+        removeContribution: Boolean,
+        parcelArea: Int,
+        parcelPrice: Int,
+    ): Boolean =
+        economyRender.buyParcel(
+            localId = localId,
+            forGroup = forGroup,
+            groupId = groupId,
+            removeContribution = removeContribution,
+            parcelArea = parcelArea,
+            parcelPrice = parcelPrice,
+        )
+
+    /**
+     * Validate local L$ balance and pass eligibility and send `ParcelBuyPass` (Low 206) for [localId].
+     * Exported Objective-C selector: `buyParcelPassLocalId:`.
+     */
+    fun buyParcelPass(localId: Int): Boolean = economyRender.buyParcelPass(localId)
+
+    /**
+     * Send `ParcelDeedToGroup` (Low 207) to deed [localId] to [groupId].
+     * Exported Objective-C selector: `deedParcelToGroupLocalId:groupId:contributeWithDeed:`.
+     */
+    fun deedParcelToGroup(
+        localId: Int,
+        groupId: Uuid,
+        contributeWithDeed: Boolean,
+    ): Boolean = economyRender.deedParcelToGroup(localId, groupId, contributeWithDeed)
+
+    /**
+     * Send `ParcelRelease` (Low 212) to abandon [localId] back to the estate.
+     * Exported Objective-C selector: `abandonParcelLocalId:`.
+     */
+    fun abandonParcel(localId: Int): Boolean = economyRender.abandonParcel(localId)
+
+    /**
+     * Request the active region's estate covenant via `EstateCovenantRequest` (Low 203)
+     * and await `EstateCovenantReply` (Low 204) up to [timeoutMs].
+     * Exported Objective-C selector: `requestEstateCovenantTimeoutMs:completionHandler:`.
+     */
+    suspend fun requestEstateCovenant(timeoutMs: Long = 8_000L): EstateCovenantInfo? =
+        economyRender.requestEstateCovenant(timeoutMs)
+
+    /** Resolve the active grid's LindeX / Buy L$ web portal URL. */
+    fun buyCurrencyUrl(
+        gridLoginUrl: String? = null,
+        gridKey: String? = null,
+        configuredUrl: String? = null,
+    ): String? = economyRender.buyCurrencyUrl(gridLoginUrl, gridKey, configuredUrl)
+
+    /** Resolve the active grid's web transaction history URL. */
+    fun transactionHistoryUrl(
+        gridLoginUrl: String? = null,
+        gridKey: String? = null,
+        configuredUrl: String? = null,
+    ): String? = economyRender.transactionHistoryUrl(gridLoginUrl, gridKey, configuredUrl)
 
     suspend fun teleport(
         regionName: String,

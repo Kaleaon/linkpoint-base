@@ -389,6 +389,22 @@ data class GroupChatInvite(
     val voice: Boolean = false,
 )
 
+/**
+ * Standard Second Life `ParcelFlags` bitmask constants (`indra/llinventory/llparcelflags.h`).
+ */
+object ParcelFlags {
+    const val FOR_SALE: Int = 0x00000008
+    const val USE_ACCESS_GROUP: Int = 0x00000100
+    const val USE_ACCESS_LIST: Int = 0x00000200
+    const val USE_BAN_LIST: Int = 0x00000400
+    const val USE_PASS_LIST: Int = 0x00000800
+    const val ALLOW_DEED_TO_GROUP: Int = 0x00002000
+    const val CONTRIBUTE_WITH_DEED: Int = 0x00004000
+    const val FOR_SALE_OBJECTS: Int = 0x00010000
+    const val ALLOW_VOICE_CHAT: Int = 0x20000000
+    const val USE_ESTATE_VOICE_CHAN: Int = 0x40000000
+}
+
 data class ParcelInfo(
     val localId: Int,
     val name: String,
@@ -413,7 +429,27 @@ data class ParcelInfo(
     val groupId: Uuid? = null,
     /** The ParcelProperties `IsGroupOwned` flag. */
     val isGroupOwned: Boolean = false,
-)
+    /** The ParcelProperties `SalePrice` in L$, or 0 when not for sale. */
+    val salePrice: Int = 0,
+    /** The ParcelProperties `AuthBuyerID` when sale is restricted to a specific buyer, or null. */
+    val authBuyerId: Uuid? = null,
+    /** The ParcelProperties `PassPrice` in L$ for timed access passes. */
+    val passPrice: Int = 0,
+    /** The ParcelProperties `PassHours` duration in hours for timed access passes. */
+    val passHours: Float = 0f,
+) {
+    /** True when `PF_FOR_SALE` is set in [parcelFlags]. */
+    val isForSale: Boolean
+        get() = ((parcelFlags ?: 0) and ParcelFlags.FOR_SALE) != 0
+
+    /** True when `PF_USE_PASS_LIST` is set in [parcelFlags]. */
+    val usesPassList: Boolean
+        get() = ((parcelFlags ?: 0) and ParcelFlags.USE_PASS_LIST) != 0
+
+    /** True when the parcel sells timed access passes (`PF_USE_PASS_LIST` and positive [passPrice]). */
+    val canBuyPass: Boolean
+        get() = usesPassList && passPrice > 0
+}
 
 /** A parcel's media: [url] is a stream or page, [mediaId] is the texture the media replaces on objects that use it. */
 data class ParcelMedia(
@@ -637,4 +673,17 @@ data class TeleportSessionState(
     val error: String? = null,
     val startedAt: Long = Clock.System.now().toEpochMilliseconds(),
     val completedAt: Long? = null,
+)
+
+/**
+ * Estate covenant metadata returned by [app.linkpoint.core.ViewerSession.requestEstateCovenant]
+ * (`EstateCovenantReply`, Low 204).
+ */
+data class EstateCovenantInfo(
+    val covenantId: Uuid,
+    val covenantTimestamp: Long,
+    val estateName: String,
+    val estateOwnerId: Uuid,
+    val covenantText: String = "",
+    val estateOwnerName: String? = null,
 )
