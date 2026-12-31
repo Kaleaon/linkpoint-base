@@ -34,6 +34,8 @@ import app.linkpoint.core.model.FriendRights
 import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.model.RadarPresenceEvent
+import app.linkpoint.core.model.RadarPresenceTransition
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.net.ImDialog
 import app.linkpoint.core.net.Incoming
@@ -241,6 +243,126 @@ internal class SessionSocialDelegate(
         }
     }
 
+    suspend fun searchGroups(
+        text: String,
+        queryStart: Int = 0,
+        flags: Int =
+            app.linkpoint.core.names.DirFindFlags.GROUPS or
+                app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.GroupHit>? {
+        return with(ctx) {
+            requireConnected()
+            val queryId = Uuid.random()
+            val wait = CompletableDeferred<List<app.linkpoint.core.directory.GroupHit>>()
+            groupsWaits[queryId]?.cancel()
+            groupsWaits[queryId] = wait
+            circuit!!.send(Messages.dirFindQuery(agentId, sessionId, queryId, text.trim(), flags, queryStart))
+            val hits =
+                try {
+                    withTimeoutOrNull(directoryTimeoutMs) { wait.await() }
+                } finally {
+                    if (groupsWaits[queryId] === wait) groupsWaits.remove(queryId)
+                } ?: return null
+            val page =
+                app.linkpoint.core.directory
+                    .DirectoryPage(queryId, queryStart, hits, 0)
+            directoryStore.recordGroups(page)
+            return page
+        }
+    }
+
+    suspend fun searchClassifieds(
+        text: String,
+        queryStart: Int = 0,
+        category: Int = app.linkpoint.core.directory.ClassifiedCategory.ANY,
+        flags: Int = app.linkpoint.core.directory.ClassifiedQueryFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.ClassifiedHit>? {
+        return with(ctx) {
+            requireConnected()
+            val queryId = Uuid.random()
+            val wait = CompletableDeferred<Pair<List<app.linkpoint.core.directory.ClassifiedHit>, Int>>()
+            directoryClassifiedsWaits[queryId]?.cancel()
+            directoryClassifiedsWaits[queryId] = wait
+            circuit!!.send(
+                Messages.dirClassifiedQuery(agentId, sessionId, queryId, text.trim(), flags, category, queryStart),
+            )
+            val (hits, status) =
+                try {
+                    withTimeoutOrNull(directoryTimeoutMs) { wait.await() }
+                } finally {
+                    if (directoryClassifiedsWaits[queryId] === wait) directoryClassifiedsWaits.remove(queryId)
+                } ?: return null
+            val page =
+                app.linkpoint.core.directory
+                    .DirectoryPage(queryId, queryStart, hits, status)
+            directoryStore.recordClassifieds(page)
+            return page
+        }
+    }
+
+    suspend fun searchLand(
+        queryStart: Int = 0,
+        searchType: Int = app.linkpoint.core.directory.LandSearchType.ALL,
+        price: Int = 0,
+        area: Int = 0,
+        flags: Int =
+            app.linkpoint.core.names.DirFindFlags.PRICES_SORT or
+                app.linkpoint.core.names.DirFindFlags.SORT_ASC or
+                app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.LandHit>? {
+        return with(ctx) {
+            requireConnected()
+            val queryId = Uuid.random()
+            val wait = CompletableDeferred<List<app.linkpoint.core.directory.LandHit>>()
+            landWaits[queryId]?.cancel()
+            landWaits[queryId] = wait
+            circuit!!.send(
+                Messages.dirLandQuery(agentId, sessionId, queryId, flags, searchType, price, area, queryStart),
+            )
+            val hits =
+                try {
+                    withTimeoutOrNull(directoryTimeoutMs) { wait.await() }
+                } finally {
+                    if (landWaits[queryId] === wait) landWaits.remove(queryId)
+                } ?: return null
+            val page =
+                app.linkpoint.core.directory
+                    .DirectoryPage(queryId, queryStart, hits, 0)
+            directoryStore.recordLand(page)
+            return page
+        }
+    }
+
+    suspend fun requestParcelInfo(parcelId: Uuid): app.linkpoint.core.directory.DirectoryParcelInfo? {
+        return with(ctx) {
+            requireConnected()
+            val wait = CompletableDeferred<app.linkpoint.core.directory.DirectoryParcelInfo>()
+            parcelInfoWaits[parcelId]?.cancel()
+            parcelInfoWaits[parcelId] = wait
+            circuit!!.send(Messages.parcelInfoRequest(agentId, sessionId, parcelId))
+            return try {
+                withTimeoutOrNull(directoryTimeoutMs) { wait.await() }
+            } finally {
+                if (parcelInfoWaits[parcelId] === wait) parcelInfoWaits.remove(parcelId)
+            }
+        }
+    }
+
+    suspend fun requestEventInfo(eventId: Long): app.linkpoint.core.directory.DirectoryEventInfo? {
+        return with(ctx) {
+            requireConnected()
+            val wait = CompletableDeferred<app.linkpoint.core.directory.DirectoryEventInfo>()
+            eventInfoWaits[eventId]?.cancel()
+            eventInfoWaits[eventId] = wait
+            circuit!!.send(Messages.eventInfoRequest(agentId, sessionId, eventId))
+            return try {
+                withTimeoutOrNull(directoryTimeoutMs) { wait.await() }
+            } finally {
+                if (eventInfoWaits[eventId] === wait) eventInfoWaits.remove(eventId)
+            }
+        }
+    }
+
     suspend fun sendFriendRequestByName(
         fullName: String,
         message: String = "Would you like to be my friend?",
@@ -261,6 +383,35 @@ internal class SessionSocialDelegate(
         }
     }
 
+    fun requestTeleport(
+        toId: Uuid,
+        message: String = "Please teleport me",
+    ) {
+        with(ctx) {
+            requireConnected()
+            require(toId != agentId) { "You cannot request a teleport from yourself" }
+            circuit!!.send(
+                Messages.instantMessage(
+                    agentId,
+                    sessionId,
+                    login!!.fullName,
+                    toId,
+                    message.trim(),
+                    dialog = ImDialog.REQUEST_LURE,
+                ),
+            )
+            system("Teleport request sent")
+        }
+    }
+
+    internal fun resetNearbyPresence() {
+        with(ctx) {
+            nearbyFirstSeenMs.clear()
+            nearbyPresenceSeeded = false
+            _nearby.value = emptyList()
+        }
+    }
+
     internal fun offerTeleportInternal(
         toId: Uuid,
         message: String,
@@ -276,15 +427,19 @@ internal class SessionSocialDelegate(
 
     internal fun applyCoarse(c: Incoming.CoarseLocations) {
         with(ctx) {
+            val nowMs = clock()
+            val previousById = _nearby.value.associateBy { it.id }
             val me = c.locations.getOrNull(c.youIndex)
             val missing = ArrayList<Uuid>()
             val out = ArrayList<NearbyAvatar>()
+            val presentIds = HashSet<Uuid>()
             // AgentData is parallel to Location and includes our own slot (verified against a live OpenSim 0.9.3; the
             // official viewer also reads the two lists by the same index). A location without an id is skipped.
             for ((i, loc) in c.locations.withIndex()) {
                 if (i == c.youIndex) continue
                 val id = c.ids.getOrNull(i) ?: continue
                 if (id == agentId) continue
+                if (!presentIds.add(id)) continue
                 val z = loc[2] * 4
                 val dist =
                     me?.let {
@@ -293,10 +448,69 @@ internal class SessionSocialDelegate(
                                 (z - it[2] * 4).toDouble().pow(2.0),
                         )
                     }
-                out += NearbyAvatar(id, nameStore.nameOf(id), loc[0], loc[1], z, dist)
+                val firstSeen = nearbyFirstSeenMs.getOrPut(id) { nowMs }
+                val signaledAnims =
+                    appearances
+                        .animation(id)
+                        ?.signaled
+                        ?.keys
+                        .orEmpty()
+                val isTyping = app.linkpoint.core.scene.BuiltInAnimations.TYPE in signaledAnims
+                val seatedOnPrim = (scene.findByFullId(id)?.parentId ?: 0L) != 0L
+                val isSitting =
+                    seatedOnPrim ||
+                        app.linkpoint.core.scene.BuiltInAnimations.SIT in signaledAnims ||
+                        signaledAnims.any { it in app.linkpoint.core.scene.BuiltInAnimations.SIT_VARIANTS }
+                out +=
+                    NearbyAvatar(
+                        id = id,
+                        name = nameStore.nameOf(id),
+                        x = loc[0],
+                        y = loc[1],
+                        z = z,
+                        distance = dist,
+                        firstSeenAtMs = firstSeen,
+                        isTyping = isTyping,
+                        isSitting = isSitting,
+                    )
                 if (nameStore.agentName(id) == null) missing += id
             }
-            _nearby.value = out.sortedBy { it.distance ?: Double.MAX_VALUE }
+            val sorted = out.sortedBy { it.distance ?: Double.MAX_VALUE }
+            val departedIds = nearbyFirstSeenMs.keys.filter { it !in presentIds }
+            for (departed in departedIds) {
+                nearbyFirstSeenMs.remove(departed)
+            }
+            if (nearbyPresenceSeeded) {
+                for (avatar in sorted) {
+                    if (avatar.id !in previousById) {
+                        _radarPresenceEvents.tryEmit(
+                            RadarPresenceEvent(
+                                avatarId = avatar.id,
+                                displayName = avatar.name,
+                                transition = RadarPresenceTransition.ENTER,
+                                distance = avatar.distance,
+                                timestampMs = nowMs,
+                            ),
+                        )
+                    }
+                }
+                for ((prevId, prevAvatar) in previousById) {
+                    if (prevId !in presentIds) {
+                        _radarPresenceEvents.tryEmit(
+                            RadarPresenceEvent(
+                                avatarId = prevId,
+                                displayName = nameStore.nameOf(prevId) ?: prevAvatar.name,
+                                transition = RadarPresenceTransition.LEAVE,
+                                distance = prevAvatar.distance,
+                                timestampMs = nowMs,
+                            ),
+                        )
+                    }
+                }
+            } else {
+                nearbyPresenceSeeded = true
+            }
+            _nearby.value = sorted
             requestNames(missing)
         }
     }
@@ -424,6 +638,32 @@ internal class SessionSocialDelegate(
                     afterKey = chatHistoryStore.latestServiceKey(toId),
                 ),
             )
+        }
+    }
+
+    fun sendBusyAutoResponse(
+        toId: Uuid,
+        text: String,
+        sessionIdForIm: Uuid? = null,
+    ) {
+        with(ctx) {
+            requireConnected()
+            val t = text.trim()
+            if (t.isEmpty()) return
+            val sid = sessionIdForIm ?: Messages.imSessionId(agentId, toId)
+            circuit!!.send(
+                Messages.instantMessage(
+                    agentId = agentId,
+                    sessionId = sessionId,
+                    fromName = login!!.fullName,
+                    toId = toId,
+                    text = t,
+                    dialog = ImDialog.BUSY_AUTO_RESPONSE,
+                    sessionIdForIm = sid,
+                ),
+            )
+            addChat(ChatEntry(nextId(), ChatKind.IM, toId, login!!.fullName, t, 1, sid, true, clock()))
+            conversationStore.noteOutbound(sid, clock())
         }
     }
 
@@ -804,7 +1044,14 @@ internal class SessionSocialDelegate(
             val cap = _capabilities.value["AgentProfile"]
             if (cap != null) {
                 val fetched = fetchAgentProfile(cap, avatarId)
-                if (fetched != null) return fetched.properties
+                if (fetched != null) {
+                    val groupNames =
+                        fetched.groups
+                            .orEmpty()
+                            .map { it.groupName.trim().ifEmpty { it.groupId.toString() } }
+                            .filter { it.isNotEmpty() }
+                    return fetched.properties?.copy(groups = groupNames)
+                }
             }
             return requestProfileUdp(avatarId)
         }
@@ -862,11 +1109,18 @@ internal class SessionSocialDelegate(
             // give them a short grace rather than failing the profile
             // when a grid sends properties alone. Their sections land
             // in the store from the dispatch arms either way.
-            withTimeoutOrNull(2_000) { interestsWait.await() }
-            withTimeoutOrNull(2_000) { groupsWait.await() }
+            withTimeoutOrNull(1_000L) { interestsWait.await() }
+            val groupsReply = withTimeoutOrNull(1_000L) { groupsWait.await() }
             interestsWaits.remove(avatarId)
             profileGroupsWaits.remove(avatarId)
-            return inventoryDelegate.profilePropertiesOf(p)
+            val groupNames =
+                (
+                    groupsReply?.groups?.map { it.groupName.trim().ifEmpty { it.groupId.toString() } }
+                        ?: profileStore.profileOf(avatarId)?.groups?.map {
+                            it.groupName.trim().ifEmpty { it.groupId.toString() }
+                        }
+                ).orEmpty().filter { it.isNotEmpty() }
+            return inventoryDelegate.profilePropertiesOf(p).copy(groups = groupNames)
         }
     }
 

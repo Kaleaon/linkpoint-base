@@ -37,8 +37,10 @@ import app.linkpoint.core.mode.ViewerModeState
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.model.EstateCovenantInfo
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.GroupProfile
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.InventoryState
@@ -47,6 +49,7 @@ import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.ParcelInfo
 import app.linkpoint.core.model.ParcelMedia
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.model.RadarPresenceEvent
 import app.linkpoint.core.model.RegionInfo
 import app.linkpoint.core.model.SessionRecoveryState
 import app.linkpoint.core.model.TaskInventoryItem
@@ -175,6 +178,13 @@ internal class SessionContext(
 
     val nearby: StateFlow<List<NearbyAvatar>> = _nearby
 
+    internal val _radarPresenceEvents = MutableSharedFlow<RadarPresenceEvent>(extraBufferCapacity = 64)
+
+    val radarPresenceEvents: SharedFlow<RadarPresenceEvent> = _radarPresenceEvents
+
+    internal val nearbyFirstSeenMs = HashMap<Uuid, Long>()
+    internal var nearbyPresenceSeeded = false
+
     internal val _region = MutableStateFlow<RegionInfo?>(null)
 
     val region: StateFlow<RegionInfo?> = _region
@@ -248,6 +258,11 @@ internal class SessionContext(
 
     internal val notesWaits = SynchronizedMap<Uuid, CompletableDeferred<Incoming.AvatarNotes>>()
 
+    internal val estateCovenantWaits = SynchronizedMap<Int, CompletableDeferred<EstateCovenantInfo>>()
+
+    @Volatile
+    internal var estateCovenantSequence: Int = 1
+
     internal val _environment = MutableStateFlow(RegionEnvironment.FALLBACK)
 
     val environment: StateFlow<RegionEnvironment> = _environment
@@ -315,6 +330,52 @@ internal class SessionContext(
     internal val eventsWaits =
         SynchronizedMap<Uuid, CompletableDeferred<Pair<List<app.linkpoint.core.directory.EventHit>, Int>>>()
 
+    internal val groupsWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<List<app.linkpoint.core.directory.GroupHit>>>()
+
+    internal val directoryClassifiedsWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<Pair<List<app.linkpoint.core.directory.ClassifiedHit>, Int>>>()
+
+    internal val landWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<List<app.linkpoint.core.directory.LandHit>>>()
+
+    internal val parcelInfoWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<app.linkpoint.core.directory.DirectoryParcelInfo>>()
+
+    internal val eventInfoWaits =
+        SynchronizedMap<Long, CompletableDeferred<app.linkpoint.core.directory.DirectoryEventInfo>>()
+
+    internal val groupProfileWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<GroupProfile>>()
+
+    internal val joinGroupWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<Boolean>>()
+
+    internal var directoryTimeoutMs: Long = 8_000L
+
+    internal fun cancelDirectoryAndInspectorWaiters() {
+        peopleWaits.valuesSnapshot().forEach { it.cancel() }
+        peopleWaits.clear()
+        placesWaits.valuesSnapshot().forEach { it.cancel() }
+        placesWaits.clear()
+        eventsWaits.valuesSnapshot().forEach { it.cancel() }
+        eventsWaits.clear()
+        groupsWaits.valuesSnapshot().forEach { it.cancel() }
+        groupsWaits.clear()
+        directoryClassifiedsWaits.valuesSnapshot().forEach { it.cancel() }
+        directoryClassifiedsWaits.clear()
+        landWaits.valuesSnapshot().forEach { it.cancel() }
+        landWaits.clear()
+        parcelInfoWaits.valuesSnapshot().forEach { it.cancel() }
+        parcelInfoWaits.clear()
+        eventInfoWaits.valuesSnapshot().forEach { it.cancel() }
+        eventInfoWaits.clear()
+        groupProfileWaits.valuesSnapshot().forEach { it.cancel() }
+        groupProfileWaits.clear()
+        joinGroupWaits.valuesSnapshot().forEach { it.cancel() }
+        joinGroupWaits.clear()
+    }
+
     val conversationStore =
         app.linkpoint.core.im
             .ConversationStore()
@@ -338,6 +399,24 @@ internal class SessionContext(
     internal val _activeConversation = MutableStateFlow<Uuid?>(null)
 
     val activeConversation: StateFlow<Uuid?> = _activeConversation
+
+    internal val _presenceStatus =
+        MutableStateFlow(app.linkpoint.core.im.PresenceStatus.ONLINE)
+
+    val presenceStatus: StateFlow<app.linkpoint.core.im.PresenceStatus> = _presenceStatus
+
+    internal val _presenceAutoResponseConfig =
+        MutableStateFlow(
+            app.linkpoint.core.im
+                .PresenceAutoResponseConfig(),
+        )
+
+    val presenceAutoResponseConfig: StateFlow<app.linkpoint.core.im.PresenceAutoResponseConfig> =
+        _presenceAutoResponseConfig
+
+    internal val presenceAutoResponsePolicy =
+        app.linkpoint.core.im
+            .PresenceAutoResponsePolicy()
 
     internal val xfer = XferDownloader(send = { circuit?.send(it) })
 
@@ -386,6 +465,16 @@ internal class SessionContext(
         app.linkpoint.core.scene.GestureFetcher(http, scope, {
             _capabilities.value["ViewerAsset"]
         }, { !_textModeSettings.value.noAssetFetch })
+
+    /** Active inventory gesture item IDs tracked by this session. */
+    internal val _activeGestureIds = MutableStateFlow<Set<Uuid>>(emptySet())
+
+    val activeGestureIds: StateFlow<Set<Uuid>> get() = _activeGestureIds
+
+    /** Parsed trigger/replacement metadata for active or loaded inventory gestures. */
+    internal val _activeGestureTriggers = MutableStateFlow<List<ActiveGestureTrigger>>(emptyList())
+
+    val activeGestureTriggers: StateFlow<List<ActiveGestureTrigger>> get() = _activeGestureTriggers
 
     val materialWriter: app.linkpoint.core.scene.MaterialWriter =
         app.linkpoint.core.scene.MaterialWriter(http, {
@@ -655,6 +744,8 @@ internal class SessionContext(
 
     internal lateinit var sessionId: Uuid
 
+    internal val isSessionIdInitialized: Boolean get() = ::sessionId.isInitialized
+
     @Volatile internal var circuit: Circuit? = null
 
     internal var jobs = mutableListOf<Job>()
@@ -749,6 +840,7 @@ internal class SessionContext(
                             app.linkpoint.core.scene
                                 .Vec3(0f, 0f, 0f)
                         }
+                    areaSearch.sendSoundTrigger(id, position = p)
                     _soundEvents.tryEmit(
                         app.linkpoint.core.audio.SoundEvent
                             .Trigger(id, agentId, agentId, at, 1f),
@@ -817,3 +909,15 @@ internal class SessionContext(
         }
     }
 }
+
+/**
+ * Parsed chat-trigger metadata for an inventory gesture asset (asset type 21).
+ * Exposed via [ViewerSession.activeGestureTriggers] for shell-side composer
+ * expansion and playback.
+ */
+data class ActiveGestureTrigger(
+    val itemId: Uuid,
+    val assetId: Uuid,
+    val trigger: String,
+    val replaceWith: String,
+)

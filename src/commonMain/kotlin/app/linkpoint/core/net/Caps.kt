@@ -44,6 +44,7 @@ object Caps {
             "FetchInventoryDescendents2",
             "InventoryAPIv3",
             "UpdateNotecardAgentInventory",
+            "UpdateGestureAgentInventory",
             "ExtEnvironment",
             "ParcelVoiceInfoRequest",
             "ProvisionVoiceAccountRequest",

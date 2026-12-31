@@ -3,7 +3,12 @@
 package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.directory.ClassifiedHit
+import app.linkpoint.core.directory.DirectoryEventInfo
+import app.linkpoint.core.directory.DirectoryParcelInfo
 import app.linkpoint.core.directory.EventHit
+import app.linkpoint.core.directory.GroupHit
+import app.linkpoint.core.directory.LandHit
 import app.linkpoint.core.directory.PlaceHit
 import app.linkpoint.core.model.GroupInfo
 import app.linkpoint.core.model.GroupMember
@@ -493,6 +498,35 @@ sealed class Incoming {
         val status: Int,
     ) : Incoming()
 
+    /** One packet of a groups directory search (DirGroupsReply, Low 38, zerocoded). */
+    data class GroupsSearchResults(
+        val queryId: Uuid,
+        val hits: List<GroupHit>,
+    ) : Incoming()
+
+    /** One packet of a classifieds directory search (DirClassifiedReply, Low 41, zerocoded). */
+    data class ClassifiedsSearchResults(
+        val queryId: Uuid,
+        val hits: List<ClassifiedHit>,
+        val status: Int,
+    ) : Incoming()
+
+    /** One packet of a land-for-sale directory search (DirLandReply, Low 50, zerocoded). */
+    data class LandSearchResults(
+        val queryId: Uuid,
+        val hits: List<LandHit>,
+    ) : Incoming()
+
+    /** Parcel metadata reply (ParcelInfoReply, Low 55, zerocoded). */
+    data class ParcelInfoReply(
+        val info: DirectoryParcelInfo,
+    ) : Incoming()
+
+    /** Event metadata reply (EventInfoReply, Low 180). */
+    data class EventInfoReply(
+        val info: DirectoryEventInfo,
+    ) : Incoming()
+
     /**
      * One object's extended properties (ObjectPropertiesFamily,
      * Medium 10, zerocoded): the reply to a
@@ -640,6 +674,14 @@ sealed class Incoming {
         val flags: Long,
         val command: Long,
         val time: Float,
+    ) : Incoming()
+
+    /** Reply to EstateCovenantRequest (EstateCovenantReply, Low 204). */
+    data class EstateCovenantReply(
+        val covenantId: Uuid,
+        val covenantTimestamp: Long,
+        val estateName: String,
+        val estateOwnerId: Uuid,
     ) : Incoming()
 
     data class MapBlocks(

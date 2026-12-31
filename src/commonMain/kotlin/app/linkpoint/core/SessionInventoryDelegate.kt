@@ -39,6 +39,7 @@ import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.ImDialog
 import app.linkpoint.core.net.Incoming
 import app.linkpoint.core.net.Messages
+import app.linkpoint.core.scene.Gesture
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.Vec3
 import kotlinx.coroutines.CancellationException
@@ -856,6 +857,121 @@ internal class SessionInventoryDelegate(
                         }
                         ?: error("Simulator did not confirm creation of \"$cleanedName\".")
                 val newAssetId = saveNotecardText(created.id, bodyText)
+                val finalItem = if (newAssetId != Uuid.ZERO) created.copy(assetId = newAssetId) else created
+                replaceLocalItem(finalItem)
+                return finalItem
+            } finally {
+                createItemWaiters.remove(txId)
+            }
+        }
+    }
+
+    suspend fun saveGesture(
+        itemId: Uuid,
+        gesture: Gesture,
+    ): Uuid = saveGestureData(itemId, Gesture.encode(gesture))
+
+    suspend fun saveGestureData(
+        itemId: Uuid,
+        encoded: ByteArray,
+    ): Uuid {
+        return with(ctx) {
+            requireConnected()
+            val cap =
+                _capabilities.value["UpdateGestureAgentInventory"]
+                    ?: error("This region does not offer the UpdateGestureAgentInventory capability.")
+            val initBody = Llsd.toXml(mapOf("item_id" to itemId)).encodeToByteArray()
+            val initResp =
+                http.post(
+                    cap,
+                    initBody,
+                    "application/llsd+xml",
+                    mapOf("Accept" to "application/llsd+xml"),
+                    30_000,
+                )
+            check(initResp.ok) { "UpdateGestureAgentInventory request failed (HTTP ${initResp.status})." }
+            val initMap =
+                Llsd.parseXml(initResp.body).asLlsdMap()
+                    ?: error("UpdateGestureAgentInventory returned an unreadable response.")
+            val uploaderUrl =
+                (initMap["uploader"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: error(
+                        (initMap["message"] as? String)?.takeIf { it.isNotBlank() }
+                            ?: "UpdateGestureAgentInventory did not provide an uploader URL.",
+                    )
+            val uploadResp =
+                http.post(
+                    uploaderUrl,
+                    encoded,
+                    "application/octet-stream",
+                    mapOf(
+                        "Accept" to "application/llsd+xml",
+                    ),
+                    60_000,
+                )
+            check(uploadResp.ok) { "Gesture upload failed (HTTP ${uploadResp.status})." }
+            val uploadMap =
+                Llsd.parseXml(uploadResp.body).asLlsdMap()
+                    ?: error("Gesture upload returned an unreadable response.")
+            val state = uploadMap["state"] as? String
+            if (state != null && state != "complete") {
+                val errMsg =
+                    (uploadMap["message"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: "Gesture upload failed ($state)."
+                error(errMsg)
+            }
+            val newAssetId =
+                (uploadMap["new_asset"] as? Uuid)
+                    ?: (uploadMap["new_asset"] as? String)?.let { runCatching { Uuid.fromString(it) }.getOrNull() }
+                    ?: Uuid.ZERO
+            if (newAssetId != Uuid.ZERO) {
+                findItem(itemId)?.let { existing ->
+                    replaceLocalItem(existing.copy(assetId = newAssetId))
+                }
+            }
+            return newAssetId
+        }
+    }
+
+    suspend fun createGestureAsync(
+        folderId: Uuid,
+        name: String,
+        gesture: Gesture = Gesture(0, 0L, "", "", emptyList()),
+        description: String = "",
+    ): InventoryItem {
+        return with(ctx) {
+            requireConnected()
+            val trimmed = name.trim()
+            val cleanedName = (if (trimmed.isEmpty()) "New Gesture" else trimmed).take(63)
+            val c = circuit ?: error("Not connected to a simulator.")
+            val txId = Uuid.random()
+            val waiter = CompletableDeferred<InventoryItem>()
+            createItemWaiters[txId] = waiter
+            try {
+                c.send(
+                    Messages.createInventoryItem(
+                        agentId = agentId,
+                        sessionId = sessionId,
+                        folderId = folderId,
+                        transactionId = txId,
+                        nextOwnerMask = 0x7FFFFFFF,
+                        type = 21, // AT_GESTURE
+                        invType = 21, // IT_GESTURE
+                        wearableType = 0,
+                        name = cleanedName,
+                        description = description,
+                    ),
+                )
+                val created =
+                    withTimeoutOrNull(15_000L) { waiter.await() }
+                        ?: run {
+                            fetchInventoryFolder(folderId)
+                            _inventory.value.items[folderId]
+                                ?.filter { it.assetType == 21 && it.name == cleanedName }
+                                ?.maxByOrNull { it.creationDate }
+                        }
+                        ?: error("Simulator did not confirm creation of \"$cleanedName\".")
+                val newAssetId = saveGesture(created.id, gesture)
                 val finalItem = if (newAssetId != Uuid.ZERO) created.copy(assetId = newAssetId) else created
                 replaceLocalItem(finalItem)
                 return finalItem
