@@ -407,6 +407,11 @@ internal object AgentMessageCodec {
         sessionId: Uuid,
     ) = Outgoing(Msg.TeleportLandmarkRequest, agentData(agentId, sessionId).uuid(Uuid.ZERO).toByteArray(), true)
 
+    fun teleportCancel(
+        agentId: Uuid,
+        sessionId: Uuid,
+    ) = Outgoing(Msg.TeleportCancel, agentData(agentId, sessionId).toByteArray(), true)
+
     fun logoutRequest(
         agentId: Uuid,
         sessionId: Uuid,

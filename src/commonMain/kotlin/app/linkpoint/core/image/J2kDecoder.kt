@@ -22,6 +22,16 @@ object J2kDecoder {
     ): J2kImage = Codestream(bytes).decode(discardLevels.coerceAtLeast(0))
 }
 
+private const val DWT_STRIP = 16
+private const val DWT_97_ALPHA = -1.586134342059924f
+private const val DWT_97_BETA = -0.052980118572961f
+private const val DWT_97_GAMMA = 0.882911075530934f
+private const val DWT_97_DELTA = 0.443506852043971f
+private const val DWT_97_K = 1.230174104914001f
+private const val DWT_97_INV_K = 1f / DWT_97_K
+private const val U8_LEVEL_SHIFT = 128.5f
+private const val U8_MAX = 255f
+
 // Seam #9 (§2 9g): floorDiv/floorMod are the common core/io helpers and
 // the sample quantiser uses roundToInt — this file lives in commonMain,
 // where the java.lang.Math spellings it used before do not exist.
@@ -108,6 +118,7 @@ private class TagTree(
     }
 
     private val leaves: Array<Node>
+    private val stack: Array<Node?>
     private val width = w
 
     init {
@@ -126,6 +137,7 @@ private class TagTree(
             for ((n, node) in levels[l].withIndex()) node.parent = levels[l + 1][(n / cw / 2) * pw + (n % cw) / 2]
         }
         leaves = levels[0]
+        stack = arrayOfNulls(levels.size)
     }
 
     /** Decode until the leaf value is known to be below [threshold]; returns whether it is. */
@@ -135,23 +147,22 @@ private class TagTree(
         threshold: Int,
         bits: BitReader,
     ): Boolean {
-        val leaf = leaves[y * width + x]
-        val stack = ArrayList<Node>()
-        var node: Node? = leaf
-        while (node?.parent != null) {
-            stack += node
-            node = node.parent
+        var sp = 0
+        var node: Node = leaves[y * width + x]
+        while (node.parent != null) {
+            stack[sp++] = node
+            node = node.parent!!
         }
         var low = 0
-        var cur: Node = node!!
+        var cur: Node = node
         while (true) {
             if (low > cur.low) cur.low = low else low = cur.low
             while (low < threshold && low < cur.value) {
                 if (bits.bit() != 0) cur.value = low else low++
             }
             cur.low = low
-            if (stack.isEmpty()) break
-            cur = stack.removeAt(stack.size - 1)
+            if (sp == 0) break
+            cur = stack[--sp]!!
         }
         return cur.value < threshold
     }
@@ -171,6 +182,13 @@ private class BitReader(
     private var buf = 0
     private var left = 0
     private var prevFF = false
+
+    fun reset(pos: Int) {
+        this.pos = pos
+        buf = 0
+        left = 0
+        prevFF = false
+    }
 
     fun bit(): Int {
         if (left == 0) {
@@ -292,6 +310,8 @@ private class Codestream(
     private var numYTiles = 0
     private var totalPrecincts = 0L
     private val blockDecoder = BlockDecoder()
+    private var segBuf = ByteArray(0)
+    private var dwtScratch = FloatArray(0)
 
     private fun u8(p: Int) = data[p].toInt() and 0xFF
 
@@ -797,86 +817,154 @@ private class Codestream(
 
     // ---- packet sequencing ------------------------------------------------------------------------
 
-    private class Packet(
-        val comp: Int,
-        val res: Int,
-        val precinct: Int,
-        val layer: Int,
-    )
-
-    private fun packetOrder(tile: Tile): Sequence<Packet> {
+    private inline fun forEachPacket(
+        tile: Tile,
+        action: (comp: Int, res: Int, precinct: Int, layer: Int) -> Boolean,
+    ) {
         val cod = tile.header.cod!!
         val layers = cod.layers
         val maxRes = tile.comps.maxOf { it.cod.levels }
-        val comps = tile.comps
-        return sequence {
-            when (cod.progression) {
-                0 -> for (l in 0 until layers) {
-                    for (r in 0..maxRes) {
-                        for (c in comps.indices) {
-                            if (r > comps[c].cod.levels) continue
-                            for (p in 0 until comps[c].resolutions[r].precinctCount) yield(Packet(c, r, p, l))
-                        }
-                    }
-                }
-                1 -> for (r in 0..maxRes) {
-                    for (l in 0 until layers) {
-                        for (c in comps.indices) {
-                            if (r > comps[c].cod.levels) continue
-                            for (p in 0 until comps[c].resolutions[r].precinctCount) yield(Packet(c, r, p, l))
-                        }
-                    }
-                }
-                2 -> for (r in 0..maxRes) {
-                    val (dx, dy) = minPrecinctStep(tile)
-                    var y = tile.y0
-                    while (y < tile.y1) {
-                        var x = tile.x0
-                        while (x < tile.x1) {
-                            for (c in comps.indices) {
-                                if (r > comps[c].cod.levels) continue
-                                val k = precinctAt(tile, c, r, x, y) ?: continue
-                                for (l in 0 until layers) yield(Packet(c, r, k, l))
-                            }
-                            x += dx - (x % dx)
-                        }
-                        y += dy - (y % dy)
-                    }
-                }
-                3 -> {
-                    val (dx, dy) = minPrecinctStep(tile)
-                    var y = tile.y0
-                    while (y < tile.y1) {
-                        var x = tile.x0
-                        while (x < tile.x1) {
-                            for (c in comps.indices) {
-                                for (r in 0..comps[c].cod.levels) {
-                                    val k = precinctAt(tile, c, r, x, y) ?: continue
-                                    for (l in 0 until layers) yield(Packet(c, r, k, l))
-                                }
-                            }
-                            x += dx - (x % dx)
-                        }
-                        y += dy - (y % dy)
-                    }
-                }
-                4 -> for (c in comps.indices) {
-                    val (dx, dy) = minPrecinctStep(tile, c)
-                    var y = tile.y0
-                    while (y < tile.y1) {
-                        var x = tile.x0
-                        while (x < tile.x1) {
-                            for (r in 0..comps[c].cod.levels) {
-                                val k = precinctAt(tile, c, r, x, y) ?: continue
-                                for (l in 0 until layers) yield(Packet(c, r, k, l))
-                            }
-                            x += dx - (x % dx)
-                        }
-                        y += dy - (y % dy)
-                    }
-                }
-                else -> throw J2kException("Unsupported progression order ${cod.progression}")
+        when (cod.progression) {
+            0 -> forEachPacketLrcp(tile, layers, maxRes, action)
+            1 -> forEachPacketRlcp(tile, layers, maxRes, action)
+            2 -> forEachPacketRpcl(tile, layers, maxRes, action)
+            3 -> forEachPacketPcrl(tile, layers, action)
+            4 -> forEachPacketCprl(tile, layers, action)
+            else -> throw J2kException("Unsupported progression order ${cod.progression}")
+        }
+    }
+
+    private inline fun forEachComponentPrecinct(
+        comps: Array<TileComponent>,
+        r: Int,
+        l: Int,
+        action: (comp: Int, res: Int, precinct: Int, layer: Int) -> Boolean,
+    ): Boolean {
+        for (c in comps.indices) {
+            if (r > comps[c].cod.levels) continue
+            for (p in 0 until comps[c].resolutions[r].precinctCount) {
+                if (!action(c, r, p, l)) return false
             }
+        }
+        return true
+    }
+
+    private inline fun forEachPacketLrcp(
+        tile: Tile,
+        layers: Int,
+        maxRes: Int,
+        action: (comp: Int, res: Int, precinct: Int, layer: Int) -> Boolean,
+    ) {
+        val comps = tile.comps
+        for (l in 0 until layers) {
+            for (r in 0..maxRes) {
+                if (!forEachComponentPrecinct(comps, r, l, action)) return
+            }
+        }
+    }
+
+    private inline fun forEachPacketRlcp(
+        tile: Tile,
+        layers: Int,
+        maxRes: Int,
+        action: (comp: Int, res: Int, precinct: Int, layer: Int) -> Boolean,
+    ) {
+        val comps = tile.comps
+        for (r in 0..maxRes) {
+            for (l in 0 until layers) {
+                if (!forEachComponentPrecinct(comps, r, l, action)) return
+            }
+        }
+    }
+
+    private inline fun forEachSpatialPoint(
+        tile: Tile,
+        dx: Int,
+        dy: Int,
+        action: (x: Int, y: Int) -> Boolean,
+    ): Boolean {
+        var y = tile.y0
+        while (y < tile.y1) {
+            var x = tile.x0
+            while (x < tile.x1) {
+                if (!action(x, y)) return false
+                x += dx - (x % dx)
+            }
+            y += dy - (y % dy)
+        }
+        return true
+    }
+
+    private inline fun forEachLayer(
+        layers: Int,
+        c: Int,
+        r: Int,
+        k: Int,
+        action: (comp: Int, res: Int, precinct: Int, layer: Int) -> Boolean,
+    ): Boolean {
+        for (l in 0 until layers) {
+            if (!action(c, r, k, l)) return false
+        }
+        return true
+    }
+
+    private inline fun forEachPacketRpcl(
+        tile: Tile,
+        layers: Int,
+        maxRes: Int,
+        action: (comp: Int, res: Int, precinct: Int, layer: Int) -> Boolean,
+    ) {
+        val comps = tile.comps
+        val (dx, dy) = minPrecinctStep(tile)
+        for (r in 0..maxRes) {
+            val cont =
+                forEachSpatialPoint(tile, dx, dy) { x, y ->
+                    for (c in comps.indices) {
+                        if (r > comps[c].cod.levels) continue
+                        val k = precinctAt(tile, c, r, x, y) ?: continue
+                        if (!forEachLayer(layers, c, r, k, action)) return@forEachSpatialPoint false
+                    }
+                    true
+                }
+            if (!cont) return
+        }
+    }
+
+    private inline fun forEachPacketPcrl(
+        tile: Tile,
+        layers: Int,
+        action: (comp: Int, res: Int, precinct: Int, layer: Int) -> Boolean,
+    ) {
+        val comps = tile.comps
+        val (dx, dy) = minPrecinctStep(tile)
+        forEachSpatialPoint(tile, dx, dy) { x, y ->
+            for (c in comps.indices) {
+                for (r in 0..comps[c].cod.levels) {
+                    val k = precinctAt(tile, c, r, x, y) ?: continue
+                    if (!forEachLayer(layers, c, r, k, action)) return@forEachSpatialPoint false
+                }
+            }
+            true
+        }
+    }
+
+    private inline fun forEachPacketCprl(
+        tile: Tile,
+        layers: Int,
+        action: (comp: Int, res: Int, precinct: Int, layer: Int) -> Boolean,
+    ) {
+        val comps = tile.comps
+        for (c in comps.indices) {
+            val (dx, dy) = minPrecinctStep(tile, c)
+            val cont =
+                forEachSpatialPoint(tile, dx, dy) { x, y ->
+                    for (r in 0..comps[c].cod.levels) {
+                        val k = precinctAt(tile, c, r, x, y) ?: continue
+                        if (!forEachLayer(layers, c, r, k, action)) return@forEachSpatialPoint false
+                    }
+                    true
+                }
+            if (!cont) return
         }
     }
 
@@ -966,6 +1054,25 @@ private class Codestream(
         return Segment(109)
     }
 
+    private fun appendPacketChunks(
+        itemSegs: ArrayList<Segment>,
+        itemLens: IntArray,
+        itemCount: Int,
+        startPos: Int,
+        end: Int,
+    ): Int {
+        var pos = startPos
+        for (idx in 0 until itemCount) {
+            val seg = itemSegs[idx]
+            val len = itemLens[idx]
+            if (pos + len > end) throw J2kException("Packet body runs past the end of the data")
+            seg.chunks += intArrayOf(pos, pos + len)
+            seg.length += len
+            pos += len
+        }
+        return pos
+    }
+
     /** Parse the packets of a tile out of its concatenated tile-parts. */
     private fun parsePackets(
         tile: Tile,
@@ -974,10 +1081,13 @@ private class Codestream(
         val cod = tile.header.cod!!
         var pos = 0
         val end = body.size
-        for (pk in packetOrder(tile)) {
-            if (pos >= end) break
-            val tc = tile.comps[pk.comp]
-            val res = tc.resolutions[pk.res]
+        val br = BitReader(body, 0, end)
+        val itemSegs = ArrayList<Segment>()
+        var itemLens = IntArray(64)
+        forEachPacket(tile) { comp, resIdx, precinct, layer ->
+            if (pos >= end) return@forEachPacket false
+            val tc = tile.comps[comp]
+            val res = tc.resolutions[resIdx]
             if (cod.sop &&
                 pos + 6 <= end &&
                 (body[pos].toInt() and 0xFF) == 0xFF &&
@@ -985,17 +1095,18 @@ private class Codestream(
             ) {
                 pos += 6
             }
-            val br = BitReader(body, pos, end)
-            val items = ArrayList<Triple<CodeBlock, Segment, Int>>() // block, segment, byte length
+            br.reset(pos)
+            itemSegs.clear()
+            var itemCount = 0
             if (br.bit() != 0) {
                 for (band in res.bands) {
-                    val pb = band.precincts.getOrNull(pk.precinct) ?: continue
+                    val pb = band.precincts.getOrNull(precinct) ?: continue
                     for ((n, cb) in pb.blocks.withIndex()) {
                         val cx = n % pb.ncx
                         val cy = n / pb.ncx
                         val included: Boolean
                         if (!cb.included) {
-                            included = pb.inclusion.decode(cx, cy, pk.layer + 1, br)
+                            included = pb.inclusion.decode(cx, cy, layer + 1, br)
                         } else {
                             included = br.bit() != 0
                         }
@@ -1027,7 +1138,9 @@ private class Codestream(
                             val bitsForLen = cb.lblock + floorLog2(n2)
                             val len = br.bits(bitsForLen)
                             seg.passes += n2
-                            items += Triple(cb, seg, len)
+                            itemSegs.add(seg)
+                            if (itemCount == itemLens.size) itemLens = itemLens.copyOf(itemLens.size * 2)
+                            itemLens[itemCount++] = len
                             newPasses -= n2
                             if (newPasses > 0) {
                                 seg = newSegment(cod, cb.segments.size, seg)
@@ -1046,12 +1159,8 @@ private class Codestream(
             ) {
                 pos += 2
             }
-            for ((_, seg, len) in items) {
-                if (pos + len > end) throw J2kException("Packet body runs past the end of the data")
-                seg.chunks += intArrayOf(pos, pos + len)
-                seg.length += len
-                pos += len
-            }
+            pos = appendPacketChunks(itemSegs, itemLens, itemCount, pos, end)
+            true
         }
     }
 
@@ -1081,15 +1190,19 @@ private class Codestream(
         var passIndex = 0 // 0 is the first (cleanup) pass
         for (seg in cb.segments) {
             if (seg.passes == 0) continue
-            // Concatenate this segment's bytes.
-            val buf = ByteArray(seg.length)
-            var o = 0
-            for (ch in seg.chunks) {
-                body.copyInto(buf, o, ch[0], ch[1])
-                o += ch[1] - ch[0]
-            }
             val isRaw = cod.bypass && passIndex >= 10 && ((passIndex + 2) % 3) != 2
-            if (isRaw) dec.initRaw(buf, 0, buf.size) else dec.initMq(buf, 0, buf.size)
+            if (seg.chunks.size == 1) {
+                val ch = seg.chunks[0]
+                if (isRaw) dec.initRaw(body, ch[0], ch[1]) else dec.initMq(body, ch[0], ch[1])
+            } else {
+                if (segBuf.size < seg.length) segBuf = ByteArray(seg.length)
+                var o = 0
+                for (ch in seg.chunks) {
+                    body.copyInto(segBuf, o, ch[0], ch[1])
+                    o += ch[1] - ch[0]
+                }
+                if (isRaw) dec.initRaw(segBuf, 0, seg.length) else dec.initMq(segBuf, 0, seg.length)
+            }
             for (k in 0 until seg.passes) {
                 val type = (passIndex + 2) % 3 // pass 0 -> 2 (cleanup), then 0, 1, 2, ...
                 dec.runPass(type)
@@ -1170,10 +1283,7 @@ private class Codestream(
                             }
                         }
                     }
-                if (nothingDecoded) {
-                    // nothing decoded: fail
-                    throw e
-                }
+                if (nothingDecoded) throw e
             }
 
             val planes = Array(csiz) { c -> reconstructComponent(tile, c, body, d) }
@@ -1199,6 +1309,13 @@ private class Codestream(
         val tc = tile.comps[c]
         val nl = tc.cod.levels
         val top = nl - min(discard, nl)
+        if (top > 0) {
+            val topRes = tc.resolutions[top]
+            val topW = max(topRes.x1 - topRes.x0, 0)
+            val topH = max(topRes.y1 - topRes.y0, 0)
+            val needed = max(topW + 16, min(topW, DWT_STRIP) * (topH + 16))
+            if (dwtScratch.size < needed) dwtScratch = FloatArray(needed)
+        }
         var ll: FloatArray? = null
         var llW = 0
         var llH = 0
@@ -1297,17 +1414,35 @@ private class Codestream(
         reversible: Boolean,
     ) {
         if (w <= 0 || h <= 0) return
-        val rowBuf = FloatArray(w + 16)
+        val scratch = dwtScratch
         for (y in 0 until h) {
-            a.copyInto(rowBuf, 8, y * w, y * w + w)
-            filter1d(rowBuf, 8, w, u0, reversible)
-            rowBuf.copyInto(a, y * w, 8, 8 + w)
+            val rowStart = y * w
+            a.copyInto(scratch, 8, rowStart, rowStart + w)
+            filter1d(scratch, 8, w, u0, reversible)
+            scratch.copyInto(a, rowStart, 8, 8 + w)
         }
-        val colBuf = FloatArray(h + 16)
-        for (x in 0 until w) {
-            for (y in 0 until h) colBuf[8 + y] = a[y * w + x]
-            filter1d(colBuf, 8, h, v0, reversible)
-            for (y in 0 until h) a[y * w + x] = colBuf[8 + y]
+        val colStride = h + 16
+        var x0 = 0
+        while (x0 < w) {
+            val sw = min(DWT_STRIP, w - x0)
+            for (y in 0 until h) {
+                val rowBase = y * w + x0
+                val dstOff = 8 + y
+                for (k in 0 until sw) {
+                    scratch[k * colStride + dstOff] = a[rowBase + k]
+                }
+            }
+            for (k in 0 until sw) {
+                filter1d(scratch, k * colStride + 8, h, v0, reversible)
+            }
+            for (y in 0 until h) {
+                val rowBase = y * w + x0
+                val srcOff = 8 + y
+                for (k in 0 until sw) {
+                    a[rowBase + k] = scratch[k * colStride + srcOff]
+                }
+            }
+            x0 += sw
         }
     }
 
@@ -1319,9 +1454,7 @@ private class Codestream(
         reversible: Boolean,
     ) {
         if (n == 1) {
-            if (i0 and 1 != 0) {
-                x[off] = if (reversible) (x[off].toInt() shr 1).toFloat() else x[off] / 2f
-            }
+            if (i0 and 1 != 0) x[off] = if (reversible) (x[off].toInt() shr 1).toFloat() else x[off] / 2f
             return
         }
         // Symmetric extension by 4 on each side.
@@ -1330,38 +1463,219 @@ private class Codestream(
             x[off + n - 1 + k] = x[off + mirror(n - 1 + k, n)]
         }
         val even = i0 and 1 // local index of the first even-global sample
-
-        fun lo(i: Int) = ((i - even) and 1) == 0 // true for even-global positions
+        val odd = even xor 1
         if (reversible) {
-            var i = -1
-            while (i <=
-                n
-            ) {
-                if (lo(i)) x[off + i] -= ((x[off + i - 1] + x[off + i + 1] + 2f).toInt() shr 2).toFloat()
-                i++
+            val end0 = off + n
+            var i = off - even
+            while (i <= end0) {
+                x[i] -= ((x[i - 1] + x[i + 1] + 2f).toInt() shr 2).toFloat()
+                i += 2
             }
-            i = 0
-            while (i < n) {
-                if (!lo(i)) x[off + i] += ((x[off + i - 1] + x[off + i + 1]).toInt() shr 1).toFloat()
-                i++
+            i = off + odd
+            while (i < end0) {
+                x[i] += ((x[i - 1] + x[i + 1]).toInt() shr 1).toFloat()
+                i += 2
             }
         } else {
-            val alpha = -1.586134342059924f
-            val beta = -0.052980118572961f
-            val gamma = 0.882911075530934f
-            val delta = 0.443506852043971f
-            val kk = 1.230174104914001f
-            val ik = 1f / kk
-            for (i in -3 until n + 3) if (lo(i)) x[off + i] *= kk
-            for (i in -2 until n + 2) if (!lo(i)) x[off + i] *= ik
-            for (i in -3 until n + 3) if (lo(i)) x[off + i] -= delta * (x[off + i - 1] + x[off + i + 1])
-            for (i in -2 until n + 2) if (!lo(i)) x[off + i] -= gamma * (x[off + i - 1] + x[off + i + 1])
-            for (i in -1 until n + 1) if (lo(i)) x[off + i] -= beta * (x[off + i - 1] + x[off + i + 1])
-            for (i in 0 until n) if (!lo(i)) x[off + i] -= alpha * (x[off + i - 1] + x[off + i + 1])
+            filter1dIrreversible(x, off, n, even, odd)
+        }
+    }
+
+    private fun filter1dIrreversible(
+        x: FloatArray,
+        off: Int,
+        n: Int,
+        even: Int,
+        odd: Int,
+    ) {
+        val startLo3 = off - 2 - even
+        val end3 = off + n + 3
+        val startHi2 = off - 2 + odd
+        val end2 = off + n + 2
+        var i = startLo3
+        while (i < end3) {
+            x[i] *= DWT_97_K
+            i += 2
+        }
+        i = startHi2
+        while (i < end2) {
+            x[i] *= DWT_97_INV_K
+            i += 2
+        }
+        i = startLo3
+        while (i < end3) {
+            x[i] -= DWT_97_DELTA * (x[i - 1] + x[i + 1])
+            i += 2
+        }
+        i = startHi2
+        while (i < end2) {
+            x[i] -= DWT_97_GAMMA * (x[i - 1] + x[i + 1])
+            i += 2
+        }
+        i = off - even
+        val end1 = off + n + 1
+        while (i < end1) {
+            x[i] -= DWT_97_BETA * (x[i - 1] + x[i + 1])
+            i += 2
+        }
+        i = off + odd
+        val end0 = off + n
+        while (i < end0) {
+            x[i] -= DWT_97_ALPHA * (x[i - 1] + x[i + 1])
+            i += 2
         }
     }
 
     // ---- component transform, level shift, output ----------------------------------------------------
+
+    private fun clampU8(v: Float): Byte {
+        val s = v + U8_LEVEL_SHIFT
+        return when {
+            s <= 0f -> 0
+            s >= U8_MAX -> (-1).toByte()
+            else -> s.toInt().toByte()
+        }
+    }
+
+    private fun canUseFastU8Tile(
+        planes: Array<Plane>,
+        out: ByteArray,
+        outW: Int,
+        ox0: Int,
+        oy0: Int,
+    ): Boolean {
+        val csiz = siz.csiz
+        val p0 = planes[0]
+        val dx = p0.x0 - ox0
+        val dy = p0.y0 - oy0
+        val outH = if (outW > 0) out.size / (outW * csiz) else 0
+        var ok = dx >= 0 && dy >= 0 && dx + p0.w <= outW && dy + p0.h <= outH
+        var c = 0
+        while (ok && c < csiz) {
+            val pl = planes[c]
+            ok =
+                siz.precision[c] == 8 &&
+                !siz.signed[c] &&
+                pl.x0 == p0.x0 &&
+                pl.y0 == p0.y0 &&
+                pl.w == p0.w &&
+                pl.h == p0.h
+            c++
+        }
+        return ok
+    }
+
+    private fun writeTileFastU8Gray(
+        p0: Plane,
+        out: ByteArray,
+        outW: Int,
+        dx: Int,
+        dy: Int,
+    ) {
+        val w = p0.w
+        val v0 = p0.v
+        for (y in 0 until p0.h) {
+            var src = y * w
+            val endSrc = src + w
+            var dst = (y + dy) * outW + dx
+            while (src < endSrc) {
+                out[dst++] = clampU8(v0[src++])
+            }
+        }
+    }
+
+    private fun writeTileFastU8GrayAlpha(
+        planes: Array<Plane>,
+        out: ByteArray,
+        outW: Int,
+        dx: Int,
+        dy: Int,
+    ) {
+        val p0 = planes[0]
+        val w = p0.w
+        val v0 = p0.v
+        val v1 = planes[1].v
+        for (y in 0 until p0.h) {
+            var src = y * w
+            val endSrc = src + w
+            var dst = ((y + dy) * outW + dx) * 2
+            while (src < endSrc) {
+                out[dst] = clampU8(v0[src])
+                out[dst + 1] = clampU8(v1[src])
+                src++
+                dst += 2
+            }
+        }
+    }
+
+    private fun writeTileFastU8Rgb(
+        planes: Array<Plane>,
+        out: ByteArray,
+        outW: Int,
+        dx: Int,
+        dy: Int,
+    ) {
+        val p0 = planes[0]
+        val w = p0.w
+        val v0 = p0.v
+        val v1 = planes[1].v
+        val v2 = planes[2].v
+        for (y in 0 until p0.h) {
+            var src = y * w
+            val endSrc = src + w
+            var dst = ((y + dy) * outW + dx) * 3
+            while (src < endSrc) {
+                out[dst] = clampU8(v0[src])
+                out[dst + 1] = clampU8(v1[src])
+                out[dst + 2] = clampU8(v2[src])
+                src++
+                dst += 3
+            }
+        }
+    }
+
+    private fun writeTileFastU8Rgba(
+        planes: Array<Plane>,
+        out: ByteArray,
+        outW: Int,
+        dx: Int,
+        dy: Int,
+    ) {
+        val p0 = planes[0]
+        val w = p0.w
+        val v0 = p0.v
+        val v1 = planes[1].v
+        val v2 = planes[2].v
+        val v3 = planes[3].v
+        for (y in 0 until p0.h) {
+            var src = y * w
+            val endSrc = src + w
+            var dst = ((y + dy) * outW + dx) * 4
+            while (src < endSrc) {
+                out[dst] = clampU8(v0[src])
+                out[dst + 1] = clampU8(v1[src])
+                out[dst + 2] = clampU8(v2[src])
+                out[dst + 3] = clampU8(v3[src])
+                src++
+                dst += 4
+            }
+        }
+    }
+
+    private fun writeTileFastU8(
+        planes: Array<Plane>,
+        out: ByteArray,
+        outW: Int,
+        dx: Int,
+        dy: Int,
+    ) {
+        when (siz.csiz) {
+            1 -> writeTileFastU8Gray(planes[0], out, outW, dx, dy)
+            2 -> writeTileFastU8GrayAlpha(planes, out, outW, dx, dy)
+            3 -> writeTileFastU8Rgb(planes, out, outW, dx, dy)
+            4 -> writeTileFastU8Rgba(planes, out, outW, dx, dy)
+        }
+    }
 
     private fun writeTile(
         tile: Tile,
@@ -1397,6 +1711,10 @@ private class Codestream(
                     y2[i] = a + 1.772f * b
                 }
             }
+        }
+        if (canUseFastU8Tile(planes, out, outW, ox0, oy0)) {
+            writeTileFastU8(planes, out, outW, p0.x0 - ox0, p0.y0 - oy0)
+            return
         }
         for (c in 0 until csiz) {
             val pl = planes[c]

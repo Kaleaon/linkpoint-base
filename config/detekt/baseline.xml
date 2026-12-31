@@ -14,6 +14,7 @@
     <ID>ComplexCondition:J2kDecoder.kt$Codestream$cod.sop &amp;&amp; pos + 6 &lt;= end &amp;&amp; (body[pos].toInt() and 0xFF) == 0xFF &amp;&amp; (body[pos + 1].toInt() and 0xFF) == 0x91</ID>
     <ID>ComplexCondition:J2kDecoder.kt$Codestream$prcx &lt; 0 || prcy &lt; 0 || prcx &gt;= res.pw || prcy &gt;= res.ph</ID>
     <ID>ComplexCondition:J2kDecoder.kt$Codestream$px &lt; 0 || py &lt; 0 || px &gt;= res.pw || py &gt;= res.ph</ID>
+    <ID>ComplexCondition:J2kDecoder.kt$Codestream$siz.xsiz &lt;= siz.xosiz || siz.ysiz &lt;= siz.yosiz || siz.xtsiz &lt;= 0 || siz.ytsiz &lt;= 0</ID>
     <ID>ComplexCondition:MacroDsl.kt$MacroParser$c == '\\' &amp;&amp; i + 1 &lt; line.length &amp;&amp; (line[i + 1] == '"' || line[i + 1] == '\\')</ID>
     <ID>ComplexCondition:NotecardParser.kt$NotecardParser$bytes.size &gt;= 3 &amp;&amp; bytes[0] == 0xEF.toByte() &amp;&amp; bytes[1] == 0xBB.toByte() &amp;&amp; bytes[2] == 0xBF.toByte()</ID>
     <ID>ComplexCondition:RenderMode.kt$isVisible &amp;&amp; (!inputs.isSelf || visuallyMuted) &amp;&amp; !isUiAvatar &amp;&amp; (limit.second || visuallyMuted) &amp;&amp; !needsAnimUpdate</ID>
@@ -88,13 +89,7 @@
     <ID>CyclomaticComplexMethod:HttpCFNetwork.kt$CFNetworkHttp$private fun executeSingleRequest( url: String, method: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, maxResponseBytes: Int, ): Pair&lt;HttpResponse, String?&gt;</ID>
     <ID>CyclomaticComplexMethod:HttpCurl.kt$CurlHttp$override suspend fun execute( method: String, url: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, timeoutMs: Int, maxResponseBytes: Int, ): HttpResponse</ID>
     <ID>CyclomaticComplexMethod:HttpWinHttp.kt$WinHttpClient$override suspend fun execute( method: String, url: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, timeoutMs: Int, maxResponseBytes: Int, ): HttpResponse</ID>
-    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun buildPrecincts( res: Resolution, band: Band, cod: Cod, )</ID>
-    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun filter1d( x: FloatArray, off: Int, n: Int, i0: Int, reversible: Boolean, )</ID>
-    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun parseMarkers( start: Int, end: Int, )</ID>
-    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun parsePackets( tile: Tile, body: ByteArray, )</ID>
-    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun writeTile( tile: Tile, planes: Array&lt;Plane&gt;, out: ByteArray, outW: Int, ox0: Int, oy0: Int, )</ID>
     <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun decodeBlock( cb: CodeBlock, band: Band, cod: Cod, body: ByteArray, precision: Int, out: FloatArray, outStride: Int, isLL: Boolean, xo: Int, yo: Int, interleaveX0: Int, interleaveY0: Int, )</ID>
-    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun packetOrder(tile: Tile): Sequence&lt;Packet&gt;</ID>
     <ID>CyclomaticComplexMethod:J2kEntropy.kt$BlockDecoder$fun cleanup()</ID>
     <ID>CyclomaticComplexMethod:J2kEntropy.kt$BlockDecoder$private fun zcContext(i: Int, y: Int): Int</ID>
     <ID>CyclomaticComplexMethod:JoinFlow.kt$JoinFlow$fun parse(url: String): JoinAction?</ID>
@@ -108,7 +103,7 @@
     <ID>CyclomaticComplexMethod:Llsd.kt$Llsd$private fun parseElement(e: XmlLite.Element): Any?</ID>
     <ID>CyclomaticComplexMethod:Llsd.kt$Llsd$private fun write(sb: StringBuilder, v: Any?)</ID>
     <ID>CyclomaticComplexMethod:LlsdBinary.kt$LlsdNotation$private fun value(): Any?</ID>
-    <ID>CyclomaticComplexMethod:Login.kt$LoginClient$fun parseResult(m: Map&lt;String, Any?&gt;, language: String = "en"): LoginResult</ID>
+    <ID>CyclomaticComplexMethod:Login.kt$LoginClient$fun parseResult( m: Map&lt;String, Any?&gt;, language: String = "en", ): LoginResult</ID>
     <ID>CyclomaticComplexMethod:Login.kt$LoginClient$private fun parseHttpUrl(url: String): ParsedHttpUrl?</ID>
     <ID>CyclomaticComplexMethod:MacroDsl.kt$MacroParser$private fun parseCommand(tokens: List&lt;Token&gt;, lineNo: Int, errors: MutableList&lt;MacroError&gt;): MacroCommand?</ID>
     <ID>CyclomaticComplexMethod:MacroDsl.kt$MacroParser$private fun tokenize(line: String, lineNo: Int, errors: MutableList&lt;MacroError&gt;): List&lt;Token&gt;?</ID>
@@ -207,10 +202,6 @@
     <ID>LongMethod:HttpWinHttp.kt$WinHttpClient$override suspend fun execute( method: String, url: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, timeoutMs: Int, maxResponseBytes: Int, ): HttpResponse</ID>
     <ID>LongMethod:InventorySessionTest.kt$InventorySessionTest$@Test fun largeFolderFetchAndChildrenLookupBenchmark()</ID>
     <ID>LongMethod:InventoryVerbsTest.kt$InventoryVerbsTest$@Test fun taskInventoryParserExtractsItemsPermissionsAndPipes()</ID>
-    <ID>LongMethod:J2kDecoder.kt$Codestream$private fun packetOrder(tile: Tile): Sequence&lt;Packet&gt;</ID>
-    <ID>LongMethod:J2kDecoder.kt$Codestream$private fun decodeBlock( cb: CodeBlock, band: Band, cod: Cod, body: ByteArray, precision: Int, out: FloatArray, outStride: Int, isLL: Boolean, xo: Int, yo: Int, interleaveX0: Int, interleaveY0: Int, )</ID>
-    <ID>LongMethod:J2kDecoder.kt$Codestream$private fun parseMarkers( start: Int, end: Int, )</ID>
-    <ID>LongMethod:J2kDecoder.kt$Codestream$private fun parsePackets( tile: Tile, body: ByteArray, )</ID>
     <ID>LongMethod:LlmMesh.kt$LlmMesh$fun parse(bytes: ByteArray): AvatarBaseMesh?</ID>
     <ID>LongMethod:MessageRule.kt$MessageRuleEngine$fun isSafeRegex(pattern: String): Boolean</ID>
     <ID>LongMethod:Messages.kt$Messages$private fun parseOrThrow(id: Int, body: ByteArray): Incoming</ID>
@@ -280,16 +271,11 @@
     <ID>LongParameterList:InventoryRepository.kt$InventoryRepository$( folderId: Uuid, name: String, description: String, assetType: Int, invType: Int, nextOwnerMask: Int, wearableType: Int = 0, )</ID>
     <ID>LongParameterList:J2kDecoder.kt$Cod$( val precincts: Boolean, val sop: Boolean, val eph: Boolean, val progression: Int, val layers: Int, val mct: Int, val levels: Int, val xcb: Int, val ycb: Int, val style: Int, val reversible: Boolean, val ppx: IntArray, val ppy: IntArray, )</ID>
     <ID>LongParameterList:J2kDecoder.kt$Codestream$( cb: CodeBlock, band: Band, cod: Cod, body: ByteArray, precision: Int, out: FloatArray, outStride: Int, isLL: Boolean, xo: Int, yo: Int, interleaveX0: Int, interleaveY0: Int, )</ID>
-    <ID>LongParameterList:J2kDecoder.kt$Codestream$( a: FloatArray, w: Int, h: Int, u0: Int, v0: Int, reversible: Boolean, )</ID>
-    <ID>LongParameterList:J2kDecoder.kt$Codestream$( p: Int, end: Int, precincts: Boolean, sop: Boolean, eph: Boolean, prog: Int, layers: Int, mct: Int, )</ID>
-    <ID>LongParameterList:J2kDecoder.kt$Codestream$( tc: TileComponent, band: Band, res: Resolution, body: ByteArray, precision: Int, out: FloatArray, stride: Int, xo: Int, yo: Int, interleaveX0: Int = 0, interleaveY0: Int = 0, )</ID>
-    <ID>LongParameterList:J2kDecoder.kt$Codestream$( tile: Tile, planes: Array&lt;Plane&gt;, out: ByteArray, outW: Int, ox0: Int, oy0: Int, )</ID>
-    <ID>LongParameterList:J2kDecoder.kt$Resolution$( val level: Int, val x0: Int, val y0: Int, val x1: Int, val y1: Int, val ppx: Int, val ppy: Int, )</ID>
     <ID>LongParameterList:J2kDecoder.kt$Siz$( val xsiz: Int, val ysiz: Int, val xosiz: Int, val yosiz: Int, val xtsiz: Int, val ytsiz: Int, val xtosiz: Int, val ytosiz: Int, val precision: IntArray, val signed: BooleanArray, val xr: IntArray, val yr: IntArray, )</ID>
     <ID>LongParameterList:J2kDecoderTest.kt$J2kDecoderTest$( w: Int, h: Int, precincts: Boolean = false, levels: Int = 0, ppx: Int = 15, ppy: Int = 15, psot: Int = 0, includeCodQcd: Boolean = true, includeSodEoc: Boolean = true, )</ID>
     <ID>LongParameterList:J2kEntropy.kt$BlockDecoder$(w: Int, h: Int, orient: Int, vsc: Boolean, reset: Boolean, segSym: Boolean)</ID>
     <ID>LongParameterList:KeyframeMotionTest.kt$KeyframeMotionTest$( version: Int = 1, subVersion: Int = 0, basePriority: Int = 3, duration: Float = 2f, emote: String = "", loopIn: Float = 0f, loopOut: Float = 2f, loop: Int = 1, easeIn: Float = 0.25f, easeOut: Float = 0.25f, handPose: Int = 0, joints: List&lt;JointInput&gt; = listOf(JointInput("mPelvis")), jointCountOverride: Int? = null, constraintCount: Int = 0, tail: (B) -&gt; Unit = {}, )</ID>
-    <ID>LongParameterList:Login.kt$LoginFailure$( val reason: String, val code: String, val mfaRequired: Boolean, override val message: String, val gridMessage: String? = null, val localized: LocalizedMessage = LocalizedMessage(StringKeys.LOGIN_ERROR_FAILED), val diagnostic: String? = gridMessage, )</ID>
+    <ID>LongParameterList:Login.kt$LoginFailure$( val reason: String, val code: String, val mfaRequired: Boolean, override val message: String, val gridMessage: String? = null, val localized: LocalizedMessage = LocalizedMessage(StringKeys.LOGIN_ERROR_FAILED), val diagnostic: String? = gridMessage, /** True when the grid refused login with `reason = "tos"` until Terms of Service are accepted. */ val tosRequired: Boolean = false, /** True when the grid refused login with `reason = "critical"` until a critical notice is acknowledged. */ val criticalRequired: Boolean = false, /** * Validated `https://` notice URL returned by the grid (for example on `"tos"` or * `"critical"` refusals), or null. */ val noticeUrl: String? = null, )</ID>
     <ID>LongParameterList:MeshFace.kt$MeshFace$( val faceIndex: Int, val positions: FloatArray, val normals: FloatArray, val uvs: FloatArray, val indices: IntArray, /** Rigged meshes only: four joint indices per vertex (into [MeshSkin.jointNames]); unused slots are 0 with weight 0. */ val skinJoints: IntArray? = null, /** Rigged meshes only: four weights per vertex, normalised to sum to 1 (all zero for a vertex with no influence). */ val skinWeights: FloatArray? = null, )</ID>
     <ID>LongParameterList:Messages.kt$Messages$( agentId: Uuid, isTrial: Boolean, textureEntry: ByteArray, visualParams: List&lt;Int&gt;, appearanceVersion: Int, cofVersion: Int, hover: FloatArray?, attachments: List&lt;Pair&lt;Uuid, Int&gt;&gt;, )</ID>
     <ID>LongParameterList:Messages.kt$Messages$( agentId: Uuid, sessionId: Uuid, compoundId: Uuid, totalObjects: Int, firstDetachAll: Boolean, items: List&lt;RezAttachment&gt;, )</ID>
@@ -1558,12 +1544,9 @@
     <ID>MagicNumber:J2kDecoder.kt$Cod$32</ID>
     <ID>MagicNumber:J2kDecoder.kt$Cod$4</ID>
     <ID>MagicNumber:J2kDecoder.kt$Cod$8</ID>
-    <ID>MagicNumber:J2kDecoder.kt$Codestream$0.052980118572961f</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$0.34413f</ID>
-    <ID>MagicNumber:J2kDecoder.kt$Codestream$0.443506852043971f</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$0.5</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$0.71414f</ID>
-    <ID>MagicNumber:J2kDecoder.kt$Codestream$0.882911075530934f</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$0x6A703263</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$0x7F</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$0x7FF</ID>
@@ -1585,24 +1568,28 @@
     <ID>MagicNumber:J2kDecoder.kt$Codestream$0xFF93</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$0xFFD9</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$0xFFFFFFFFL</ID>
-    <ID>MagicNumber:J2kDecoder.kt$Codestream$1.230174104914001f</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$1.402f</ID>
-    <ID>MagicNumber:J2kDecoder.kt$Codestream$1.586134342059924f</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$1.772f</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$10</ID>
+    <ID>MagicNumber:J2kDecoder.kt$Codestream$1024</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$109</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$11</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$12</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$127</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$128f</ID>
+    <ID>MagicNumber:J2kDecoder.kt$Codestream$14</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$15</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$16</ID>
-    <ID>MagicNumber:J2kDecoder.kt$Codestream$2</ID>
+    <ID>MagicNumber:J2kDecoder.kt$Codestream$16L</ID>
+    <ID>MagicNumber:J2kDecoder.kt$Codestream$18</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$2048.0</ID>
+    <ID>MagicNumber:J2kDecoder.kt$Codestream$22</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$255</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$255f</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$257</ID>
+    <ID>MagicNumber:J2kDecoder.kt$Codestream$26</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$3</ID>
+    <ID>MagicNumber:J2kDecoder.kt$Codestream$30</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$31</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$32</ID>
     <ID>MagicNumber:J2kDecoder.kt$Codestream$34</ID>
@@ -5902,11 +5889,6 @@
     <ID>NestedBlockDepth:HttpCFNetwork.kt$CFNetworkHttp$private fun executeSingleRequest( url: String, method: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, maxResponseBytes: Int, ): Pair&lt;HttpResponse, String?&gt;</ID>
     <ID>NestedBlockDepth:InventoryOrphans.kt$InventoryOrphans$private fun isInCycleMemoized( startId: Uuid, folders: Map&lt;Uuid, InventoryFolder&gt;, state: HashMap&lt;Uuid, Int&gt;, ): Boolean</ID>
     <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun buildComponent(tc: TileComponent)</ID>
-    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun parseMarkers( start: Int, end: Int, )</ID>
-    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun parsePackets( tile: Tile, body: ByteArray, )</ID>
-    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun reconstructComponent( tile: Tile, c: Int, body: ByteArray, discard: Int, ): Plane</ID>
-    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun writeTile( tile: Tile, planes: Array&lt;Plane&gt;, out: ByteArray, outW: Int, ox0: Int, oy0: Int, )</ID>
-    <ID>NestedBlockDepth:TextureData.kt$TextureOps$fun mipChain( base: ByteArray, w: Int, h: Int, ): List&lt;ByteArray&gt;</ID>
     <ID>NestedBlockDepth:J2kEntropy.kt$BlockDecoder$fun cleanup()</ID>
     <ID>NestedBlockDepth:J2kEntropy.kt$BlockDecoder$fun magnitudeRefinement()</ID>
     <ID>NestedBlockDepth:J2kEntropy.kt$BlockDecoder$fun significancePropagation()</ID>
@@ -5924,6 +5906,7 @@
     <ID>NestedBlockDepth:Sculpt.kt$Sculpt$fun build(image: J2kImage, sculptType: Int): MeshFace</ID>
     <ID>NestedBlockDepth:SkinningBounds.kt$SkinningBounds$fun jointExtents(faces: List&lt;MeshFace&gt;, rig: RigBinding): List&lt;Aabb?&gt;</ID>
     <ID>NestedBlockDepth:TextureData.kt$J2kHeader$fun size(b: ByteArray): Pair&lt;Int, Int&gt;?</ID>
+    <ID>NestedBlockDepth:TextureData.kt$TextureOps$fun mipChain( base: ByteArray, w: Int, h: Int, ): List&lt;ByteArray&gt;</ID>
     <ID>NestedBlockDepth:UrlConnectionHttpKeepAliveTest.kt$UrlConnectionHttpKeepAliveTest.KeepAliveLoopbackServer$private fun serve(socket: Socket)</ID>
     <ID>NestedBlockDepth:ViewerSession.kt$ViewerSession$private fun applyFetchReply(groups: List&lt;FetchedFolderGroup&gt;, lostOnly: Boolean)</ID>
     <ID>NestedBlockDepth:ViewerSession.kt$ViewerSession$private fun onInstantMessage(m: Incoming.InstantMessage)</ID>
@@ -6050,8 +6033,6 @@
     <ID>ReturnCount:InventoryOrphans.kt$InventoryOrphans$private fun isInCycle(folder: InventoryFolder, folders: Map&lt;Uuid, InventoryFolder&gt;): Boolean</ID>
     <ID>ReturnCount:InventoryOrphans.kt$InventoryOrphans$private fun isInCycleMemoized( startId: Uuid, folders: Map&lt;Uuid, InventoryFolder&gt;, state: HashMap&lt;Uuid, Int&gt;, ): Boolean</ID>
     <ID>ReturnCount:InventorySessionTest.kt$InventorySessionTest.ScriptedSocket$override fun receive(buffer: ByteArray): ReceivedDatagram?</ID>
-    <ID>ReturnCount:J2kDecoder.kt$Codestream$private fun newSegment( cod: Cod, index: Int, previous: Segment?, ): Segment</ID>
-    <ID>ReturnCount:J2kDecoder.kt$Codestream$private fun precinctAt( tile: Tile, c: Int, r: Int, x: Int, y: Int, ): Int?</ID>
     <ID>ReturnCount:J2kDecoder.kt$Codestream$private fun readPasses(b: BitReader): Int</ID>
     <ID>ReturnCount:JoinFlow.kt$JoinFlow$fun parse(url: String): JoinAction?</ID>
     <ID>ReturnCount:JoinFlow.kt$JoinFlow$private fun unescape(segment: String): String?</ID>
@@ -6070,7 +6051,7 @@
     <ID>ReturnCount:LlmMesh.kt$LlmMesh.Reader$fun vec3(): Vec3?</ID>
     <ID>ReturnCount:LocaleApple.kt$public actual fun systemLanguage(): String</ID>
     <ID>ReturnCount:LocaleNative.kt$@OptIn(ExperimentalForeignApi::class) internal fun systemLanguageFromPosixEnv(): String</ID>
-    <ID>ReturnCount:Login.kt$LoginClient$fun normalizeStart(start: String, language: String = "en"): String</ID>
+    <ID>ReturnCount:Login.kt$LoginClient$fun normalizeStart( start: String, language: String = "en", ): String</ID>
     <ID>ReturnCount:Login.kt$LoginClient$private fun hostOf(url: String): String?</ID>
     <ID>ReturnCount:Login.kt$LoginClient$private fun parseHttpUrl(url: String): ParsedHttpUrl?</ID>
     <ID>ReturnCount:MacroDsl.kt$MacroParser$private fun parseCallback(tokens: List&lt;Token&gt;, lineNo: Int, errors: MutableList&lt;MacroError&gt;, source: MacroSource): MacroCallback?</ID>
@@ -6231,12 +6212,11 @@
     <ID>ThrowsCount:GltfMaterial.kt$fun parseOverridePayload(data: ByteArray): MaterialOverridePayload</ID>
     <ID>ThrowsCount:HttpCFNetwork.kt$CFNetworkHttp$private fun executeSingleRequest( url: String, method: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, maxResponseBytes: Int, ): Pair&lt;HttpResponse, String?&gt;</ID>
     <ID>ThrowsCount:J2kDecoder.kt$Codestream$private fun locateCodestream(): Pair&lt;Int, Int&gt;</ID>
-    <ID>ThrowsCount:J2kDecoder.kt$Codestream$private fun parseMarkers( start: Int, end: Int, )</ID>
     <ID>ThrowsCount:J2kDecoder.kt$Codestream$private fun parseSiz(p: Int)</ID>
     <ID>ThrowsCount:J2kDecoder.kt$Codestream$private fun render(discard: Int): J2kImage</ID>
     <ID>ThrowsCount:KeyframeMotion.kt$KeyframeMotion.Reader$private fun readJoint(duration: Float, oldVersion: Boolean, allowInvalidJoints: Boolean): JointMotion</ID>
     <ID>ThrowsCount:LlMesh.kt$LlMesh$fun decode(asset: ByteArray, preferred: String? = null): Decoded</ID>
-    <ID>ThrowsCount:Login.kt$LoginClient$suspend fun login(http: Http, req: LoginRequest, language: String = "en"): LoginResult</ID>
+    <ID>ThrowsCount:Login.kt$LoginClient$suspend fun login( http: Http, req: LoginRequest, language: String = "en", ): LoginResult</ID>
     <ID>ThrowsCount:ViewerSession.kt$ViewerSession$suspend fun saveNotecardText(itemId: Uuid, bodyText: String): Uuid</ID>
     <ID>ThrowsCount:ViewerSession.kt$ViewerSession$suspend fun teleport(regionName: String, x: Float = 128f, y: Float = 128f, z: Float = 30f)</ID>
     <ID>ThrowsCount:VoiceSession.kt$VoiceChannelSession$suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true, availability: VoiceAvailability)</ID>
@@ -6496,5 +6476,25 @@
     <ID>WildcardImport:VoiceSignalingTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:WireTest.kt$import app.linkpoint.core.net.*</ID>
     <ID>WildcardImport:WireTest.kt$import org.junit.Assert.*</ID>
+    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun buildPrecincts( res: Resolution, band: Band, cod: Cod, )</ID>
+    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun parseMarkers( start: Int, end: Int, )</ID>
+    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun parsePackets( tile: Tile, body: ByteArray, )</ID>
+    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun reconstructComponent( tile: Tile, c: Int, body: ByteArray, discard: Int, ): Plane</ID>
+    <ID>CyclomaticComplexMethod:J2kDecoder.kt$Codestream$private fun writeTile( tile: Tile, planes: Array&lt;Plane&gt;, out: ByteArray, outW: Int, ox0: Int, oy0: Int, )</ID>
+    <ID>LongMethod:J2kDecoder.kt$Codestream$private fun decodeBlock( cb: CodeBlock, band: Band, cod: Cod, body: ByteArray, precision: Int, out: FloatArray, outStride: Int, isLL: Boolean, xo: Int, yo: Int, interleaveX0: Int, interleaveY0: Int, )</ID>
+    <ID>LongMethod:J2kDecoder.kt$Codestream$private fun parseMarkers( start: Int, end: Int, )</ID>
+    <ID>LongMethod:J2kDecoder.kt$Codestream$private fun parsePackets( tile: Tile, body: ByteArray, )</ID>
+    <ID>LongMethod:J2kDecoder.kt$Codestream$private fun reconstructComponent( tile: Tile, c: Int, body: ByteArray, discard: Int, ): Plane</ID>
+    <ID>LongParameterList:J2kDecoder.kt$Codestream$( a: FloatArray, w: Int, h: Int, u0: Int, v0: Int, reversible: Boolean, )</ID>
+    <ID>LongParameterList:J2kDecoder.kt$Codestream$( p: Int, end: Int, precincts: Boolean, sop: Boolean, eph: Boolean, prog: Int, layers: Int, mct: Int, )</ID>
+    <ID>LongParameterList:J2kDecoder.kt$Codestream$( tc: TileComponent, band: Band, res: Resolution, body: ByteArray, precision: Int, out: FloatArray, stride: Int, xo: Int, yo: Int, interleaveX0: Int = 0, interleaveY0: Int = 0, )</ID>
+    <ID>LongParameterList:J2kDecoder.kt$Codestream$( tile: Tile, planes: Array&lt;Plane&gt;, out: ByteArray, outW: Int, ox0: Int, oy0: Int, )</ID>
+    <ID>LongParameterList:J2kDecoder.kt$Resolution$( val level: Int, val x0: Int, val y0: Int, val x1: Int, val y1: Int, val ppx: Int, val ppy: Int, )</ID>
+    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun parseMarkers( start: Int, end: Int, )</ID>
+    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun reconstructComponent( tile: Tile, c: Int, body: ByteArray, discard: Int, ): Plane</ID>
+    <ID>NestedBlockDepth:J2kDecoder.kt$Codestream$private fun writeTile( tile: Tile, planes: Array&lt;Plane&gt;, out: ByteArray, outW: Int, ox0: Int, oy0: Int, )</ID>
+    <ID>ReturnCount:J2kDecoder.kt$Codestream$private fun newSegment( cod: Cod, index: Int, previous: Segment?, ): Segment</ID>
+    <ID>ReturnCount:J2kDecoder.kt$Codestream$private fun precinctAt( tile: Tile, c: Int, r: Int, x: Int, y: Int, ): Int?</ID>
+    <ID>ThrowsCount:J2kDecoder.kt$Codestream$private fun parseMarkers( start: Int, end: Int, )</ID>
   </CurrentIssues>
 </SmellBaseline>

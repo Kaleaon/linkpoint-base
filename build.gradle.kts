@@ -223,9 +223,20 @@ kotlin {
             // `api` dependency of the Android core module).
             api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
         }
-        commonTest.dependencies {
-            implementation(kotlin("test"))
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+        val commonTest by getting {
+            dependencies {
+                implementation(kotlin("test"))
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+            }
+        }
+        val macosTest by creating {
+            dependsOn(commonTest)
+        }
+        val macosArm64Test by getting {
+            dependsOn(macosTest)
+        }
+        val macosX64Test by getting {
+            dependsOn(macosTest)
         }
         jvmTest.dependencies {
             // The migrated core test suite is JUnit 4, as it was in
@@ -355,6 +366,7 @@ detekt {
             "src/jvmTest/kotlin",
             "src/linuxMain/kotlin",
             "src/linuxX64Test/kotlin",
+            "src/macosTest/kotlin",
             "src/mingwMain/kotlin",
             "src/nativeMain/kotlin",
             "src/posixMain/kotlin",

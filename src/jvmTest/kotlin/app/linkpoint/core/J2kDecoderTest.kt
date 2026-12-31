@@ -483,4 +483,16 @@ class J2kDecoderTest {
         assertArrayEquals(decoded[0].second, decoded[3].second)
         assertArrayEquals(decoded[1].second, decoded[4].second)
     }
+
+    @Test fun oddWidthAndNonZeroOriginTilesMatchOpenJpeg() {
+        val fixtures = listOf("offset", "offset_irrev", "tiny", "tiny_irrev")
+        for (name in fixtures) {
+            check(name)
+            // Repeat decode to ensure reusable DWT/packet/segment buffers carry no stale state.
+            val bytes = File(dir, "$name.j2k").readBytes()
+            val first = J2kDecoder.decode(bytes)
+            val second = J2kDecoder.decode(bytes)
+            assertArrayEquals("$name repeated decode must be bit-identical", first.data, second.data)
+        }
+    }
 }
