@@ -209,7 +209,8 @@ class LoginTest {
     @Test fun requestCarriesIdentityAndNoRawDeviceId() {
         val xml = XmlRpc.methodCall("login_to_simulator", LoginClient.buildParams(req))
         assertTrue(xml.contains("<name>channel</name><value><string>Linkpoint Viewer</string>"))
-        assertTrue(xml.contains("<name>agree_to_tos</name><value><boolean>1</boolean>"))
+        assertTrue(xml.contains("<name>agree_to_tos</name><value><boolean>0</boolean>"))
+        assertTrue(xml.contains("<name>read_critical</name><value><boolean>0</boolean>"))
         assertFalse(xml.contains("dev-1"))
         assertFalse(xml.contains("secret"))
     }
