@@ -124,6 +124,10 @@ internal const val MAX_EVENT_QUEUE_RECOVERIES = 3
 internal const val CAPS_RECOVERY_MAX_RETRIES = 3
 internal const val CIRCUIT_RECOVERY_MAX_RETRIES = 2
 
+/** Bounded retry budget and initial backoff when a mute-list Xfer download fails. */
+internal const val MUTE_LIST_XFER_MAX_RETRIES = 3
+internal const val MUTE_LIST_XFER_INITIAL_BACKOFF_MS = 1_000L
+
 internal class SessionContext(
     val http: Http,
     val scope: CoroutineScope,
@@ -336,6 +340,14 @@ internal class SessionContext(
     val activeConversation: StateFlow<Uuid?> = _activeConversation
 
     internal val xfer = XferDownloader(send = { circuit?.send(it) })
+
+    internal var muteListLoadTimeoutMs: Long = 20_000L
+
+    internal var muteListRetryInitialBackoffMs: Long = MUTE_LIST_XFER_INITIAL_BACKOFF_MS
+
+    @Volatile internal var muteListXferRetries: Int = 0
+
+    internal var muteListRetryJob: Job? = null
 
     val centralBake: app.linkpoint.core.scene.BakeController =
         app.linkpoint.core.scene.BakeController(

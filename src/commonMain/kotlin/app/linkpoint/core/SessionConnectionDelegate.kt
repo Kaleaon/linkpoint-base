@@ -140,6 +140,7 @@ internal class SessionConnectionDelegate(
             _groups.value = emptyList()
             groupStore.clear()
             muteStore.clear()
+            dispatch.resetMuteListRetryState()
             nameStore.clear()
             directoryStore.clear()
             conversationStore.clear()
@@ -937,6 +938,7 @@ internal class SessionConnectionDelegate(
                 app.linkpoint.core.scene.DirectorPlaybackState.IDLE
             chatHistoryRefreshJobs.values.forEach { it.cancel() }
             chatHistoryRefreshJobs.clear()
+            dispatch.resetMuteListRetryState()
             capsJob?.cancel()
             eventQueueJob?.cancel()
             circuitJobs.forEach { it.cancel() }
