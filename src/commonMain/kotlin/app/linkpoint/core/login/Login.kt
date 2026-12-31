@@ -10,15 +10,21 @@ import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
 
 /** A grid a resident can log in to. */
-data class Grid(val key: String, val label: String, val loginUrl: String) {
+data class Grid(
+    val key: String,
+    val label: String,
+    val loginUrl: String,
+) {
     companion object {
         val AGNI = Grid("agni", "Second Life (Main Grid - Agni)", "https://login.agni.lindenlab.com/cgi-bin/login.cgi")
         val ADITI = Grid("aditi", "Second Life Beta (Aditi)", "https://login.aditi.lindenlab.com/cgi-bin/login.cgi")
         val OSGRID = Grid("osgrid", "OSgrid (OpenSim)", "https://login.osgrid.org/")
         val KITELY = Grid("kitely", "Kitely (OpenSim)", "https://grid.kitely.com:8002/")
+
         /** Development-only local grid over cleartext HTTP: run `./gradlew :mockgrid:run --args=10.0.2.2`, point an emulator at it, and pass `allowCleartextHttp = true` on [LoginRequest]. */
         val MOCK = Grid("mock", "Mock grid (development)", "http://10.0.2.2:9000/login")
         val ALL = listOf(AGNI, ADITI, OSGRID, KITELY)
+
         fun byKey(key: String) = (ALL + MOCK).firstOrNull { it.key == key } ?: AGNI
     }
 }
@@ -64,7 +70,11 @@ data class LoginRequest(
     val allowCleartextHttp: Boolean = false,
 )
 
-data class Buddy(val id: String, val rightsGiven: Int, val rightsHas: Int)
+data class Buddy(
+    val id: String,
+    val rightsGiven: Int,
+    val rightsHas: Int,
+)
 
 data class LoginResult(
     val agentId: String,
@@ -99,23 +109,42 @@ data class LoginResult(
 }
 
 object LoginClient {
-    private val REASONS = mapOf(
-        "mfa_challenge" to ("mfa_required" to StringKeys.LOGIN_ERROR_MFA_REQUIRED),
-        "key" to ("bad_credentials" to StringKeys.LOGIN_ERROR_BAD_CREDENTIALS),
-        "presence" to ("already_logged_in" to StringKeys.LOGIN_ERROR_ALREADY_LOGGED_IN),
-        "tos" to ("terms" to StringKeys.LOGIN_ERROR_TERMS),
-        "update" to ("update_required" to StringKeys.LOGIN_ERROR_UPDATE_REQUIRED),
-        "critical" to ("critical_message" to StringKeys.LOGIN_ERROR_CRITICAL_MESSAGE),
-        "disabled" to ("account_disabled" to StringKeys.LOGIN_ERROR_ACCOUNT_DISABLED),
-        "mfa_failure" to ("mfa_failed" to StringKeys.LOGIN_ERROR_MFA_FAILED),
-    )
+    private val REASONS =
+        mapOf(
+            "mfa_challenge" to ("mfa_required" to StringKeys.LOGIN_ERROR_MFA_REQUIRED),
+            "key" to ("bad_credentials" to StringKeys.LOGIN_ERROR_BAD_CREDENTIALS),
+            "presence" to ("already_logged_in" to StringKeys.LOGIN_ERROR_ALREADY_LOGGED_IN),
+            "tos" to ("terms" to StringKeys.LOGIN_ERROR_TERMS),
+            "update" to ("update_required" to StringKeys.LOGIN_ERROR_UPDATE_REQUIRED),
+            "critical" to ("critical_message" to StringKeys.LOGIN_ERROR_CRITICAL_MESSAGE),
+            "disabled" to ("account_disabled" to StringKeys.LOGIN_ERROR_ACCOUNT_DISABLED),
+            "mfa_failure" to ("mfa_failed" to StringKeys.LOGIN_ERROR_MFA_FAILED),
+        )
 
-    private val OPTIONS = listOf(
-        "inventory-root", "inventory-skeleton", "inventory-lib-root", "inventory-lib-owner", "inventory-skel-lib",
-        "gestures", "display_names", "event_categories", "event_notifications", "classified_categories",
-        "adult_compliant", "buddy-list", "newuser-config", "ui-config", "advanced-mode", "max-agent-groups",
-        "map-server-url", "voice-config", "tutorial_setting", "login-flags", "global-textures",
-    )
+    private val OPTIONS =
+        listOf(
+            "inventory-root",
+            "inventory-skeleton",
+            "inventory-lib-root",
+            "inventory-lib-owner",
+            "inventory-skel-lib",
+            "gestures",
+            "display_names",
+            "event_categories",
+            "event_notifications",
+            "classified_categories",
+            "adult_compliant",
+            "buddy-list",
+            "newuser-config",
+            "ui-config",
+            "advanced-mode",
+            "max-agent-groups",
+            "map-server-url",
+            "voice-config",
+            "tutorial_setting",
+            "login-flags",
+            "global-textures",
+        )
 
     /**
      * Lowercase hex MD5 of the string's UTF-8 bytes. Delegates to the
@@ -129,6 +158,17 @@ object LoginClient {
     /** How many characters of a password Second Life's login server takes into account. */
     const val MAX_PASSWORD_LENGTH = 16
 
+    private const val PREHASHED_PREFIX = "$1$"
+    private const val PREHASHED_LENGTH = 35 // "$1$" + 32 ASCII hex digits
+
+    private fun isPreHashedPassword(password: String): Boolean =
+        password.length == PREHASHED_LENGTH &&
+            password.startsWith(PREHASHED_PREFIX) &&
+            (PREHASHED_PREFIX.length until PREHASHED_LENGTH).all { i ->
+                val c = password[i]
+                c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+            }
+
     /**
      * The password as it goes to a login server: "$1$" plus the MD5 hex of the password.
      *
@@ -139,12 +179,21 @@ object LoginClient {
      * first 16 characters, so the previous unconditional truncation made every OpenSim login with
      * a password longer than 16 characters fail with reason "key". For passwords of 16 characters
      * or fewer both forms are identical, so Second Life logins are byte-for-byte unchanged.
-     * A value that already looks hashed (35 characters, or carrying the "$1$" prefix) passes
-     * through untouched, as clients have always decided it.
+     * Only a valid pre-hashed digest (exactly 35 characters: "$1$" followed by 32 ASCII
+     * hexadecimal digits) passes through untouched; all other inputs are hashed.
      */
-    fun hashPassword(password: String, truncate: Boolean = true): String {
-        if (password.length == 35 || password.startsWith("$1$")) return password
-        return "$1$" + md5Hex(if (truncate && password.length > MAX_PASSWORD_LENGTH) password.take(MAX_PASSWORD_LENGTH) else password)
+    fun hashPassword(
+        password: String,
+        truncate: Boolean = true,
+    ): String {
+        if (isPreHashedPassword(password)) return password
+        val toHash =
+            if (truncate && password.length > MAX_PASSWORD_LENGTH) {
+                password.take(MAX_PASSWORD_LENGTH)
+            } else {
+                password
+            }
+        return PREHASHED_PREFIX + md5Hex(toHash)
     }
 
     /** Whether a login URL is Linden Lab's (Second Life main or beta grid), as opposed to an OpenSim or other grid. */
@@ -176,18 +225,23 @@ object LoginClient {
         return hostPort.substringBefore(':').ifEmpty { null }
     }
 
-    private data class ParsedHttpUrl(val scheme: String, val host: String, val port: Int)
+    private data class ParsedHttpUrl(
+        val scheme: String,
+        val host: String,
+        val port: Int,
+    )
 
     private fun parseHttpUrl(url: String): ParsedHttpUrl? {
         if (url.any { it.code < 0x20 || it.code == 0x7f }) return null
         val schemeEnd = url.indexOf("://")
         if (schemeEnd <= 0) return null
         val scheme = url.substring(0, schemeEnd).lowercase()
-        val defaultPort = when (scheme) {
-            "http" -> 80
-            "https" -> 443
-            else -> return null
-        }
+        val defaultPort =
+            when (scheme) {
+                "http" -> 80
+                "https" -> 443
+                else -> return null
+            }
         val authority = url.substring(schemeEnd + 3).takeWhile { it != '/' && it != '?' && it != '#' }
         if (authority.isEmpty()) return null
         if ('@' in authority || '\\' in authority || authority.any { it.code <= 0x20 }) return null
@@ -199,11 +253,12 @@ object LoginClient {
             if (close <= 1) return null
             host = authority.substring(1, close).lowercase()
             val rest = authority.substring(close + 1)
-            port = when {
-                rest.isEmpty() -> defaultPort
-                rest.startsWith(':') -> parsePort(rest.substring(1)) ?: return null
-                else -> return null
-            }
+            port =
+                when {
+                    rest.isEmpty() -> defaultPort
+                    rest.startsWith(':') -> parsePort(rest.substring(1)) ?: return null
+                    else -> return null
+                }
         } else {
             if ('[' in authority || ']' in authority) return null
             val colon = authority.indexOf(':')
@@ -230,13 +285,17 @@ object LoginClient {
      * `"invalid_redirect"` if the target is malformed, contains userinfo, downgrades HTTPS to
      * HTTP, or leaves the allowed host/port scope.
      */
-    fun validateRedirectUrl(initialUrl: String, nextUrl: String) {
-        fun reject(detail: String): Nothing = throw LoginFailure(
-            reason = "invalid_redirect",
-            code = "invalid_redirect",
-            mfaRequired = false,
-            message = "The login server redirected to an untrusted URL: $detail",
-        )
+    fun validateRedirectUrl(
+        initialUrl: String,
+        nextUrl: String,
+    ) {
+        fun reject(detail: String): Nothing =
+            throw LoginFailure(
+                reason = "invalid_redirect",
+                code = "invalid_redirect",
+                mfaRequired = false,
+                message = "The login server redirected to an untrusted URL: $detail",
+            )
 
         val initial = parseHttpUrl(initialUrl) ?: reject("invalid initial login URL")
         val next = parseHttpUrl(nextUrl) ?: reject("invalid redirect URL")
@@ -254,11 +313,16 @@ object LoginClient {
         }
     }
 
-    private fun isHostOrSubdomain(host: String, domain: String): Boolean =
-        host.equals(domain, ignoreCase = true) || host.endsWith(".$domain", ignoreCase = true)
+    private fun isHostOrSubdomain(
+        host: String,
+        domain: String,
+    ): Boolean = host.equals(domain, ignoreCase = true) || host.endsWith(".$domain", ignoreCase = true)
 
     /** Split a typed name into first and last. Separators are space, dot or underscore. */
-    fun parseName(username: String, language: String = "en"): Pair<String, String> {
+    fun parseName(
+        username: String,
+        language: String = "en",
+    ): Pair<String, String> {
         val name = username.trim()
         var split = name.length
         for (sep in " ._") {
@@ -267,7 +331,9 @@ object LoginClient {
         }
         val first = name.substring(0, split).trim()
         val last = (if (split < name.length) name.substring(split + 1) else "").trim().ifEmpty { "Resident" }
-        require(first.isNotEmpty()) { LocalizedMessage(StringKeys.LOGIN_VALIDATION_AVATAR_NAME_REQUIRED).resolve(language) }
+        require(
+            first.isNotEmpty(),
+        ) { LocalizedMessage(StringKeys.LOGIN_VALIDATION_AVATAR_NAME_REQUIRED).resolve(language) }
         require((first + last).none { it.code < 0x20 || it in "<>&\"'" }) {
             LocalizedMessage(StringKeys.LOGIN_VALIDATION_AVATAR_NAME_INVALID).resolve(language)
         }
@@ -278,23 +344,35 @@ object LoginClient {
      * "home" and "last" are accepted directly. A "uri:Region&x&y&z" start must name a region and may
      * carry only three numeric coordinates, so a caller cannot smuggle other login fields.
      */
-    fun normalizeStart(start: String, language: String = "en"): String {
+    fun normalizeStart(
+        start: String,
+        language: String = "en",
+    ): String {
         val value = start.trim().ifEmpty { "last" }
         if (value == "first" || value == "home") return "home"
         if (!value.startsWith("uri:", ignoreCase = true)) return "last"
         val parts = value.substring(4).split('&')
         val region = parts[0]
         val coords = parts.drop(1)
-        require(Regex("""[\w .'-]{1,64}""").matches(region) && (coords.isEmpty() || coords.size == 3) &&
-            coords.all { Regex("""-?\d{1,4}""").matches(it) }) {
+        require(
+            Regex("""[\w .'-]{1,64}""").matches(region) &&
+                (coords.isEmpty() || coords.size == 3) &&
+                coords.all { Regex("""-?\d{1,4}""").matches(it) },
+        ) {
             LocalizedMessage(StringKeys.LOGIN_VALIDATION_START_LOCATION_INVALID).resolve(language)
         }
-        return "uri:" + (listOf(region) + (if (coords.size == 3) coords else listOf("128", "128", "30"))).joinToString("&")
+        return "uri:" +
+            (listOf(region) + (if (coords.size == 3) coords else listOf("128", "128", "30"))).joinToString("&")
     }
 
-    fun buildParams(req: LoginRequest, language: String = "en"): Map<String, Any?> {
+    fun buildParams(
+        req: LoginRequest,
+        language: String = "en",
+    ): Map<String, Any?> {
         val (first, last) = parseName(req.username, language)
-        require(req.password.isNotEmpty()) { LocalizedMessage(StringKeys.LOGIN_VALIDATION_PASSWORD_REQUIRED).resolve(language) }
+        require(
+            req.password.isNotEmpty(),
+        ) { LocalizedMessage(StringKeys.LOGIN_VALIDATION_PASSWORD_REQUIRED).resolve(language) }
         val params = LinkedHashMap<String, Any?>()
         params["first"] = first
         params["last"] = last
@@ -315,20 +393,29 @@ object LoginClient {
         return params
     }
 
-    fun describeFailure(response: Map<String, Any?>, language: String = "en"): LoginFailure {
+    fun describeFailure(
+        response: Map<String, Any?>,
+        language: String = "en",
+    ): LoginFailure {
         val reason = response["reason"]?.toString() ?: ""
         val known = REASONS[reason]
         val gridMessage = response["message"]?.toString()
-        val localized = when {
-            known != null -> LocalizedMessage(known.second)
-            !gridMessage.isNullOrBlank() -> LocalizedMessage.of(StringKeys.LOGIN_ERROR_FAILED_REASON, "reason" to gridMessage)
-            else -> LocalizedMessage(StringKeys.LOGIN_ERROR_FAILED)
-        }
-        val rendered = when {
-            known != null -> localized.resolve(language)
-            !gridMessage.isNullOrBlank() -> gridMessage
-            else -> localized.resolve(language)
-        }
+        val localized =
+            when {
+                known != null -> LocalizedMessage(known.second)
+                !gridMessage.isNullOrBlank() ->
+                    LocalizedMessage.of(
+                        StringKeys.LOGIN_ERROR_FAILED_REASON,
+                        "reason" to gridMessage,
+                    )
+                else -> LocalizedMessage(StringKeys.LOGIN_ERROR_FAILED)
+            }
+        val rendered =
+            when {
+                known != null -> localized.resolve(language)
+                !gridMessage.isNullOrBlank() -> gridMessage
+                else -> localized.resolve(language)
+            }
         return LoginFailure(
             reason = reason,
             code = known?.first ?: "login_failed",
@@ -340,9 +427,13 @@ object LoginClient {
         )
     }
 
-    private fun requireAllowedLoginUrl(url: String, allowCleartextHttp: Boolean) {
-        val allowed = url.startsWith("https://", ignoreCase = true) ||
-            (allowCleartextHttp && url.startsWith("http://", ignoreCase = true))
+    private fun requireAllowedLoginUrl(
+        url: String,
+        allowCleartextHttp: Boolean,
+    ) {
+        val allowed =
+            url.startsWith("https://", ignoreCase = true) ||
+                (allowCleartextHttp && url.startsWith("http://", ignoreCase = true))
         require(allowed) {
             if (allowCleartextHttp) {
                 "Login URL must use https:// or http://: $url"
@@ -353,7 +444,11 @@ object LoginClient {
     }
 
     /** Log in. Throws [LoginFailure] when the grid refuses, or another exception for transport problems. */
-    suspend fun login(http: Http, req: LoginRequest, language: String = "en"): LoginResult {
+    suspend fun login(
+        http: Http,
+        req: LoginRequest,
+        language: String = "en",
+    ): LoginResult {
         var url = req.grid.loginUrl
         requireAllowedLoginUrl(url, req.allowCleartextHttp)
         var params = buildParams(req, language)
@@ -365,26 +460,35 @@ object LoginClient {
             // (the migration the seam's step 2 deferred to this file's own move).
             // English message string unchanged; the status and LocalizedMessage ride along on the type.
             if (!response.ok) {
-                val localized = LocalizedMessage.of(StringKeys.LOGIN_ERROR_SERVER_HTTP, "status" to response.status.toString())
+                val localized =
+                    LocalizedMessage.of(
+                        StringKeys.LOGIN_ERROR_SERVER_HTTP,
+                        "status" to response.status.toString(),
+                    )
                 throw HttpException(localized.resolve(language), response.status, localized = localized)
             }
-            val value = try {
-                XmlRpc.parseResponse(response.text)
-            } catch (e: XmlRpc.Fault) {
-                val localized = LocalizedMessage.of(StringKeys.LOGIN_ERROR_FAILED_REASON, "reason" to e.text)
-                throw LoginFailure(
-                    reason = "",
-                    code = "login_failed",
-                    mfaRequired = false,
-                    message = localized.resolve(language),
-                    gridMessage = e.text,
-                    localized = localized,
-                    diagnostic = e.text,
-                )
-            }
+            val value =
+                try {
+                    XmlRpc.parseResponse(response.text)
+                } catch (e: XmlRpc.Fault) {
+                    val localized = LocalizedMessage.of(StringKeys.LOGIN_ERROR_FAILED_REASON, "reason" to e.text)
+                    throw LoginFailure(
+                        reason = "",
+                        code = "login_failed",
+                        mfaRequired = false,
+                        message = localized.resolve(language),
+                        gridMessage = e.text,
+                        localized = localized,
+                        diagnostic = e.text,
+                    )
+                }
+
             @Suppress("UNCHECKED_CAST")
-            val map = value as? Map<String, Any?>
-                ?: throw IllegalArgumentException(LocalizedMessage(StringKeys.LOGIN_ERROR_UNEXPECTED_RESPONSE).resolve(language))
+            val map =
+                value as? Map<String, Any?>
+                    ?: throw IllegalArgumentException(
+                        LocalizedMessage(StringKeys.LOGIN_ERROR_UNEXPECTED_RESPONSE).resolve(language),
+                    )
             when (map["login"]?.toString()) {
                 "true" -> return parseResult(map, language)
                 "indeterminate" -> {
@@ -403,51 +507,82 @@ object LoginClient {
         throw LoginFailure("", "login_failed", false, localized.resolve(language), localized = localized)
     }
 
-    fun parseResult(m: Map<String, Any?>, language: String = "en"): LoginResult {
+    fun parseResult(
+        m: Map<String, Any?>,
+        language: String = "en",
+    ): LoginResult {
         fun str(k: String) = m[k]?.toString() ?: ""
+
         fun int(k: String) = (m[k] as? Number)?.toInt() ?: str(k).toIntOrNull() ?: 0
-        val buddies = (m["buddy-list"] as? List<*>).orEmpty().mapNotNull { b ->
-            val bm = b as? Map<*, *> ?: return@mapNotNull null
-            val id = bm["buddy_id"]?.toString() ?: return@mapNotNull null
-            Buddy(id, (bm["buddy_rights_given"] as? Number)?.toInt() ?: 0, (bm["buddy_rights_has"] as? Number)?.toInt() ?: 0)
-        }
+        val buddies =
+            (m["buddy-list"] as? List<*>).orEmpty().mapNotNull { b ->
+                val bm = b as? Map<*, *> ?: return@mapNotNull null
+                val id = bm["buddy_id"]?.toString() ?: return@mapNotNull null
+                Buddy(
+                    id,
+                    (bm["buddy_rights_given"] as? Number)?.toInt() ?: 0,
+                    (bm["buddy_rights_has"] as? Number)?.toInt() ?: 0,
+                )
+            }
         val root = ((m["inventory-root"] as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("folder_id")?.toString()
-        val skeleton = (m["inventory-skeleton"] as? List<*>).orEmpty().mapNotNull { f ->
-            val fm = f as? Map<*, *> ?: return@mapNotNull null
-            // The skeleton's ids are the common Uuid now (InventoryFolder is a
-            // common type since this move). Uuid.parse is the failure-tolerant
-            // counterpart of the runCatching { UUID.fromString(...) } this was:
-            // a missing or malformed id drops the folder, exactly as before.
-            // Strict-canonical parsing is the audited tightening of
-            // docs/UUID-DECISION.md — grid-emitted ids are canonical.
-            val id = Uuid.parse(fm["folder_id"]?.toString() ?: "") ?: return@mapNotNull null
-            val parent = Uuid.parse(fm["parent_id"]?.toString() ?: "")?.takeIf { it != Uuid.ZERO }
-            InventoryFolder(id, parent, fm["name"]?.toString() ?: "", (fm["type_default"] as? Number)?.toInt() ?: -1, (fm["version"] as? Number)?.toInt() ?: 0)
-        }
+        val skeleton =
+            (m["inventory-skeleton"] as? List<*>).orEmpty().mapNotNull { f ->
+                val fm = f as? Map<*, *> ?: return@mapNotNull null
+                // The skeleton's ids are the common Uuid now (InventoryFolder is a
+                // common type since this move). Uuid.parse is the failure-tolerant
+                // counterpart of the runCatching { UUID.fromString(...) } this was:
+                // a missing or malformed id drops the folder, exactly as before.
+                // Strict-canonical parsing is the audited tightening of
+                // docs/UUID-DECISION.md — grid-emitted ids are canonical.
+                val id = Uuid.parse(fm["folder_id"]?.toString() ?: "") ?: return@mapNotNull null
+                val parent = Uuid.parse(fm["parent_id"]?.toString() ?: "")?.takeIf { it != Uuid.ZERO }
+                InventoryFolder(
+                    id,
+                    parent,
+                    fm["name"]?.toString() ?: "",
+                    (fm["type_default"] as? Number)?.toInt() ?: -1,
+                    (fm["version"] as? Number)?.toInt() ?: 0,
+                )
+            }
         require(str("agent_id").isNotEmpty() && str("session_id").isNotEmpty()) {
             LocalizedMessage(StringKeys.LOGIN_ERROR_MISSING_SESSION).resolve(language)
         }
         // `first_login` (U-56): the grid may answer a Boolean, an
         // integer 1/0, or the string "1"/"true"; anything else (or
         // absent) is null — the flag is surfaced, never assumed.
-        val firstLogin: Boolean? = when (val v = m["first_login"]) {
-            is Boolean -> v
-            is Number -> v.toInt() != 0
-            is String -> when (v.trim().lowercase()) {
-                "1", "true" -> true
-                "0", "false" -> false
-                else -> null
-            }
-            else -> null
-        }
+        val firstLogin: Boolean? = parseFirstLogin(m["first_login"])
         return LoginResult(
-            agentId = str("agent_id"), sessionId = str("session_id"), secureSessionId = str("secure_session_id"),
-            circuitCode = int("circuit_code"), simIp = str("sim_ip"), simPort = int("sim_port"),
+            agentId = str("agent_id"),
+            sessionId = str("session_id"),
+            secureSessionId = str("secure_session_id"),
+            circuitCode = int("circuit_code"),
+            simIp = str("sim_ip"),
+            simPort = int("sim_port"),
             seedCapability = str("seed_capability"),
-            firstName = str("first_name").trim('"'), lastName = str("last_name").trim('"'),
-            regionX = int("region_x"), regionY = int("region_y"),
-            message = str("message"), buddies = buddies, inventoryRootId = root, inventorySkeleton = skeleton,
-            mfaHash = m["mfa_hash"]?.toString()?.takeIf { it.isNotEmpty() }, firstLogin = firstLogin, raw = m,
+            firstName = str("first_name").trim('"'),
+            lastName = str("last_name").trim('"'),
+            regionX = int("region_x"),
+            regionY = int("region_y"),
+            message = str("message"),
+            buddies = buddies,
+            inventoryRootId = root,
+            inventorySkeleton = skeleton,
+            mfaHash = m["mfa_hash"]?.toString()?.takeIf { it.isNotEmpty() },
+            firstLogin = firstLogin,
+            raw = m,
         )
     }
+
+    private fun parseFirstLogin(value: Any?): Boolean? =
+        when (value) {
+            is Boolean -> value
+            is Number -> value.toInt() != 0
+            is String ->
+                when (value.trim().lowercase()) {
+                    "1", "true" -> true
+                    "0", "false" -> false
+                    else -> null
+                }
+            else -> null
+        }
 }
