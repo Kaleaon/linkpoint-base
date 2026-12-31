@@ -15,25 +15,41 @@ import kotlin.test.assertTrue
  * Strict parse: malformed shapes return null, never a half-gesture.
  */
 class GestureTest {
-
     private val animId = Uuid(11L, 22L)
     private val soundId = Uuid(33L, 44L)
 
-    private fun gestureText(stepLines: List<String>, count: Int, version: String = "2") =
-        (listOf(version, "65", "2", "hello", "") + count.toString() + stepLines)
-            .joinToString("\n").encodeToByteArray()
+    private fun gestureText(
+        stepLines: List<String>,
+        count: Int,
+        version: String = "2",
+    ) = (listOf(version, "65", "2", "hello", "") + count.toString() + stepLines)
+        .joinToString("\n")
+        .encodeToByteArray()
 
     @Test fun parsesEveryStepKind() {
-        val bytes = gestureText(
-            listOf(
-                "0", "Wave", animId.toString(), "0",
-                "1", "Boom", soundId.toString(), "0",
-                "2", "Hello, world!", "0",
-                "3", "1.500000", "1",
-                "3", "0.000000", "2",
-            ),
-            count = 5,
-        )
+        val bytes =
+            gestureText(
+                listOf(
+                    "0",
+                    "Wave",
+                    animId.toString(),
+                    "0",
+                    "1",
+                    "Boom",
+                    soundId.toString(),
+                    "0",
+                    "2",
+                    "Hello, world!",
+                    "0",
+                    "3",
+                    "1.500000",
+                    "1",
+                    "3",
+                    "0.000000",
+                    "2",
+                ),
+                count = 5,
+            )
         val g = Gesture.parse(bytes)
         assertTrue(g != null, "expected a gesture, got null")
         assertEquals(65, g.triggerKey)
@@ -56,10 +72,11 @@ class GestureTest {
     }
 
     @Test fun eofStepEndsTheSequenceEarly() {
-        val bytes = gestureText(
-            listOf("0", "Wave", animId.toString(), "0", "4"),
-            count = 3,
-        )
+        val bytes =
+            gestureText(
+                listOf("0", "Wave", animId.toString(), "0", "4"),
+                count = 3,
+            )
         val g = Gesture.parse(bytes)
         assertTrue(g != null)
         assertEquals(1, g.steps.size)
@@ -83,6 +100,17 @@ class GestureTest {
 
     @Test fun negativeCountIsNull() {
         assertNull(Gesture.parse(gestureText(emptyList(), count = -1)))
+    }
+
+    @Test fun intMaxValueCountIsNullWithoutOom() {
+        val crafted = "2\n0\n0\n\n\n2147483647\n".encodeToByteArray()
+        assertNull(Gesture.parse(crafted))
+        assertNull(Gesture.parse(gestureText(emptyList(), count = Int.MAX_VALUE)))
+    }
+
+    @Test fun largeStepCountIsNullWithoutOom() {
+        assertNull(Gesture.parse(gestureText(emptyList(), count = 100_000_000)))
+        assertNull(Gesture.parse(gestureText(emptyList(), count = Gesture.MAX_STEPS + 1)))
     }
 
     @Test fun unknownStepIsNull() {
