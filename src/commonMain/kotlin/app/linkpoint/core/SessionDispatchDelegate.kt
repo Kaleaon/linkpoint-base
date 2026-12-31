@@ -207,8 +207,8 @@ internal class SessionDispatchDelegate(
                             },
                             int("MaxPrims"),
                             int("TotalPrims"),
-                            d["MusicURL"]?.toString() ?: "",
-                            d["MediaURL"]?.toString() ?: "",
+                            d["MusicURL"]?.toString()?.let(::validateLoadUrl).orEmpty(),
+                            d["MediaURL"]?.toString()?.let(::validateLoadUrl).orEmpty(),
                             media =
                                 parcelMediaOf(
                                     d,
@@ -310,7 +310,7 @@ internal class SessionDispatchDelegate(
                     is Number -> v.toInt() != 0
                     else -> false
                 }
-            val url = d["MediaURL"]?.toString().orEmpty()
+            val url = d["MediaURL"]?.toString()?.let(::validateLoadUrl).orEmpty()
             val id = (d["MediaID"] as? Uuid)?.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L }
             if (url.isBlank() && id == null) return null
             return ParcelMedia(
@@ -820,15 +820,16 @@ internal class SessionDispatchDelegate(
                             ),
                         )
                 is Incoming.ParcelMediaUpdate -> {
+                    val url = validateLoadUrl(m.url).orEmpty()
                     val id = m.mediaId.takeIf { it.mostSignificantBits != 0L || it.leastSignificantBits != 0L }
                     _parcelMedia.value =
-                        if (m.url.isBlank() &&
+                        if (url.isBlank() &&
                             id == null
                         ) {
                             null
                         } else {
                             ParcelMedia(
-                                m.url,
+                                url,
                                 id,
                                 m.autoScale,
                                 mediaType(m.type),
