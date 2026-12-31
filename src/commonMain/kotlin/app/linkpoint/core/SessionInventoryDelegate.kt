@@ -33,6 +33,7 @@ import app.linkpoint.core.model.AvatarProfile
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
+import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.model.TaskInventoryItem
 import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.ImDialog
@@ -345,7 +346,12 @@ internal class SessionInventoryDelegate(
                     60_000,
                 )
             if (!r.ok) throw HttpException("Inventory service answered HTTP ${r.status}", r.status)
-            applyFetchReply(parseFetchGroups(Llsd.parseXml(r.body)), lostOnly = false)
+            applyFetchReply(
+                parseFetchGroups(Llsd.parseXml(r.body)),
+                lostOnly = false,
+                requestedFolderIds = setOf(folderId),
+                reconcileSubfolders = true,
+            )
         }
     }
 
@@ -429,10 +435,19 @@ internal class SessionInventoryDelegate(
     internal fun applyFetchReply(
         groups: List<SessionContext.FetchedFolderGroup>,
         lostOnly: Boolean,
+        requestedFolderIds: Set<Uuid> = emptySet(),
+        reconcileSubfolders: Boolean = false,
     ) {
         with(ctx) {
             val before = _inventory.value
             val carriedCategories = groups.flatMap { it.categories }
+            val mergedCategories = carriedCategories.associateBy { it.id }
+            val requestedNonZero =
+                if (lostOnly) {
+                    emptySet()
+                } else {
+                    requestedFolderIds.filterTo(HashSet()) { it != Uuid.ZERO }
+                }
             // The folder set the reply's parents are judged against:
             // the model so far, the categories this reply carries,
             // and the root (which counts as known even before its
@@ -444,6 +459,11 @@ internal class SessionInventoryDelegate(
             }
             val lostItems = mutableListOf<InventoryItem>()
             val filedItems = HashMap<Uuid, MutableList<InventoryItem>>()
+            if (!lostOnly) {
+                for (fid in requestedNonZero) {
+                    filedItems[fid] = ArrayList()
+                }
+            }
             for (g in groups) {
                 if (g.folderId == Uuid.ZERO) {
                     lostItems += g.items
@@ -472,7 +492,15 @@ internal class SessionInventoryDelegate(
                     ?: carriedCategories.firstOrNull { it.typeDefault == InventoryOrphans.FT_LOST_AND_FOUND }?.id
             val filingTarget = lostAndFoundId ?: before.rootId
             _inventory.update { st ->
-                var items = st.items
+                val prunedIds =
+                    if (!lostOnly && reconcileSubfolders) {
+                        computePrunedSubfolderIds(st, requestedNonZero, mergedCategories.keys)
+                    } else {
+                        emptySet()
+                    }
+                var folders = if (prunedIds.isEmpty()) st.folders else st.folders - prunedIds
+                if (mergedCategories.isNotEmpty()) folders = folders + mergedCategories
+                var items = if (prunedIds.isEmpty()) st.items else st.items - prunedIds
                 if (!lostOnly) items = items + filedItems
                 if (lostItems.isNotEmpty() && filingTarget != null) {
                     val lostIds = lostItems.map { it.id }.toSet()
@@ -488,10 +516,16 @@ internal class SessionInventoryDelegate(
                                 .sortedBy { it.name.lowercase() }
                     )
                 }
+                val loaded =
+                    if (lostOnly) {
+                        st.loaded
+                    } else {
+                        (if (prunedIds.isEmpty()) st.loaded else st.loaded - prunedIds) + filedItems.keys
+                    }
                 st.copy(
-                    folders = st.folders + carriedCategories.associateBy { it.id },
+                    folders = folders,
                     items = items,
-                    loaded = if (lostOnly) st.loaded else st.loaded + filedItems.keys,
+                    loaded = loaded,
                 )
             }
             if (lostItems.isNotEmpty()) {
@@ -519,6 +553,30 @@ internal class SessionInventoryDelegate(
                 applyFolderRecovery(orphans)
             }
         }
+    }
+
+    private fun computePrunedSubfolderIds(
+        state: InventoryState,
+        requestedFolderIds: Set<Uuid>,
+        replyCategoryIds: Set<Uuid>,
+    ): Set<Uuid> {
+        if (requestedFolderIds.isEmpty()) return emptySet()
+        val pruned = HashSet<Uuid>()
+        for (folder in state.folders.values) {
+            val parentId = folder.parentId ?: continue
+            if (parentId !in requestedFolderIds) continue
+            if (folder.id == state.rootId || folder.id in requestedFolderIds) continue
+            if (folder.id in replyCategoryIds || folder.id in pruned) continue
+            for (descendantId in state.subtreeFolderIds(folder.id)) {
+                if (descendantId != state.rootId &&
+                    descendantId !in requestedFolderIds &&
+                    descendantId !in replyCategoryIds
+                ) {
+                    pruned.add(descendantId)
+                }
+            }
+        }
+        return pruned
     }
 
     internal fun applyFolderRecovery(orphans: List<InventoryFolder>) {

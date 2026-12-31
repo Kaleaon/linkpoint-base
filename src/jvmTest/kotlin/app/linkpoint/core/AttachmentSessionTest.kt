@@ -8,22 +8,25 @@ import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Msg
-import app.linkpoint.core.net.PacketCodec
 import app.linkpoint.core.net.WireReader
 import app.linkpoint.core.net.WireWriter
 import app.linkpoint.core.scene.AttachmentPoint
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.Vec3
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Avatar attachments end-to-end at the session level (U-30): an ObjectUpdate for
@@ -52,20 +55,21 @@ class AttachmentSessionTest {
                 "FetchInventoryDescendents2" to "http://test/fetch",
                 "GetMesh" to "http://test/mesh",
             )
-        val http =
-            FakeHttp { url, _ ->
-                when {
-                    url == "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
-                    url == "http://test/fetch" ->
-                        HttpResponse(200, Llsd.toXml(mapOf("folders" to emptyList<Any>())).encodeToByteArray())
-                    url.startsWith("http://test/mesh") -> HttpResponse(404, ByteArray(0))
-                    else -> HttpResponse(200, ByteArray(0))
-                }
+        return FakeHttp { url, _ ->
+            when {
+                url == "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
+                url == "http://test/fetch" ->
+                    HttpResponse(
+                        200,
+                        Llsd.toXml(mapOf("folders" to emptyList<Any>())).encodeToByteArray(),
+                    )
+                url.startsWith("http://test/mesh") -> HttpResponse(404, ByteArray(0))
+                else -> HttpResponse(200, ByteArray(0))
             }
-        return http
+        }
     }
 
-    private suspend fun connectReady(
+    private suspend fun connectAndAwaitCaps(
         session: ViewerSession,
         socket: ScriptedSocket,
     ) {
@@ -86,10 +90,7 @@ class AttachmentSessionTest {
     private fun sentBodies(
         socket: ScriptedSocket,
         id: Int,
-    ) = socket.sent
-        .map { PacketCodec.decode(it) }
-        .filter { it.messageId == id }
-        .map { it.body }
+    ) = sentPackets(socket, id).map { it.body }
 
     @Test fun objectUpdateForAvatarChildLandsInAttachmentStore() =
         runBlocking {
@@ -97,7 +98,7 @@ class AttachmentSessionTest {
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
             try {
-                connectReady(session, socket)
+                connectAndAwaitCaps(session, socket)
                 // Our own avatar, then a mesh-sculpt prim parented to it on the right hand.
                 socket.enqueue(
                     packet(
@@ -151,7 +152,7 @@ class AttachmentSessionTest {
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
             try {
-                connectReady(session, socket)
+                connectAndAwaitCaps(session, socket)
                 val body =
                     Messages
                         .avatarAppearance(
@@ -183,7 +184,7 @@ class AttachmentSessionTest {
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
             try {
-                connectReady(session, socket)
+                connectAndAwaitCaps(session, socket)
                 session.rezAttachment(Messages.RezAttachment(itemId, owner, 6, name = "Hat"))
                 session.rezAttachments(
                     listOf(
@@ -204,27 +205,14 @@ class AttachmentSessionTest {
                         sentBodies(socket, Msg.ObjectDrop).size == 1
                 }
                 val rez = WireReader(sentBodies(socket, Msg.RezSingleAttachmentFromInv).single())
-                rez.uuid()
-                rez.uuid()
-                assertEquals(itemId, rez.uuid())
-                assertEquals(owner, rez.uuid())
-                assertEquals(6, rez.u8())
+                assertRezPacket(rez)
                 val multi = WireReader(sentBodies(socket, Msg.RezMultipleAttachmentsFromInv).single())
-                multi.uuid()
-                multi.uuid()
-                multi.uuid() // compound id
-                assertEquals(2, multi.u8()) // total objects
-                assertFalse(multi.bool()) // firstDetachAll
-                assertEquals(2, multi.u8()) // count
+                assertMultiRezPacket(multi)
                 val detach = WireReader(sentBodies(socket, Msg.DetachAttachmentIntoInv).single())
                 assertEquals(agent, detach.uuid())
                 assertEquals(itemId, detach.uuid())
                 val attach = WireReader(sentBodies(socket, Msg.ObjectAttach).single())
-                assertEquals(agent, attach.uuid())
-                assertEquals(sessionId, attach.uuid())
-                assertEquals(6, attach.u8())
-                assertEquals(1, attach.u8())
-                assertEquals(7L, attach.u32())
+                assertAttachPacket(attach)
                 // The rez remembered the item id against the point: the appearance echo carries it.
                 val body =
                     Messages
@@ -247,20 +235,50 @@ class AttachmentSessionTest {
             }
         }
 
+    private fun assertRezPacket(rez: WireReader) {
+        rez.uuid()
+        rez.uuid()
+        assertEquals(itemId, rez.uuid())
+        assertEquals(owner, rez.uuid())
+        assertEquals(6, rez.u8())
+    }
+
+    private fun assertMultiRezPacket(multi: WireReader) {
+        multi.uuid()
+        multi.uuid()
+        multi.uuid() // compound id
+        assertEquals(2, multi.u8()) // total objects
+        assertFalse(multi.bool()) // firstDetachAll
+        assertEquals(2, multi.u8()) // count
+    }
+
+    private fun assertAttachPacket(attach: WireReader) {
+        assertEquals(agent, attach.uuid())
+        assertEquals(sessionId, attach.uuid())
+        assertEquals(6, attach.u8())
+        assertEquals(1, attach.u8())
+        assertEquals(7L, attach.u32())
+    }
+
     @Test fun requestAttachmentRigNeedsAMeshSculpt() =
         runBlocking {
             val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
             try {
-                connectReady(session, socket)
+                connectAndAwaitCaps(session, socket)
                 assertFalse(session.requestAttachmentRig(999)) // no such object
                 socket.enqueue(
                     packet(
                         2,
                         Msg.ObjectUpdate,
                         ObjectPackets.full(
-                            ObjectSpec(localId = 7, fullId = objectId, parent = 0, position = Vec3(128f, 128f, 30f)),
+                            ObjectSpec(
+                                localId = 7,
+                                fullId = objectId,
+                                parent = 0,
+                                position = Vec3(128f, 128f, 30f),
+                            ),
                         ),
                     ),
                 )
@@ -277,7 +295,7 @@ class AttachmentSessionTest {
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
             try {
-                connectReady(session, socket)
+                connectAndAwaitCaps(session, socket)
                 socket.enqueue(
                     packet(
                         2,
@@ -316,6 +334,87 @@ class AttachmentSessionTest {
                 val a = session.attachments.attachment(agent, AttachmentPoint.RightHand)!!
                 assertNull(a.rig) // the 404 left no binding, but the record is settled
                 assertFalse(session.requestAttachmentRig(7)) // already settled: no second fetch
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    private fun multiFullPacketBody(vararg specs: ObjectSpec): ByteArray {
+        val w = WireWriter().u64(0).u16(0).u8(specs.size)
+        for (spec in specs) {
+            val single = ObjectPackets.full(spec)
+            w.bytes(single.copyOfRange(11, single.size))
+        }
+        return w.toByteArray()
+    }
+
+    private fun enqueueAvatar(
+        socket: ScriptedSocket,
+        seq: Int,
+    ) {
+        val avatarSpec =
+            ObjectSpec(
+                localId = 1,
+                fullId = agent,
+                pcode = PCode.AVATAR,
+                position = Vec3(128f, 128f, 30f),
+            )
+        socket.enqueue(packet(seq, Msg.ObjectUpdate, ObjectPackets.full(avatarSpec)))
+    }
+
+    private fun killPacket(
+        seq: Int,
+        vararg localIds: Long,
+    ): ByteArray {
+        val w = WireWriter().u8(localIds.size)
+        for (id in localIds) w.u32(id)
+        return packet(seq, Msg.KillObject, w.toByteArray())
+    }
+
+    @Test fun multiAttachmentUdpPacketPublishesAtMostOneStateFlowSnapshot() =
+        runBlocking {
+            val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+            val socket = ScriptedSocket()
+            val session = newSession(scope, socket, testHttp())
+            val obj1 = Uuid.fromString("10000000-0000-0000-0000-000000000001")
+            val obj2 = Uuid.fromString("10000000-0000-0000-0000-000000000002")
+            val obj3 = Uuid.fromString("10000000-0000-0000-0000-000000000003")
+            try {
+                connectAndAwaitCaps(session, socket)
+                enqueueAvatar(socket, seq = 2)
+                await("avatar in scene") { session.scene.get(1) != null }
+
+                val emissions = AtomicInteger(0)
+                val collector =
+                    launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        session.attachments.attachments.collect { emissions.incrementAndGet() }
+                    }
+                try {
+                    assertEquals(1, emissions.get())
+                    val attachSpecs =
+                        arrayOf(
+                            ObjectSpec(localId = 10, fullId = obj1, parent = 1, state = 6, position = Vec3.ZERO),
+                            ObjectSpec(localId = 11, fullId = obj2, parent = 1, state = 2, position = Vec3.ZERO),
+                            ObjectSpec(localId = 12, fullId = obj3, parent = 1, state = 32, position = Vec3.ZERO),
+                        )
+                    socket.enqueue(packet(3, Msg.ObjectUpdate, multiFullPacketBody(*attachSpecs)))
+                    await("all three attachments recorded") { session.attachments.attachmentsFor(agent).size == 3 }
+                    assertEquals("multi-object UDP packet must publish once", 2, emissions.get())
+
+                    val snapshotBefore = session.attachments.attachments.value
+                    socket.enqueue(killPacket(4, 9900L, 9901L))
+                    val sentinel = ObjectSpec(localId = 500, fullId = Uuid(500L, 1L), parent = 0, position = Vec3.ZERO)
+                    socket.enqueue(packet(5, Msg.ObjectUpdate, ObjectPackets.full(sentinel)))
+                    await("sentinel processed") { session.scene.get(500) != null }
+                    assertEquals(2, emissions.get())
+                    assertSame(snapshotBefore, session.attachments.attachments.value)
+
+                    socket.enqueue(killPacket(6, 10L, 11L, 12L))
+                    await("all three attachments removed") { session.attachments.attachmentsFor(agent).isEmpty() }
+                    assertEquals("multi-kill UDP packet must publish once", 3, emissions.get())
+                } finally {
+                    collector.cancel()
+                }
             } finally {
                 scope.cancel()
             }

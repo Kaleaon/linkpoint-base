@@ -2,13 +2,11 @@ package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.llsd.Llsd
-import app.linkpoint.core.login.LoginResult
-import app.linkpoint.core.net.Circuit
-import app.linkpoint.core.net.Endpoint
+import app.linkpoint.core.model.InventoryFolder
+import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.net.WireReader
-import app.linkpoint.core.net.WireWriter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -100,18 +98,16 @@ class InventorySessionTest {
     private fun testHttp(withAisCap: Boolean): FakeHttp {
         val caps = mutableMapOf<String, Any?>("FetchInventoryDescendents2" to "http://test/fetch")
         if (withAisCap) caps["InventoryAPIv3"] = "http://test/ais"
-        val http =
-            FakeHttp { url, _ ->
-                when (url) {
-                    "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
-                    "http://test/fetch" -> HttpResponse(200, descendentsXml())
-                    else -> HttpResponse(200, ByteArray(0))
-                }
+        return FakeHttp { url, _ ->
+            when (url) {
+                "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
+                "http://test/fetch" -> HttpResponse(200, descendentsXml())
+                else -> HttpResponse(200, ByteArray(0))
             }
-        return http
+        }
     }
 
-    private suspend fun connectReady(
+    private suspend fun connectAndFetchRoot(
         session: ViewerSession,
         socket: ScriptedSocket,
     ) {
@@ -146,7 +142,7 @@ class InventorySessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp(withAisCap = false))
-            connectReady(session, socket)
+            connectAndFetchRoot(session, socket)
 
             session.renameInventoryItem(item, "Renamed")
             val sent = sentPackets(socket, Msg.UpdateInventoryItem)
@@ -186,7 +182,7 @@ class InventorySessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp(withAisCap = false))
-            connectReady(session, socket)
+            connectAndFetchRoot(session, socket)
 
             session.deleteInventoryItem(item)
             val sent = sentPackets(socket, Msg.RemoveInventoryItem)
@@ -208,7 +204,7 @@ class InventorySessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp(withAisCap = false))
-            connectReady(session, socket)
+            connectAndFetchRoot(session, socket)
 
             session.moveInventoryFolder(sub, sub2)
             val sent = sentPackets(socket, Msg.MoveInventoryFolder)
@@ -233,7 +229,7 @@ class InventorySessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp(withAisCap = false))
-            connectReady(session, socket)
+            connectAndFetchRoot(session, socket)
 
             val id = session.createInventoryFolder(root, "Fresh")
             val sent = sentPackets(socket, Msg.CreateInventoryFolder)
@@ -261,7 +257,7 @@ class InventorySessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp(withAisCap = true))
-            connectReady(session, socket)
+            connectAndFetchRoot(session, socket)
 
             // FakeHttp leaves Http.request at its default, which refuses
             // PATCH: the verb is unavailable on this platform, which the
@@ -337,8 +333,8 @@ class InventorySessionTest {
                                         "owner_id" to agent,
                                         "categories" to
                                             listOf(
-                                                // First copy has a missing parent; second copy
-                                                // has a valid parent (latest must win).
+                                                // First copy has a missing parent; second copy has a valid parent
+                                                // (latest must win).
                                                 mapOf(
                                                     "category_id" to carriedOk,
                                                     "parent_id" to missingParent,
@@ -397,40 +393,16 @@ class InventorySessionTest {
                         else -> HttpResponse(200, ByteArray(0))
                     }
                 }
-            val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
-            val session = ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit })
+            val session = newSession(scope, socket, http)
 
-            socket.enqueue(
-                packet(
-                    1,
-                    Msg.AgentMovementComplete,
-                    WireWriter()
-                        .uuid(agent)
-                        .uuid(sessionId)
-                        .vec3(128f, 128f, 30f)
-                        .vec3(0f, 1f, 0f)
-                        .u64(0L)
-                        .toByteArray(),
-                ),
-            )
-            session.connect(
-                LoginResult(
-                    agentId = agent.toString(),
-                    sessionId = sessionId.toString(),
-                    secureSessionId = sessionId.toString(),
-                    circuitCode = 4242,
-                    simIp = "127.0.0.1",
-                    simPort = 9000,
+            connect(
+                session,
+                socket,
+                agent,
+                sessionId,
+                ConnectOptions(
                     seedCapability = "http://test/seed",
-                    firstName = "Linkpoint",
-                    lastName = "Tester",
-                    regionX = 0,
-                    regionY = 0,
-                    message = "",
-                    buddies = emptyList(),
-                    inventoryRootId = root.toString(),
-                    mfaHash = null,
-                    raw = emptyMap(),
+                    inventoryRootId = root,
                     inventorySkeleton = skeleton,
                 ),
             )
@@ -467,4 +439,320 @@ class InventorySessionTest {
             )
             scope.cancel()
         }
+
+    @Test fun fetchEmptyFolderMarksLoadedWithEmptyItems() =
+        runBlocking {
+            runFetchEmptyFolderTest(SessionIds(agent, sessionId, root, item, asset), ScriptedSocket())
+        }
+
+    @Test fun refetchEmptiedFolderClearsCachedItems() =
+        runBlocking {
+            runRefetchEmptiedFolderTest(SessionIds(agent, sessionId, root, item, asset), ScriptedSocket())
+        }
+
+    @Test fun refetchFolderPrunesDeletedSubfoldersAndDescendants() =
+        runBlocking {
+            runPruneDeletedSubfoldersTest(SessionIds(agent, sessionId, root, item, asset), ScriptedSocket())
+        }
+
+    @Test fun copyInventoryItemIntoOpenedEmptyFolderTriggersRefetch() =
+        runBlocking {
+            val socket = ScriptedSocket()
+            runCopyIntoEmptyFolderTest(
+                SessionIds(agent, sessionId, root, item, asset),
+                socket,
+                clearSent = { socket.sent.clear() },
+                sentCopyCount = { sentPackets(socket, Msg.CopyInventoryItem).size },
+            )
+        }
+}
+
+private data class SessionIds(
+    val agent: Uuid,
+    val sessionId: Uuid,
+    val root: Uuid,
+    val item: Uuid,
+    val asset: Uuid,
+)
+
+private suspend fun runFetchEmptyFolderTest(
+    ids: SessionIds,
+    socket: ScriptedSocket,
+) {
+    val emptyFolder = Uuid(5000L, 1L)
+    val omittedFolder = Uuid(5000L, 2L)
+    val skeleton =
+        listOf(
+            InventoryFolder(ids.root, null, "My Inventory", 8, 1),
+            InventoryFolder(emptyFolder, ids.root, "Empty", -1, 1),
+            InventoryFolder(omittedFolder, ids.root, "Omitted", -1, 1),
+        )
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val session =
+        connectSkeletonSession(scope, socket, ids, skeleton) { body ->
+            if (body.contains(emptyFolder.toString())) folderReplyXml(ids.agent, emptyFolder) else emptyFoldersXml()
+        }
+    session.fetchInventoryFolder(emptyFolder)
+    session.fetchInventoryFolder(omittedFolder)
+    val state = session.inventory.value
+    assertTrue(emptyFolder in state.loaded)
+    assertEquals(emptyList<InventoryItem>(), state.items[emptyFolder])
+    assertTrue(omittedFolder in state.loaded)
+    assertEquals(emptyList<InventoryItem>(), state.items[omittedFolder])
+    scope.cancel()
+}
+
+private suspend fun runRefetchEmptiedFolderTest(
+    ids: SessionIds,
+    socket: ScriptedSocket,
+) {
+    val targetFolder = Uuid(5100L, 1L)
+    val skeleton =
+        listOf(
+            InventoryFolder(ids.root, null, "My Inventory", 8, 1),
+            InventoryFolder(targetFolder, ids.root, "Target", -1, 1),
+        )
+    var emptied = false
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val session =
+        connectSkeletonSession(scope, socket, ids, skeleton) { body ->
+            when {
+                !body.contains(targetFolder.toString()) -> emptyFoldersXml()
+                emptied -> folderReplyXml(ids.agent, targetFolder)
+                else ->
+                    folderReplyXml(
+                        ids.agent,
+                        targetFolder,
+                        items = listOf(itemEntry(ids.item, targetFolder, "Thing", ids.asset)),
+                    )
+            }
+        }
+    session.fetchInventoryFolder(targetFolder)
+    assertEquals(
+        listOf(ids.item),
+        session.inventory.value.items[targetFolder]
+            ?.map { it.id },
+    )
+    emptied = true
+    session.fetchInventoryFolder(targetFolder)
+    assertTrue(targetFolder in session.inventory.value.loaded)
+    assertEquals(emptyList<InventoryItem>(), session.inventory.value.items[targetFolder])
+    scope.cancel()
+}
+
+private data class PruneFixture(
+    val skeleton: List<InventoryFolder>,
+    val replies: Map<String, ByteArray>,
+    val parentFolder: Uuid = Uuid(5200L, 2L),
+    val keptChild: Uuid = Uuid(5200L, 3L),
+    val deletedChild: Uuid = Uuid(5200L, 4L),
+    val grandchild: Uuid = Uuid(5200L, 5L),
+    val siblingFolder: Uuid = Uuid(5200L, 6L),
+    val siblingItem: Uuid = Uuid(5200L, 12L),
+)
+
+private fun buildPruneFixture(ids: SessionIds): PruneFixture {
+    val lnf = Uuid(5200L, 1L)
+    val parentFolder = Uuid(5200L, 2L)
+    val keptChild = Uuid(5200L, 3L)
+    val deletedChild = Uuid(5200L, 4L)
+    val grandchild = Uuid(5200L, 5L)
+    val siblingFolder = Uuid(5200L, 6L)
+    val deletedItem = Uuid(5200L, 10L)
+    val grandchildItem = Uuid(5200L, 11L)
+    val siblingItem = Uuid(5200L, 12L)
+    val skeleton =
+        listOf(
+            InventoryFolder(ids.root, null, "My Inventory", 8, 1),
+            InventoryFolder(lnf, ids.root, "Lost and Found", 16, 1),
+            InventoryFolder(parentFolder, ids.root, "Parent", -1, 1),
+            InventoryFolder(siblingFolder, ids.root, "Sibling", -1, 1),
+            InventoryFolder(keptChild, parentFolder, "Kept", -1, 1),
+            InventoryFolder(deletedChild, parentFolder, "Deleted", -1, 1),
+            InventoryFolder(grandchild, deletedChild, "Grandchild", -1, 1),
+        )
+    val replies =
+        mapOf(
+            deletedChild.toString() to
+                folderReplyXml(
+                    ids.agent,
+                    deletedChild,
+                    categories = listOf(categoryEntry(grandchild, deletedChild, "Grandchild", 1)),
+                    items = listOf(itemEntry(deletedItem, deletedChild, "DelItem", ids.asset)),
+                ),
+            grandchild.toString() to
+                folderReplyXml(
+                    ids.agent,
+                    grandchild,
+                    items = listOf(itemEntry(grandchildItem, grandchild, "GcItem", ids.asset)),
+                ),
+            siblingFolder.toString() to
+                folderReplyXml(
+                    ids.agent,
+                    siblingFolder,
+                    items = listOf(itemEntry(siblingItem, siblingFolder, "SibItem", ids.asset)),
+                ),
+            parentFolder.toString() to
+                folderReplyXml(
+                    ids.agent,
+                    parentFolder,
+                    categories = listOf(categoryEntry(keptChild, parentFolder, "Kept", 2)),
+                ),
+        )
+    return PruneFixture(skeleton, replies)
+}
+
+private suspend fun runPruneDeletedSubfoldersTest(
+    ids: SessionIds,
+    socket: ScriptedSocket,
+) {
+    val fx = buildPruneFixture(ids)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val session =
+        connectSkeletonSession(scope, socket, ids, fx.skeleton) { body ->
+            fx.replies.entries
+                .firstOrNull { (k, _) -> body.contains(k) }
+                ?.value ?: emptyFoldersXml()
+        }
+    session.fetchInventoryFolder(fx.deletedChild)
+    session.fetchInventoryFolder(fx.grandchild)
+    session.fetchInventoryFolder(fx.siblingFolder)
+    session.fetchInventoryFolder(fx.parentFolder)
+    val after = session.inventory.value
+    assertTrue(fx.parentFolder in after.loaded)
+    assertEquals(emptyList<InventoryItem>(), after.items[fx.parentFolder])
+    assertFalse(fx.deletedChild in after.folders || fx.grandchild in after.folders)
+    assertFalse(fx.deletedChild in after.items || fx.grandchild in after.items)
+    assertFalse(fx.deletedChild in after.loaded || fx.grandchild in after.loaded)
+    assertTrue(ids.root in after.folders && fx.keptChild in after.folders && fx.siblingFolder in after.folders)
+    assertEquals(listOf(fx.siblingItem), after.items[fx.siblingFolder]?.map { it.id })
+    assertTrue(session.orphanedFolders.value.isEmpty())
+    scope.cancel()
+}
+
+private suspend fun runCopyIntoEmptyFolderTest(
+    ids: SessionIds,
+    socket: ScriptedSocket,
+    clearSent: () -> Unit,
+    sentCopyCount: () -> Int,
+) {
+    val emptyFolder = Uuid(5300L, 1L)
+    val copiedItem = Uuid(5300L, 2L)
+    val skeleton =
+        listOf(
+            InventoryFolder(ids.root, null, "My Inventory", 8, 1),
+            InventoryFolder(emptyFolder, ids.root, "Empty Target", -1, 1),
+        )
+    var fetches = 0
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val session =
+        connectSkeletonSession(scope, socket, ids, skeleton) { body ->
+            when {
+                !body.contains(emptyFolder.toString()) -> emptyFoldersXml()
+                ++fetches == 1 -> folderReplyXml(ids.agent, emptyFolder)
+                else ->
+                    folderReplyXml(
+                        ids.agent,
+                        emptyFolder,
+                        items = listOf(itemEntry(copiedItem, emptyFolder, "Copied Thing", ids.asset)),
+                    )
+            }
+        }
+    session.fetchInventoryFolder(emptyFolder)
+    assertTrue(emptyFolder in session.inventory.value.loaded)
+    clearSent()
+    session.copyInventoryItem(ids.item, emptyFolder, "Copied Thing")
+    assertEquals(1, sentCopyCount())
+    assertEquals(2, fetches)
+    assertEquals(
+        listOf(copiedItem),
+        session.inventory.value.items[emptyFolder]
+            ?.map { it.id },
+    )
+    scope.cancel()
+}
+
+private fun emptyFoldersXml(): ByteArray = Llsd.toXml(mapOf("folders" to emptyList<Any>())).encodeToByteArray()
+
+private fun categoryEntry(
+    id: Uuid,
+    parentId: Uuid,
+    name: String,
+    version: Int,
+): Map<String, Any?> =
+    mapOf(
+        "category_id" to id,
+        "parent_id" to parentId,
+        "name" to name,
+        "type_default" to -1,
+        "version" to version,
+    )
+
+private fun itemEntry(
+    id: Uuid,
+    parentId: Uuid,
+    name: String,
+    assetId: Uuid,
+): Map<String, Any?> =
+    mapOf(
+        "item_id" to id,
+        "parent_id" to parentId,
+        "name" to name,
+        "type" to 6,
+        "inv_type" to 6,
+        "desc" to "",
+        "asset_id" to assetId,
+    )
+
+private fun folderReplyXml(
+    ownerId: Uuid,
+    folderId: Uuid,
+    categories: List<Map<String, Any?>> = emptyList(),
+    items: List<Map<String, Any?>> = emptyList(),
+): ByteArray =
+    Llsd
+        .toXml(
+            mapOf(
+                "folders" to
+                    listOf(
+                        mapOf(
+                            "folder_id" to folderId,
+                            "owner_id" to ownerId,
+                            "categories" to categories,
+                            "items" to items,
+                        ),
+                    ),
+            ),
+        ).encodeToByteArray()
+
+private suspend fun connectSkeletonSession(
+    scope: CoroutineScope,
+    socket: ScriptedSocket,
+    ids: SessionIds,
+    skeleton: List<InventoryFolder>,
+    onFetch: (String) -> ByteArray,
+): ViewerSession {
+    val caps = mapOf<String, Any?>("FetchInventoryDescendents2" to "http://test/fetch")
+    val http =
+        FakeHttp { url, body ->
+            when (url) {
+                "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
+                "http://test/fetch" -> HttpResponse(200, onFetch(body))
+                else -> HttpResponse(200, ByteArray(0))
+            }
+        }
+    val session = newSession(scope, socket, http)
+    connect(
+        session,
+        socket,
+        ids.agent,
+        ids.sessionId,
+        ConnectOptions(
+            seedCapability = "http://test/seed",
+            inventoryRootId = ids.root,
+            inventorySkeleton = skeleton,
+        ),
+    )
+    await("capabilities settled") { session.capabilities.value.containsKey("FetchInventoryDescendents2") }
+    return session
 }

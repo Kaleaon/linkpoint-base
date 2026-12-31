@@ -1,6 +1,10 @@
+@file:Suppress("ktlint:standard:max-line-length", "LargeClass", "LongMethod")
+
 package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.i18n.StringKeys
+import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.im.ScriptPermission
 import app.linkpoint.core.im.toRawBytes
 import app.linkpoint.core.llsd.Llsd
@@ -8,22 +12,25 @@ import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.GroupNoticeAttachment
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteEntry
 import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Msg
-import app.linkpoint.core.net.PacketCodec
 import app.linkpoint.core.net.WireReader
 import app.linkpoint.core.net.WireWriter
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * U-24 end to end over a scripted socket (no real sockets — the
@@ -45,37 +52,47 @@ class OfferSessionTest {
     private val item = Uuid(4000L, 1L)
     private val task = Uuid(5000L, 1L)
 
+    private val callingCards = Uuid(1000L, 4L)
+
     private fun skeleton() =
         listOf(
             InventoryFolder(root, null, "My Inventory", 8, 1),
             InventoryFolder(textures, root, "Textures", 0, 1),
             InventoryFolder(notecards, root, "Notecards", 6, 1),
-            InventoryFolder(Uuid(1000L, 4L), root, "Calling Cards", 2, 1),
+            InventoryFolder(callingCards, root, "Calling Cards", 2, 1),
         )
 
     private fun emptyFetchXml(): ByteArray = Llsd.toXml(mapOf("folders" to emptyList<Any>())).encodeToByteArray()
 
-    private fun testHttp(): FakeHttp {
+    private fun testHttp(
+        extraCaps: Map<String, Any?> =
+            mapOf(
+                "AcceptFriendship" to "http://test/accept-friend",
+                "DeclineFriendship" to "http://test/decline-friend",
+            ),
+        capHandler: ((String, String) -> HttpResponse)? = null,
+    ): FakeHttp {
         val caps =
             mapOf<String, Any?>(
                 "FetchInventoryDescendents2" to "http://test/fetch",
                 "AcceptGroupInvite" to "http://test/accept-group",
                 "DeclineGroupInvite" to "http://test/decline-group",
-            )
-        val http =
-            FakeHttp { url, _ ->
-                when (url) {
-                    "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
-                    "http://test/fetch" -> HttpResponse(200, emptyFetchXml())
-                    "http://test/accept-group", "http://test/decline-group" ->
-                        HttpResponse(200, Llsd.toXml(mapOf("success" to true)).encodeToByteArray())
-                    else -> HttpResponse(200, ByteArray(0))
-                }
+            ) + extraCaps
+        return FakeHttp { url, body ->
+            when (url) {
+                "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
+                "http://test/fetch" -> HttpResponse(200, emptyFetchXml())
+                "http://test/accept-group", "http://test/decline-group",
+                "http://test/accept-friend", "http://test/decline-friend",
+                ->
+                    capHandler?.invoke(url, body)
+                        ?: HttpResponse(200, Llsd.toXml(mapOf("success" to true)).encodeToByteArray())
+                else -> HttpResponse(200, ByteArray(0))
             }
-        return http
+        }
     }
 
-    private suspend fun connectReady(
+    private suspend fun connectAndAwaitCaps(
         session: ViewerSession,
         socket: ScriptedSocket,
     ) {
@@ -132,7 +149,7 @@ class OfferSessionTest {
 
     /** Every ImprovedInstantMessage the session has sent, decoded. */
     private fun sentIms(socket: ScriptedSocket): List<SentIm> =
-        socket.sent.map { PacketCodec.decode(it) }.filter { it.messageId == Msg.ImprovedInstantMessage }.map { p ->
+        sentPackets(socket, Msg.ImprovedInstantMessage).map { p ->
             val r = WireReader(p.body)
             r.uuid()
             r.uuid()
@@ -159,7 +176,7 @@ class OfferSessionTest {
             val socket = ScriptedSocket()
             val http = testHttp()
             val session = newSession(scope, socket, http)
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             val transaction = Uuid(6000L, 1L)
 
             socket.enqueue(
@@ -191,7 +208,10 @@ class OfferSessionTest {
             assertTrue("accept bucket is the Textures folder id", accept.bucket.contentEquals(textures.toRawBytes()))
             // Accepting fetched the destination folder so the item joins the model.
             await("destination folder fetched") {
-                http.requests.any { it.first == "http://test/fetch" && it.second.contains(textures.toString()) }
+                http.requests.any {
+                    it.first == "http://test/fetch" &&
+                        it.second.contains(textures.toString())
+                }
             }
             assertTrue(session.offers.value.isEmpty())
 
@@ -226,7 +246,7 @@ class OfferSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             val transaction = Uuid(6000L, 3L)
 
             socket.enqueue(
@@ -253,10 +273,7 @@ class OfferSessionTest {
             val accept = sentIms(socket).single()
             assertEquals(10, accept.dialog)
             assertEquals(task, accept.toAgent)
-            assertTrue(
-                "accept bucket is the Notecards folder id",
-                accept.bucket.contentEquals(notecards.toRawBytes()),
-            )
+            assertTrue("accept bucket is the Notecards folder id", accept.bucket.contentEquals(notecards.toRawBytes()))
             scope.cancel()
         }
 
@@ -265,7 +282,7 @@ class OfferSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
 
             socket.enqueue(
                 packet(
@@ -288,7 +305,7 @@ class OfferSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             val transaction = Uuid(6000L, 5L)
             val role = Uuid(6000L, 6L)
             val bucket = byteArrayOf(0, 0, 0, 50) + role.toRawBytes()
@@ -352,7 +369,7 @@ class OfferSessionTest {
             val socket = ScriptedSocket()
             val http = testHttp()
             val session = newSession(scope, socket, http)
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             val bucket = byteArrayOf(0, 0, 0, 0) + Uuid(6000L, 7L).toRawBytes()
 
             // Stored while offline: no transaction id, the Offline byte set.
@@ -391,7 +408,8 @@ class OfferSessionTest {
             await("second offline invite surfaced") {
                 session.offers.value
                     .filterIsInstance<PendingOffer.GroupInvite>()
-                    .size == 1
+                    .size ==
+                    1
             }
             session.declineOffer(
                 session.offers.value
@@ -402,6 +420,262 @@ class OfferSessionTest {
             scope.cancel()
         }
 
+    // ---- friendship offers ---------------------------------------------------
+
+    @Test fun friendOfferOnlineAnswersByUdp() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val socket = ScriptedSocket()
+            val http = testHttp()
+            val session = newSession(scope, socket, http)
+            connectAndAwaitCaps(session, socket)
+            val txAccept = Uuid(6100L, 1L)
+            val txDecline = Uuid(6100L, 2L)
+
+            socket.enqueue(
+                packet(
+                    2,
+                    Msg.ImprovedInstantMessage,
+                    imBody(offerer, 38, txAccept, "Online Friend", "Be my friend?"),
+                ),
+            )
+            await("online friend offer surfaced") {
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .size == 1
+            }
+            val first =
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .single()
+            assertEquals(txAccept, first.id)
+            assertEquals(txAccept, first.transactionId)
+            assertFalse(first.offline)
+
+            session.acceptOffer(first)
+            await("UDP AcceptFriendship sent") { sentPackets(socket, Msg.AcceptFriendship).size == 1 }
+            val acceptReader = WireReader(sentPackets(socket, Msg.AcceptFriendship).single().body)
+            assertEquals(agent, acceptReader.uuid())
+            assertEquals(sessionId, acceptReader.uuid())
+            assertEquals(txAccept, acceptReader.uuid())
+            assertTrue(session.offers.value.isEmpty())
+            assertTrue(http.requests.none { it.first == "http://test/accept-friend" })
+
+            socket.enqueue(
+                packet(
+                    3,
+                    Msg.ImprovedInstantMessage,
+                    imBody(offerer, 38, txDecline, "Online Friend", "Be my friend?"),
+                ),
+            )
+            await("second online friend offer surfaced") {
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .size == 1
+            }
+            session.declineOffer(
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .single(),
+            )
+            await("UDP DeclineFriendship sent") { sentPackets(socket, Msg.DeclineFriendship).size == 1 }
+            val declineReader = WireReader(sentPackets(socket, Msg.DeclineFriendship).single().body)
+            assertEquals(agent, declineReader.uuid())
+            assertEquals(sessionId, declineReader.uuid())
+            assertEquals(txDecline, declineReader.uuid())
+            assertTrue(http.requests.none { it.first == "http://test/decline-friend" })
+            scope.cancel()
+        }
+
+    @Test fun multipleOfflineFriendOffersAnswerByCapabilityAndStayIsolated() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val socket = ScriptedSocket()
+            val http = testHttp()
+            val session = newSession(scope, socket, http)
+            connectAndAwaitCaps(session, socket)
+            val senderOne = Uuid(6200L, 1L)
+            val senderTwo = Uuid(6200L, 2L)
+
+            socket.enqueue(
+                packet(
+                    2,
+                    Msg.ImprovedInstantMessage,
+                    imBody(senderOne, 38, Uuid.ZERO, "Alice Offline", "Add me", offline = 1),
+                ),
+            )
+            socket.enqueue(
+                packet(
+                    3,
+                    Msg.ImprovedInstantMessage,
+                    imBody(senderTwo, 38, Uuid.ZERO, "Bob Offline", "Add me too", offline = 1),
+                ),
+            )
+            await("both offline friend offers surfaced") {
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .size == 2
+            }
+            val offers = session.offers.value.filterIsInstance<PendingOffer.Friend>()
+            val alice = offers.first { it.fromId == senderOne }
+            val bob = offers.first { it.fromId == senderTwo }
+            assertEquals(senderOne, alice.id)
+            assertEquals(senderTwo, bob.id)
+            assertEquals(null, alice.transactionId)
+            assertEquals(null, bob.transactionId)
+            assertTrue(alice.offline)
+            assertTrue(bob.offline)
+
+            // Accepting Alice calls AcceptFriendship cap with her agent ID and calling cards folder,
+            // sends no UDP packet, and leaves Bob's offline offer intact.
+            session.acceptOffer(alice)
+            await("accept-friend cap posted") { http.requests.any { it.first == "http://test/accept-friend" } }
+            val acceptReq = http.requests.first { it.first == "http://test/accept-friend" }
+            assertTrue("accept body names sender", acceptReq.second.contains(senderOne.toString()))
+            assertTrue("accept body names calling cards folder", acceptReq.second.contains(callingCards.toString()))
+            assertTrue("no UDP AcceptFriendship for offline offer", sentPackets(socket, Msg.AcceptFriendship).isEmpty())
+            assertEquals(listOf(bob), session.offers.value.filterIsInstance<PendingOffer.Friend>())
+
+            // Declining Bob calls DeclineFriendship cap with his agent ID and sends no UDP packet.
+            session.declineOffer(bob)
+            await("decline-friend cap posted") { http.requests.any { it.first == "http://test/decline-friend" } }
+            val declineReq = http.requests.first { it.first == "http://test/decline-friend" }
+            assertTrue("decline body names sender", declineReq.second.contains(senderTwo.toString()))
+            assertTrue(
+                "no UDP DeclineFriendship for offline offer",
+                sentPackets(socket, Msg.DeclineFriendship).isEmpty(),
+            )
+            assertTrue(
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .isEmpty(),
+            )
+            scope.cancel()
+        }
+
+    @Test fun offlineFriendOfferMissingCapabilityEmitsErrorNotice() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val socket = ScriptedSocket()
+            val session =
+                newSession(
+                    scope,
+                    socket,
+                    testHttp(extraCaps = mapOf("AcceptFriendship" to "http://test/accept-friend")),
+                )
+            val notices = CopyOnWriteArrayList<ViewerNotice>()
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { session.notices.collect { notices += it } }
+            connectAndAwaitCaps(session, socket)
+            val senderOne = Uuid(6300L, 1L)
+            val senderTwo = Uuid(6300L, 2L)
+
+            socket.enqueue(
+                packet(
+                    2,
+                    Msg.ImprovedInstantMessage,
+                    imBody(senderOne, 38, Uuid.ZERO, "NoCap One", "Hi", offline = 1),
+                ),
+            )
+            socket.enqueue(
+                packet(
+                    3,
+                    Msg.ImprovedInstantMessage,
+                    imBody(senderTwo, 38, Uuid.ZERO, "NoCap Two", "Hi", offline = 1),
+                ),
+            )
+            await("two offline offers surfaced") {
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .size == 2
+            }
+            val first =
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .first { it.fromId == senderOne }
+            session.declineOffer(first)
+
+            await("no-cap notice emitted") { notices.filterIsInstance<ViewerNotice.Error>().isNotEmpty() }
+            assertEquals(
+                StringsTable.text(StringKeys.FRIEND_OFFER_NO_CAP, "en"),
+                notices.filterIsInstance<ViewerNotice.Error>().first().text,
+            )
+            assertTrue(sentPackets(socket, Msg.DeclineFriendship).isEmpty())
+            assertEquals(
+                listOf(senderTwo),
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .map { it.fromId },
+            )
+            scope.cancel()
+        }
+
+    @Test fun offlineFriendOfferRefusedOrFailedEmitsErrorNotice() =
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val socket = ScriptedSocket()
+            val session =
+                newSession(
+                    scope,
+                    socket,
+                    testHttp { url, _ ->
+                        when (url) {
+                            "http://test/accept-friend" ->
+                                HttpResponse(200, Llsd.toXml(mapOf("success" to false)).encodeToByteArray())
+                            "http://test/decline-friend" -> error("network down")
+                            else -> HttpResponse(200, ByteArray(0))
+                        }
+                    },
+                )
+            val notices = CopyOnWriteArrayList<ViewerNotice>()
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { session.notices.collect { notices += it } }
+            connectAndAwaitCaps(session, socket)
+            val senderOne = Uuid(6300L, 3L)
+            val senderTwo = Uuid(6300L, 4L)
+
+            socket.enqueue(
+                packet(
+                    2,
+                    Msg.ImprovedInstantMessage,
+                    imBody(senderOne, 38, Uuid.ZERO, "Refused", "Hi", offline = 1),
+                ),
+            )
+            socket.enqueue(
+                packet(
+                    3,
+                    Msg.ImprovedInstantMessage,
+                    imBody(senderTwo, 38, Uuid.ZERO, "Failed", "Hi", offline = 1),
+                ),
+            )
+            await("two offline offers surfaced") {
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .size == 2
+            }
+            val first =
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .first { it.fromId == senderOne }
+            val second =
+                session.offers.value
+                    .filterIsInstance<PendingOffer.Friend>()
+                    .first { it.fromId == senderTwo }
+
+            session.acceptOffer(first)
+            await("refused notice emitted") { notices.filterIsInstance<ViewerNotice.Error>().size == 1 }
+            assertEquals(
+                StringsTable.text(StringKeys.FRIEND_OFFER_REFUSED, "en", mapOf("status" to "200")),
+                notices.filterIsInstance<ViewerNotice.Error>()[0].text,
+            )
+
+            session.declineOffer(second)
+            await("failed notice emitted") { notices.filterIsInstance<ViewerNotice.Error>().size == 2 }
+            assertEquals(
+                StringsTable.text(StringKeys.FRIEND_OFFER_FAILED, "en", mapOf("reason" to "network down")),
+                notices.filterIsInstance<ViewerNotice.Error>()[1].text,
+            )
+            scope.cancel()
+        }
+
     // ---- script dialogs and questions -----------------------------------------
 
     @Test fun scriptDialogAnswersWithChosenButtonAndDismissalIsSilent() =
@@ -409,7 +683,7 @@ class OfferSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             val objectId = Uuid(7000L, 1L)
             val owner = Uuid(7000L, 2L)
 
@@ -479,7 +753,7 @@ class OfferSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             val questions = ScriptPermission.TRIGGER_ANIMATION or ScriptPermission.TELEPORT
 
             fun questionPacket(seq: Int) =
@@ -487,8 +761,9 @@ class OfferSessionTest {
                     seq,
                     Msg.ScriptQuestion,
                     WireWriter()
-                        .uuid(task)
-                        .uuid(item)
+                        .uuid(
+                            task,
+                        ).uuid(item)
                         .str1("Elevator")
                         .str1("Some Owner")
                         .s32(questions)
@@ -500,7 +775,8 @@ class OfferSessionTest {
             await("script question surfaced") {
                 session.offers.value
                     .filterIsInstance<PendingOffer.ScriptPermissions>()
-                    .size == 1
+                    .size ==
+                    1
             }
             session.acceptOffer(
                 session.offers.value
@@ -519,7 +795,8 @@ class OfferSessionTest {
             await("second question surfaced") {
                 session.offers.value
                     .filterIsInstance<PendingOffer.ScriptPermissions>()
-                    .size == 1
+                    .size ==
+                    1
             }
             session.declineOffer(
                 session.offers.value
@@ -543,7 +820,7 @@ class OfferSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             val objectId = Uuid(8000L, 1L)
 
             val body =
@@ -609,7 +886,7 @@ class OfferSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             val objectId = Uuid(8000L, 10L)
 
             fun loadUrlPacket(
@@ -722,7 +999,7 @@ class OfferSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             val lureId = Uuid(9000L, 1L)
 
             socket.enqueue(
@@ -755,7 +1032,7 @@ class OfferSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             val notice =
                 GroupNotice(
                     Uuid(9000L, 2L),
@@ -790,7 +1067,7 @@ class OfferSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, testHttp())
-            connectReady(session, socket)
+            connectAndAwaitCaps(session, socket)
             session.muteStore.replaceAll(
                 listOf(
                     MuteEntry(MuteType.RESIDENT, offerer, "Giver Resident", 0),
