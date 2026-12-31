@@ -929,6 +929,9 @@ internal class SessionConnectionDelegate(
             closeChildren()
             _nearby.value = emptyList()
             teleport.resetOnTeardown()
+            _presenceStatus.value = app.linkpoint.core.im.PresenceStatus.ONLINE
+            presenceAutoResponsePolicy.clearHistory()
+            recomputeControlFlags()
             _state.value = ConnectionState.DISCONNECTED
         }
     }
@@ -940,7 +943,26 @@ internal class SessionConnectionDelegate(
                 f and (AgentControl.AT_POS or AgentControl.AT_NEG or AgentControl.LEFT_POS or AgentControl.LEFT_NEG) !=
                     0L
             if (moving && (keyboardRunning || gameControl.lastActions.isRunning)) f = f or AgentControl.FAST_AT
+            if (_presenceStatus.value != app.linkpoint.core.im.PresenceStatus.ONLINE) {
+                f = f or AgentControl.AWAY
+            }
             controlFlags = f
+        }
+    }
+
+    fun setPresenceStatus(status: app.linkpoint.core.im.PresenceStatus) {
+        with(ctx) {
+            _presenceStatus.value = status
+            recomputeControlFlags()
+            if (_state.value == ConnectionState.CONNECTED) {
+                sendAgentUpdate()
+            }
+        }
+    }
+
+    fun updatePresenceAutoResponseConfig(config: app.linkpoint.core.im.PresenceAutoResponseConfig) {
+        with(ctx) {
+            _presenceAutoResponseConfig.value = config
         }
     }
 
@@ -1172,8 +1194,10 @@ internal class SessionConnectionDelegate(
         with(ctx) {
             while (currentCoroutineContext().isActive) {
                 delay(watchdogIntervalMs)
-                // Expire stale typing indications (U-18) even while idle.
-                conversationStore.sweepTyping(clock())
+                // Expire stale typing indications (U-18) and timed group snoozes even while idle.
+                val nowMs = clock()
+                conversationStore.sweepTyping(nowMs)
+                conversationStore.sweepSnoozes(nowMs)
                 val c = circuit ?: continue
                 if (_state.value == ConnectionState.CONNECTED && clock() - c.lastReceivedAt > silenceTimeoutMs) {
                     scheduleCircuitRecovery()

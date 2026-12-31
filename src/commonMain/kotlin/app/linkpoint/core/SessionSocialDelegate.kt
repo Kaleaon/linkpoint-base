@@ -547,6 +547,32 @@ internal class SessionSocialDelegate(
         }
     }
 
+    fun sendBusyAutoResponse(
+        toId: Uuid,
+        text: String,
+        sessionIdForIm: Uuid? = null,
+    ) {
+        with(ctx) {
+            requireConnected()
+            val t = text.trim()
+            if (t.isEmpty()) return
+            val sid = sessionIdForIm ?: Messages.imSessionId(agentId, toId)
+            circuit!!.send(
+                Messages.instantMessage(
+                    agentId = agentId,
+                    sessionId = sessionId,
+                    fromName = login!!.fullName,
+                    toId = toId,
+                    text = t,
+                    dialog = ImDialog.BUSY_AUTO_RESPONSE,
+                    sessionIdForIm = sid,
+                ),
+            )
+            addChat(ChatEntry(nextId(), ChatKind.IM, toId, login!!.fullName, t, 1, sid, true, clock()))
+            conversationStore.noteOutbound(sid, clock())
+        }
+    }
+
     internal suspend fun retrieveOfflineMessages() {
         with(ctx) {
             if (offlineMessagesRequested) return

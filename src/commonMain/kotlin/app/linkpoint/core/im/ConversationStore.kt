@@ -17,6 +17,12 @@ import kotlinx.coroutines.flow.update
  */
 const val TYPING_EXPIRY_MS = 10_000L
 
+/** Default Firestorm-aligned group chat snooze duration (15 minutes = 900 seconds). */
+const val DEFAULT_GROUP_SNOOZE_DURATION_MS = 15L * 60L * 1_000L
+
+/** Sentinel deadline indicating a conversation is snoozed until explicitly cleared. */
+const val SNOOZE_INDEFINITE = Long.MAX_VALUE
+
 /**
  * One IM conversation's shell-facing state (design §14 U-18).
  *
@@ -29,13 +35,16 @@ const val TYPING_EXPIRY_MS = 10_000L
  * ourselves — the session filters our own indications out before they
  * reach the store). [lastActivityMs] is the session clock of the last
  * message in either direction, for shells that sort conversations by
- * recency.
+ * recency. [snoozedUntilMs] is the session-clock deadline until which
+ * unread counts and alert triggers are suppressed (`null` when not
+ * snoozed, [SNOOZE_INDEFINITE] when snoozed indefinitely).
  */
 data class ConversationState(
     val key: Uuid,
     val unread: Int = 0,
     val typing: Set<Uuid> = emptySet(),
     val lastActivityMs: Long = 0,
+    val snoozedUntilMs: Long? = null,
 )
 
 /**
@@ -79,32 +88,124 @@ class ConversationStore {
     val totalUnread: Int get() = _conversations.value.values.sumOf { it.unread }
 
     /** The agents currently typing in [key], with expired indications filtered out. */
-    fun typingIn(key: Uuid, nowMs: Long): Set<Uuid> {
-        val state = _conversations.value[key] ?: return emptySet()
-        if (state.typing.isEmpty()) return emptySet()
-        val deadlines = typingDeadlines[key] ?: return state.typing
-        return state.typing.filter { id -> (deadlines[id] ?: 0L) > nowMs }.toSet()
+    fun typingIn(
+        key: Uuid,
+        nowMs: Long,
+    ): Set<Uuid> {
+        val state = _conversations.value[key]
+        return if (state == null || state.typing.isEmpty()) {
+            emptySet()
+        } else {
+            val deadlines = typingDeadlines[key]
+            if (deadlines == null) {
+                state.typing
+            } else {
+                state.typing.filter { id -> (deadlines[id] ?: 0L) > nowMs }.toSet()
+            }
+        }
     }
 
     /**
      * Record inbound conversation text in [key]. Counts as unread
-     * unless [active] (the shell has this conversation on screen).
-     * Either way the sender has stopped typing to send, so their
-     * typing indication in this conversation clears.
+     * unless [active] (the shell has this conversation on screen) or
+     * currently snoozed at [nowMs]. Either way the sender has stopped
+     * typing to send, so their typing indication in this conversation
+     * clears and [ConversationState.lastActivityMs] updates.
      */
-    fun noteInbound(key: Uuid, fromId: Uuid, active: Boolean, nowMs: Long) {
+    fun noteInbound(
+        key: Uuid,
+        fromId: Uuid,
+        active: Boolean,
+        nowMs: Long,
+    ) {
         clearTyping(key, fromId)
         _conversations.update { cur ->
             val old = cur[key] ?: ConversationState(key)
-            cur + (key to old.copy(
-                unread = if (active) old.unread else old.unread + 1,
-                lastActivityMs = nowMs,
-            ))
+            val until = old.snoozedUntilMs
+            val snoozed = until != null && (until == SNOOZE_INDEFINITE || nowMs < until)
+            val nextSnoozedUntil = if (snoozed) until else null
+            cur + (
+                key to
+                    old.copy(
+                        unread = if (active || snoozed) old.unread else old.unread + 1,
+                        lastActivityMs = nowMs,
+                        snoozedUntilMs = nextSnoozedUntil,
+                    )
+            )
         }
     }
 
+    /**
+     * Snooze [key] for [durationMs] starting at [nowMs] (or indefinitely
+     * when [durationMs] is [SNOOZE_INDEFINITE]). While snoozed, inbound
+     * messages stay in the chat log and update activity, but unread
+     * counts do not increment. Passing a non-positive [durationMs] clears
+     * any active snooze.
+     */
+    fun snooze(
+        key: Uuid,
+        durationMs: Long = DEFAULT_GROUP_SNOOZE_DURATION_MS,
+        nowMs: Long,
+    ) {
+        if (durationMs <= 0L) {
+            clearSnooze(key)
+            return
+        }
+        val until =
+            if (durationMs == SNOOZE_INDEFINITE || nowMs > Long.MAX_VALUE - durationMs) {
+                SNOOZE_INDEFINITE
+            } else {
+                nowMs + durationMs
+            }
+        _conversations.update { cur ->
+            val old = cur[key] ?: ConversationState(key)
+            cur + (key to old.copy(snoozedUntilMs = until))
+        }
+    }
+
+    /** Clear any active snooze on [key] so unread counting resumes immediately. */
+    fun clearSnooze(key: Uuid) {
+        _conversations.update { cur ->
+            val old = cur[key] ?: return@update cur
+            if (old.snoozedUntilMs == null) cur else cur + (key to old.copy(snoozedUntilMs = null))
+        }
+    }
+
+    /** True when [key] is snoozed at [nowMs]. */
+    fun isSnoozed(
+        key: Uuid,
+        nowMs: Long,
+    ): Boolean {
+        val until = _conversations.value[key]?.snoozedUntilMs ?: return false
+        return until == SNOOZE_INDEFINITE || nowMs < until
+    }
+
+    /**
+     * Expire timed snoozes whose deadline has passed. Returns true when
+     * anything changed. Driven by the session's watchdog so snooze state
+     * clears promptly even while a conversation is idle.
+     */
+    fun sweepSnoozes(nowMs: Long): Boolean {
+        var changed = false
+        _conversations.update { cur ->
+            var next = cur
+            for ((key, state) in cur) {
+                val until = state.snoozedUntilMs ?: continue
+                if (until != SNOOZE_INDEFINITE && until <= nowMs) {
+                    changed = true
+                    next = next + (key to state.copy(snoozedUntilMs = null))
+                }
+            }
+            next
+        }
+        return changed
+    }
+
     /** Record our own message in [key]: activity only — our sends never count as unread. */
-    fun noteOutbound(key: Uuid, nowMs: Long) {
+    fun noteOutbound(
+        key: Uuid,
+        nowMs: Long,
+    ) {
         _conversations.update { cur ->
             val old = cur[key] ?: ConversationState(key)
             cur + (key to old.copy(lastActivityMs = nowMs))
@@ -120,7 +221,12 @@ class ConversationStore {
     }
 
     /** A typing indication from [agentId] in [key]: dialog 41 starts (and refreshes), 42 stops. */
-    fun noteTyping(key: Uuid, agentId: Uuid, typing: Boolean, nowMs: Long) {
+    fun noteTyping(
+        key: Uuid,
+        agentId: Uuid,
+        typing: Boolean,
+        nowMs: Long,
+    ) {
         if (typing) {
             val cur = typingDeadlines[key] ?: emptyMap()
             typingDeadlines[key] = cur + (agentId to nowMs + TYPING_EXPIRY_MS)
@@ -142,7 +248,10 @@ class ConversationStore {
         }
     }
 
-    private fun clearTyping(key: Uuid, agentId: Uuid) {
+    private fun clearTyping(
+        key: Uuid,
+        agentId: Uuid,
+    ) {
         val cur = typingDeadlines[key]
         if (cur != null && agentId in cur) {
             val next = cur - agentId
@@ -169,7 +278,9 @@ class ConversationStore {
             _conversations.update { cur ->
                 val old = cur[key] ?: return@update cur
                 val keptTyping = old.typing - expired
-                if (keptTyping == old.typing) cur else {
+                if (keptTyping == old.typing) {
+                    cur
+                } else {
                     changed = true
                     cur + (key to old.copy(typing = keptTyping))
                 }
