@@ -146,8 +146,13 @@ object J2kHeader {
             }
         }
         if (p + 2 + 40 > b.size || u16(p) != 0xFF4F || u16(p + 2) != 0xFF51) return null
-        val xsiz = u32(p + 8); val ysiz = u32(p + 12); val xo = u32(p + 16); val yo = u32(p + 20)
-        val w = xsiz - xo; val h = ysiz - yo
-        return if (w > 0 && h > 0) w to h else null
+        val xsiz = u32(p + 8).toLong() and 0xFFFFFFFFL
+        val ysiz = u32(p + 12).toLong() and 0xFFFFFFFFL
+        val xo = u32(p + 16).toLong() and 0xFFFFFFFFL
+        val yo = u32(p + 20).toLong() and 0xFFFFFFFFL
+        val w = xsiz - xo
+        val h = ysiz - yo
+        val validRange = 1L..Int.MAX_VALUE.toLong()
+        return if (w in validRange && h in validRange) w.toInt() to h.toInt() else null
     }
 }

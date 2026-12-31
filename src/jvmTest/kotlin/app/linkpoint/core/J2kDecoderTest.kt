@@ -198,6 +198,110 @@ class J2kDecoderTest {
         assertThrows(J2kException::class.java) { J2kDecoder.decode(precinctOom, 0) }
     }
 
+    private fun buildCustomSizCodestream(
+        imageSize: Pair<Int, Int>,
+        imageOrigin: Pair<Int, Int>,
+        tileSize: Pair<Int, Int>,
+        tileOrigin: Pair<Int, Int>,
+        csiz: Int = 1,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.u16(0xFF4F) // SOC
+        out.u16(0xFF51) // SIZ
+        out.u16(38 + csiz * 3)
+        out.u16(0) // Rsiz
+        out.u32(imageSize.first); out.u32(imageSize.second)
+        out.u32(imageOrigin.first); out.u32(imageOrigin.second)
+        out.u32(tileSize.first); out.u32(tileSize.second)
+        out.u32(tileOrigin.first); out.u32(tileOrigin.second)
+        out.u16(csiz)
+        repeat(csiz) { out.write(7); out.write(1); out.write(1) }
+        out.u16(0xFF52) // COD
+        out.u16(12)
+        out.write(0); out.write(0); out.u16(1); out.write(0)
+        out.write(0); out.write(4); out.write(4); out.write(0); out.write(1)
+        out.u16(0xFF5C) // QCD
+        out.u16(4)
+        out.write(0x40); out.write(0x40)
+        out.u16(0xFF90) // SOT
+        out.u16(10); out.u16(0); out.u32(0); out.write(0); out.write(1)
+        out.u16(0xFF93) // SOD
+        out.u16(0xFFD9) // EOC
+        return out.toByteArray()
+    }
+
+    @Test(timeout = 3000)
+    fun overflowingSizDimensionsThrowJ2kExceptionInsteadOfOom() {
+        // 81-byte crafted codestream: xsiz=0x53724E00 (1_400_000_000), xosiz=0xAC8DB200 (-1_400_000_000 as signed Int)
+        val crafted = buildCustomSizCodestream(
+            imageSize = 0x53724E00 to 2,
+            imageOrigin = 0xAC8DB200.toInt() to 0,
+            tileSize = 1 to 1,
+            tileOrigin = 0 to 0,
+        )
+        assertEquals(81, crafted.size)
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(crafted, 0) }
+        assertNull(J2kHeader.size(crafted))
+
+        // High-bit-set (negative signed Int) yosiz
+        val negativeYosiz = buildCustomSizCodestream(
+            imageSize = 2 to 0x53724E00,
+            imageOrigin = 0 to 0xAC8DB200.toInt(),
+            tileSize = 1 to 1,
+            tileOrigin = 0 to 0,
+        )
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(negativeYosiz, 0) }
+        assertNull(J2kHeader.size(negativeYosiz))
+
+        // Unsigned xsiz exceeding Int.MAX_VALUE with xosiz = 0
+        val unsignedXsizTooLarge = buildCustomSizCodestream(
+            imageSize = 0x80000001.toInt() to 1,
+            imageOrigin = 0 to 0,
+            tileSize = 1 to 1,
+            tileOrigin = 0 to 0,
+        )
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(unsignedXsizTooLarge, 0) }
+        assertNull(J2kHeader.size(unsignedXsizTooLarge))
+    }
+
+    @Test(timeout = 3000)
+    fun oversizedAndInvalidTileSizGeometryThrowsJ2kException() {
+        // Non-zero offset whose width * height exceeds 16M pixels (4097 * 4096)
+        val oversizedWithOffset = buildCustomSizCodestream(
+            imageSize = 4197 to 4196,
+            imageOrigin = 100 to 100,
+            tileSize = 4097 to 4096,
+            tileOrigin = 100 to 100,
+            csiz = 4,
+        )
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(oversizedWithOffset, 0) }
+        assertEquals(4097 to 4096, J2kHeader.size(oversizedWithOffset))
+
+        // Invalid tile origin (xtosiz + xtsiz <= xosiz)
+        val badTileOrigin = buildCustomSizCodestream(
+            imageSize = 32 to 32,
+            imageOrigin = 16 to 0,
+            tileSize = 8 to 32,
+            tileOrigin = 0 to 0,
+        )
+        assertThrows(J2kException::class.java) { J2kDecoder.decode(badTileOrigin, 0) }
+    }
+
+    @Test(timeout = 3000)
+    fun boundaryCoordinatesNearIntMaxValueDoNotOverflow() {
+        // Valid 4x4 image positioned at Int.MAX_VALUE - 4..Int.MAX_VALUE
+        val nearMax = buildCustomSizCodestream(
+            imageSize = Int.MAX_VALUE to 4,
+            imageOrigin = (Int.MAX_VALUE - 4) to 0,
+            tileSize = 4 to 4,
+            tileOrigin = (Int.MAX_VALUE - 4) to 0,
+        )
+        assertEquals(4 to 4, J2kHeader.size(nearMax))
+        val img = J2kDecoder.decode(nearMax, 0)
+        assertEquals(4, img.width)
+        assertEquals(4, img.height)
+    }
+
     @Test fun varyingCodeBlockSizesBackToBackMatchReferences() {
         val fixtures = listOf("cblk64x16", "cblk16", "rev5", "cblk64x16", "cblk16", "tiles")
         val decoded = fixtures.map { name ->

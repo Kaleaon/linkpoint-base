@@ -22,8 +22,16 @@ object J2kDecoder {
 // Seam #9 (§2 9g): floorDiv/floorMod are the common core/io helpers and
 // the sample quantiser uses roundToInt — this file lives in commonMain,
 // where the java.lang.Math spellings it used before do not exist.
-private fun ceilDiv(a: Int, b: Int): Int = floorDiv(a + b - 1, b)
-private fun ceilDivPow2(a: Int, p: Int): Int = (a + (1 shl p) - 1) shr p
+private fun ceilDiv(a: Int, b: Int): Int {
+    val num = a.toLong() + b.toLong() - 1L
+    val den = b.toLong()
+    var q = num / den
+    if ((num xor den) < 0L && q * den != num) q--
+    return q.toInt()
+}
+
+private fun ceilDivPow2(a: Int, p: Int): Int =
+    if (p <= 0) a else ((a.toLong() + (1L shl p) - 1L) shr p).toInt()
 
 private class Siz(
     val xsiz: Int, val ysiz: Int, val xosiz: Int, val yosiz: Int,
@@ -144,6 +152,9 @@ private class Band(val orient: Int, val x0: Int, val y0: Int, val x1: Int, val y
 
 private const val MAX_PRECINCTS_PER_RESOLUTION = 65_536L
 private const val MAX_TOTAL_PRECINCTS = 262_144L
+private const val MAX_IMAGE_PIXELS = 16L * 1024L * 1024L
+private const val MAX_OUTPUT_BYTES = MAX_IMAGE_PIXELS * 4L
+private const val UNSIGNED_INT_MASK = 0xFFFFFFFFL
 
 private class Resolution(val level: Int, val x0: Int, val y0: Int, val x1: Int, val y1: Int, val ppx: Int, val ppy: Int) {
     val bands = ArrayList<Band>()
@@ -305,12 +316,28 @@ private class Codestream(private val data: ByteArray) {
     }
 
     private fun newTile(index: Int): Tile {
-        val tx = index % numXTiles; val ty = index / numXTiles
-        return Tile(
-            index,
-            max(siz.xtosiz + tx * siz.xtsiz, siz.xosiz), max(siz.ytosiz + ty * siz.ytsiz, siz.yosiz),
-            min(siz.xtosiz + (tx + 1) * siz.xtsiz, siz.xsiz), min(siz.ytosiz + (ty + 1) * siz.ytsiz, siz.ysiz),
-        )
+        if (index < 0 || index.toLong() >= numXTiles.toLong() * numYTiles.toLong()) {
+            throw J2kException("Invalid tile index $index")
+        }
+        val tx = (index % numXTiles).toLong()
+        val ty = (index / numXTiles).toLong()
+        val x0 = max(siz.xtosiz.toLong() + tx * siz.xtsiz.toLong(), siz.xosiz.toLong()).toInt()
+        val y0 = max(siz.ytosiz.toLong() + ty * siz.ytsiz.toLong(), siz.yosiz.toLong()).toInt()
+        val x1 = min(siz.xtosiz.toLong() + (tx + 1L) * siz.xtsiz.toLong(), siz.xsiz.toLong()).toInt()
+        val y1 = min(siz.ytosiz.toLong() + (ty + 1L) * siz.ytsiz.toLong(), siz.ysiz.toLong()).toInt()
+        return Tile(index, x0, y0, x1, y1)
+    }
+
+    private fun validateAxis(size: Long, origin: Long, tileSize: Long, tileOrigin: Long) {
+        val validImage = origin < size && tileSize > 0L
+        val validTile = tileOrigin <= origin && tileOrigin + tileSize > origin
+        if (!validImage || !validTile) throw J2kException("Invalid image size")
+    }
+
+    private fun tileCount(size: Long, tileOrigin: Long, tileSize: Long): Int {
+        val count = (size - tileOrigin + tileSize - 1L) / tileSize
+        if (count !in 1L..Int.MAX_VALUE.toLong()) throw J2kException("Invalid tile grid")
+        return count.toInt()
     }
 
     private fun parseSiz(p: Int) {
@@ -323,11 +350,24 @@ private class Codestream(private val data: ByteArray) {
             if (xr[i] != 1 || yr[i] != 1) throw J2kException("Sub-sampled components are not supported")
             if (prec[i] > 16) throw J2kException("Precision above 16 bits is not supported")
         }
-        siz = Siz(u32(p + 2), u32(p + 6), u32(p + 10), u32(p + 14), u32(p + 18), u32(p + 22), u32(p + 26), u32(p + 30), prec, sgn, xr, yr)
-        if (siz.xsiz <= siz.xosiz || siz.ysiz <= siz.yosiz || siz.xtsiz <= 0 || siz.ytsiz <= 0) throw J2kException("Invalid image size")
-        if ((siz.xsiz - siz.xosiz).toLong() * (siz.ysiz - siz.yosiz) > 16L * 1024 * 1024) throw J2kException("Image is too large")
-        numXTiles = ceilDiv(siz.xsiz - siz.xtosiz, siz.xtsiz)
-        numYTiles = ceilDiv(siz.ysiz - siz.ytosiz, siz.ytsiz)
+        val coords = LongArray(8) { i -> u32(p + 2 + i * 4).toLong() and UNSIGNED_INT_MASK }
+        if (coords.any { it > Int.MAX_VALUE.toLong() }) throw J2kException("Invalid image size")
+        val xsiz = coords[0]; val ysiz = coords[1]; val xosiz = coords[2]; val yosiz = coords[3]
+        val xtsiz = coords[4]; val ytsiz = coords[5]; val xtosiz = coords[6]; val ytosiz = coords[7]
+        validateAxis(xsiz, xosiz, xtsiz, xtosiz)
+        validateAxis(ysiz, yosiz, ytsiz, ytosiz)
+        val width = xsiz - xosiz
+        val height = ysiz - yosiz
+        if (width > MAX_IMAGE_PIXELS || height > MAX_IMAGE_PIXELS || width * height > MAX_IMAGE_PIXELS) {
+            throw J2kException("Image is too large")
+        }
+        numXTiles = tileCount(xsiz, xtosiz, xtsiz)
+        numYTiles = tileCount(ysiz, ytosiz, ytsiz)
+        siz = Siz(
+            xsiz.toInt(), ysiz.toInt(), xosiz.toInt(), yosiz.toInt(),
+            xtsiz.toInt(), ytsiz.toInt(), xtosiz.toInt(), ytosiz.toInt(),
+            prec, sgn, xr, yr,
+        )
     }
 
     private fun parseCod(p: Int, end: Int): Cod {
@@ -391,7 +431,10 @@ private class Codestream(private val data: ByteArray) {
                 val band = if (r == 0) Band(0, res.x0, res.y0, res.x1, res.y1) else {
                     val n = nl - r + 1 // decomposition level of these subbands
                     val xo = if (orient == 1 || orient == 3) 1 else 0; val yo = if (orient == 2 || orient == 3) 1 else 0
-                    fun f(v: Int, o: Int) = floorDiv(v - (1 shl (n - 1)) * o + (1 shl n) - 1, 1 shl n)
+                    fun f(v: Int, o: Int): Int {
+                        val num = v.toLong() - (1L shl (n - 1)) * o + (1L shl n) - 1L
+                        return (num shr n).toInt()
+                    }
                     Band(orient, f(tc.x0, xo), f(tc.y0, yo), f(tc.x1, xo), f(tc.y1, yo))
                 }
                 // Quantisation parameters for this subband.
@@ -686,9 +729,12 @@ private class Codestream(private val data: ByteArray) {
         val d = min(discard, cod0.levels)
         val outW = ceilDivPow2(siz.xsiz, d) - ceilDivPow2(siz.xosiz, d)
         val outH = ceilDivPow2(siz.ysiz, d) - ceilDivPow2(siz.yosiz, d)
+        if (outW <= 0 || outH <= 0) throw J2kException("Invalid output size")
+        val outBytes = outW.toLong() * outH.toLong() * csiz.toLong()
+        if (outBytes <= 0L || outBytes > MAX_OUTPUT_BYTES) throw J2kException("Image is too large")
         val ox0 = ceilDivPow2(siz.xosiz, d); val oy0 = ceilDivPow2(siz.yosiz, d)
-        val out = ByteArray(outW * outH * csiz)
         if (tiles.isEmpty()) throw J2kException("The stream contains no tiles")
+        val out = ByteArray(outBytes.toInt())
 
         for (tile in tiles.values) {
             buildTile(tile)
