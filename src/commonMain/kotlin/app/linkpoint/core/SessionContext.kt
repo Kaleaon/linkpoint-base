@@ -47,6 +47,7 @@ import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.ParcelInfo
 import app.linkpoint.core.model.ParcelMedia
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.model.RadarPresenceEvent
 import app.linkpoint.core.model.RegionInfo
 import app.linkpoint.core.model.SessionRecoveryState
 import app.linkpoint.core.model.TaskInventoryItem
@@ -174,6 +175,13 @@ internal class SessionContext(
     internal val _nearby = MutableStateFlow<List<NearbyAvatar>>(emptyList())
 
     val nearby: StateFlow<List<NearbyAvatar>> = _nearby
+
+    internal val _radarPresenceEvents = MutableSharedFlow<RadarPresenceEvent>(extraBufferCapacity = 64)
+
+    val radarPresenceEvents: SharedFlow<RadarPresenceEvent> = _radarPresenceEvents
+
+    internal val nearbyFirstSeenMs = HashMap<Uuid, Long>()
+    internal var nearbyPresenceSeeded = false
 
     internal val _region = MutableStateFlow<RegionInfo?>(null)
 

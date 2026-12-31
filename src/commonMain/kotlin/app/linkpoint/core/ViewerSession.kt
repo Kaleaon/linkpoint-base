@@ -124,6 +124,8 @@ class ViewerSession(
     val chat get() = ctx.chat
     val friends get() = ctx.friends
     val nearby get() = ctx.nearby
+
+    val radarPresenceEvents get() = ctx.radarPresenceEvents
     val region get() = ctx.region
     val balance get() = ctx.balance
     val moneyTransactions get() = ctx.moneyTransactions
@@ -560,6 +562,11 @@ class ViewerSession(
         toId: Uuid,
         message: String = "Join me",
     ) = social.offerTeleport(toId, message)
+
+    fun requestTeleport(
+        toId: Uuid,
+        message: String = "Please teleport me",
+    ) = social.requestTeleport(toId, message)
 
     fun sendChat(
         text: String,

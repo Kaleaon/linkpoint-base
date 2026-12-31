@@ -106,6 +106,24 @@ data class NearbyAvatar(
     val y: Int,
     val z: Int,
     val distance: Double?,
+    val firstSeenAtMs: Long? = null,
+    val isTyping: Boolean = false,
+    val isSitting: Boolean = false,
+)
+
+/** Direction of a nearby avatar presence transition on radar sweeps. */
+enum class RadarPresenceTransition {
+    ENTER,
+    LEAVE,
+}
+
+/** Enter/leave transition emitted when a nearby avatar appears or disappears between coarse location sweeps. */
+data class RadarPresenceEvent(
+    val avatarId: Uuid,
+    val displayName: String?,
+    val transition: RadarPresenceTransition,
+    val distance: Double?,
+    val timestampMs: Long,
 )
 
 data class RegionInfo(
