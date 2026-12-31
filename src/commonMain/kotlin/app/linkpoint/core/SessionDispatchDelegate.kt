@@ -550,25 +550,7 @@ internal class SessionDispatchDelegate(
                     // request is still outstanding for it — a late answer
                     // after a timeout is still an answer — and completes
                     // the wait of the call that asked, if any.
-                    val props =
-                        app.linkpoint.core.scene.ObjectProperties(
-                            fullId = m.objectId,
-                            ownerId = m.ownerId,
-                            groupId = m.groupId,
-                            baseMask = m.baseMask,
-                            ownerMask = m.ownerMask,
-                            groupMask = m.groupMask,
-                            everyoneMask = m.everyoneMask,
-                            nextOwnerMask = m.nextOwnerMask,
-                            ownershipCost = m.ownershipCost,
-                            saleType = m.saleType,
-                            salePrice = m.salePrice,
-                            category = m.category,
-                            lastOwnerId = m.lastOwnerId,
-                            name = m.name,
-                            description = m.description,
-                            requestFlags = m.requestFlags,
-                        )
+                    val props = m.properties
                     propertiesStore.put(props)
                     _objectProperties.value = _objectProperties.value + (props.fullId to props)
                     propertiesWaits.remove(props.fullId)?.complete(props)
