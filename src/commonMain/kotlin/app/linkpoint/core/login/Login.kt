@@ -201,6 +201,17 @@ object LoginClient {
     /** How many characters of a password Second Life's login server takes into account. */
     const val MAX_PASSWORD_LENGTH = 16
 
+    private const val PREHASHED_PREFIX = "$1$"
+    private const val PREHASHED_LENGTH = 35 // "$1$" + 32 ASCII hex digits
+
+    private fun isPreHashedPassword(password: String): Boolean =
+        password.length == PREHASHED_LENGTH &&
+            password.startsWith(PREHASHED_PREFIX) &&
+            (PREHASHED_PREFIX.length until PREHASHED_LENGTH).all { i ->
+                val c = password[i]
+                c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+            }
+
     /**
      * The password as it goes to a login server: "$1$" plus the MD5 hex of the password.
      *
@@ -211,24 +222,21 @@ object LoginClient {
      * first 16 characters, so the previous unconditional truncation made every OpenSim login with
      * a password longer than 16 characters fail with reason "key". For passwords of 16 characters
      * or fewer both forms are identical, so Second Life logins are byte-for-byte unchanged.
-     * A value that already looks hashed (35 characters, or carrying the "$1$" prefix) passes
-     * through untouched, as clients have always decided it.
+     * Only a valid pre-hashed digest (exactly 35 characters: "$1$" followed by 32 ASCII
+     * hexadecimal digits) passes through untouched; all other inputs are hashed.
      */
     fun hashPassword(
         password: String,
         truncate: Boolean = true,
     ): String {
-        if (password.length == 35 || password.startsWith("$1$")) return password
-        return "$1$" +
-            md5Hex(
-                if (truncate &&
-                    password.length > MAX_PASSWORD_LENGTH
-                ) {
-                    password.take(MAX_PASSWORD_LENGTH)
-                } else {
-                    password
-                },
-            )
+        if (isPreHashedPassword(password)) return password
+        val toHash =
+            if (truncate && password.length > MAX_PASSWORD_LENGTH) {
+                password.take(MAX_PASSWORD_LENGTH)
+            } else {
+                password
+            }
+        return PREHASHED_PREFIX + md5Hex(toHash)
     }
 
     /** Whether a login URL is Linden Lab's (Second Life main or beta grid), as opposed to an OpenSim or other grid. */

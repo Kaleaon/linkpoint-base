@@ -13,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -55,9 +56,110 @@ class LoginTest {
 
     @Test fun alreadyHashedPasswordPassesThrough() {
         val hashed = "$1$5ebe2294ecd0e0f08eab7690d2a6ee69"
+        val upperHashed = "$1$5EBE2294ECD0E0F08EAB7690D2A6EE69"
         assertEquals(hashed, LoginClient.hashPassword(hashed))
         assertEquals(hashed, LoginClient.hashPassword(hashed, truncate = false))
+        assertEquals(upperHashed, LoginClient.hashPassword(upperHashed))
+        assertEquals(upperHashed, LoginClient.hashPassword(upperHashed, truncate = false))
+        assertEquals(hashed, LoginClient.buildParams(req.copy(password = hashed))["passwd"])
+        assertEquals(
+            upperHashed,
+            LoginClient.buildParams(req.copy(grid = Grid.OSGRID, password = upperHashed))["passwd"],
+        )
     }
+
+    @Test fun plaintext35CharAndDollar1PrefixedPasswordsAreHashed() {
+        val digestPattern = Regex("""^\$1\$[0-9a-f]{32}$""")
+        val pw35 = "ExamplePlaintextPasswordOf35Chars!!"
+        val pwPrefix = "$1\$PlaintextPasswordWithDollar1"
+        val pwPrefix35NonHex = "$1$5ebe2294ecd0e0f08eab7690d2a6ee6g"
+        val pwPrefixShortHex = "$1$5ebe2294ecd0e0f08eab7690d2a6ee6"
+        val pwPrefixLongHex = "$1$5ebe2294ecd0e0f08eab7690d2a6ee69a"
+        val pwPrefixTrailingNewline = "$1$5ebe2294ecd0e0f08eab7690d2a6ee69\n"
+
+        assertEquals(35, pw35.length)
+        assertEquals(35, pwPrefix35NonHex.length)
+
+        val candidates =
+            listOf(
+                pw35,
+                pwPrefix,
+                pwPrefix35NonHex,
+                pwPrefixShortHex,
+                pwPrefixLongHex,
+                pwPrefixTrailingNewline,
+            )
+        for (candidate in candidates) {
+            val expectedTruncated = "$1$" + LoginClient.md5Hex(candidate.take(LoginClient.MAX_PASSWORD_LENGTH))
+            val expectedFull = "$1$" + LoginClient.md5Hex(candidate)
+
+            val hashedSl = LoginClient.hashPassword(candidate, truncate = true)
+            val hashedOs = LoginClient.hashPassword(candidate, truncate = false)
+
+            assertTrue("Expected MD5 digest for SL: $hashedSl", digestPattern.matches(hashedSl))
+            assertTrue("Expected MD5 digest for OpenSim: $hashedOs", digestPattern.matches(hashedOs))
+            assertNotEquals(candidate, hashedSl)
+            assertNotEquals(candidate, hashedOs)
+            assertEquals(expectedTruncated, hashedSl)
+            assertEquals(expectedFull, hashedOs)
+
+            val slParams =
+                LoginClient.buildParams(LoginRequest(Grid.AGNI, "Test Resident", candidate, deviceId = "dev-1"))
+            val osParams =
+                LoginClient.buildParams(LoginRequest(Grid.OSGRID, "Test Resident", candidate, deviceId = "dev-1"))
+            assertEquals(expectedTruncated, slParams["passwd"])
+            assertEquals(expectedFull, osParams["passwd"])
+        }
+    }
+
+    @Test fun loginNeverTransmits35CharOrDollar1PlaintextPasswordOverWire() =
+        runBlocking {
+            val digestPattern = Regex("""^\$1\$[0-9a-f]{32}$""")
+            val passwdPattern = Regex("""<name>passwd</name><value><string>([^<]*)</string></value>""")
+            val pw35 = "ExamplePlaintextPasswordOf35Chars!!"
+            val pwPrefix = "$1\$PlaintextPasswordWithDollar1"
+            val capturedBodies = mutableListOf<String>()
+
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            try {
+                server.createContext("/login") { exchange ->
+                    val requestBody = exchange.requestBody.use { it.readBytes().decodeToString() }
+                    capturedBodies.add(requestBody)
+                    val body = minimalSuccess().body
+                    exchange.sendResponseHeaders(200, body.size.toLong())
+                    exchange.responseBody.use { it.write(body) }
+                }
+                server.start()
+
+                val grid = Grid("local-test", "Local Test", "http://127.0.0.1:${server.address.port}/login")
+                for (rawPassword in listOf(pw35, pwPrefix)) {
+                    val loginReq =
+                        LoginRequest(
+                            grid = grid,
+                            username = "Test Resident",
+                            password = rawPassword,
+                            deviceId = "dev-1",
+                            allowCleartextHttp = true,
+                        )
+                    val result = LoginClient.login(UrlConnectionHttp(), loginReq)
+                    assertTrue(result.agentId.isNotEmpty())
+                }
+
+                assertEquals(2, capturedBodies.size)
+                for ((index, rawPassword) in listOf(pw35, pwPrefix).withIndex()) {
+                    val wirePasswd = passwdPattern.find(capturedBodies[index])?.groupValues?.get(1)
+                    assertNotNull("Expected passwd element in XML-RPC body", wirePasswd)
+                    assertTrue(
+                        "Expected valid \$1\$<32-hex> wire digest, got $wirePasswd",
+                        digestPattern.matches(wirePasswd!!),
+                    )
+                    assertNotEquals(rawPassword, wirePasswd)
+                    assertEquals(LoginClient.hashPassword(rawPassword, truncate = false), wirePasswd)
+                }
+            } finally {
+                server.stop(0)
+            }
+        }
 
     @Test fun secondLifeLoginServerDetection() {
         assertTrue(LoginClient.isSecondLifeLoginServer(Grid.AGNI.loginUrl))
@@ -186,25 +288,17 @@ class LoginTest {
         message: String,
     ) = ok(
         """<?xml version="1.0"?><methodResponse><params><param><value><struct>
-            <member><name>login</name><value><string>false</string></value></member>
-            <member><name>reason</name><value><string>$reason</string></value></member>
-            <member><name>message</name><value><string>$message</string></value></member>
-            </struct></value></param></params></methodResponse>""",
+        <member><name>login</name><value><string>false</string></value></member>
+        <member><name>reason</name><value><string>$reason</string></value></member>
+        <member><name>message</name><value><string>$message</string></value></member>
+        </struct></value></param></params></methodResponse>""",
     )
 
     @Test fun mfaChallengeIsReported() =
         runBlocking {
             val e =
                 runCatching {
-                    LoginClient.login(
-                        FakeHttp {
-                            _,
-                            _,
-                            ->
-                            failure("mfa_challenge", "code please")
-                        },
-                        req,
-                    )
+                    LoginClient.login(FakeHttp { _, _ -> failure("mfa_challenge", "code please") }, req)
                 }.exceptionOrNull() as LoginFailure
             assertTrue(e.mfaRequired)
             assertEquals("mfa_required", e.code)
@@ -215,15 +309,7 @@ class LoginTest {
         runBlocking {
             val e =
                 runCatching {
-                    LoginClient.login(
-                        FakeHttp {
-                            _,
-                            _,
-                            ->
-                            failure("key", "x")
-                        },
-                        req,
-                    )
+                    LoginClient.login(FakeHttp { _, _ -> failure("key", "x") }, req)
                 }.exceptionOrNull() as LoginFailure
             assertEquals("bad_credentials", e.code)
             assertFalse(e.mfaRequired)
@@ -233,15 +319,7 @@ class LoginTest {
         runBlocking {
             val e =
                 runCatching {
-                    LoginClient.login(
-                        FakeHttp {
-                            _,
-                            _,
-                            ->
-                            HttpResponse(503, ByteArray(0))
-                        },
-                        req,
-                    )
+                    LoginClient.login(FakeHttp { _, _ -> HttpResponse(503, ByteArray(0)) }, req)
                 }.exceptionOrNull()
             // Was java.io.IOException while Login.kt lived in jvmMain; since the HTTP
             // seam's step 4 moved Login to commonMain, the transport failure is the
@@ -286,12 +364,12 @@ class LoginTest {
     private fun indeterminate(nextUrl: String) =
         ok(
             """<?xml version="1.0"?><methodResponse><params><param><value><struct>
-            <member><name>login</name><value><string>indeterminate</string></value></member>
-            <member><name>next_url</name><value><string>$nextUrl</string></value></member>
-            <member><name>next_options</name><value><array><data>
-              <value><string>buddy-list</string></value>
-            </data></array></value></member>
-            </struct></value></param></params></methodResponse>""",
+        <member><name>login</name><value><string>indeterminate</string></value></member>
+        <member><name>next_url</name><value><string>$nextUrl</string></value></member>
+        <member><name>next_options</name>
+          <value><array><data><value><string>buddy-list</string></value></data></array></value>
+        </member>
+      </struct></value></param></params></methodResponse>""",
         )
 
     @Test fun allPreconfiguredGridsUseHttps() {
@@ -323,10 +401,7 @@ class LoginTest {
             }
             assertEquals(Grid.ALL.size, recordingHttp.requests.size)
             for ((url, body) in recordingHttp.requests) {
-                assertTrue(
-                    "Expected https:// login request, got $url",
-                    url.startsWith("https://", ignoreCase = true),
-                )
+                assertTrue("Expected https:// login request, got $url", url.startsWith("https://", ignoreCase = true))
                 assertFalse(
                     "Refusing cleartext credential post to $url",
                     url.startsWith("http://", ignoreCase = true) &&
@@ -361,10 +436,7 @@ class LoginTest {
         runBlocking {
             val http = FakeHttp { _, _ -> indeterminate("http://login.agni.lindenlab.com/cgi-bin/login.cgi") }
             val e = runCatching { LoginClient.login(http, req) }.exceptionOrNull()
-            assertTrue(
-                "Expected LoginFailure on http:// next_url downgrade, got $e",
-                e is LoginFailure,
-            )
+            assertTrue("Expected LoginFailure on http:// next_url downgrade, got $e", e is LoginFailure)
             assertEquals("invalid_redirect", (e as LoginFailure).code)
             assertEquals(1, http.requests.size)
             assertEquals(Grid.AGNI.loginUrl, http.requests[0].first)
@@ -407,9 +479,9 @@ class LoginTest {
                     LoginClient.login(
                         badSchemeHttp,
                         LoginRequest(
-                            Grid("bad", "Bad", "ftp://example.com/login"),
-                            "Test Resident",
-                            "secret",
+                            grid = Grid("bad", "Bad", "ftp://example.com/login"),
+                            username = "Test Resident",
+                            password = "secret",
                             deviceId = "dev-1",
                             allowCleartextHttp = true,
                         ),
@@ -423,11 +495,7 @@ class LoginTest {
         runBlocking {
             val upperGrid = Grid("upper", "Upper", "HTTPS://login.example.com/cgi-bin/login.cgi")
             val http = FakeHttp { _, _ -> minimalSuccess() }
-            val result =
-                LoginClient.login(
-                    http,
-                    LoginRequest(upperGrid, "Test Resident", "secret", deviceId = "dev-1"),
-                )
+            val result = LoginClient.login(http, LoginRequest(upperGrid, "Test Resident", "secret", deviceId = "dev-1"))
             assertEquals("Test Resident", result.fullName)
             assertEquals(listOf(upperGrid.loginUrl), http.requests.map { it.first })
         }

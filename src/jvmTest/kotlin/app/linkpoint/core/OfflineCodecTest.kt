@@ -23,7 +23,6 @@ import org.junit.Test
  * LibreMetaverse's OfflineMessageHandlerCallback.
  */
 class OfflineCodecTest {
-
     private val agent = Uuid(11L, 22L)
     private val session = Uuid(33L, 44L)
     private val friend = Uuid(55L, 66L)
@@ -41,17 +40,20 @@ class OfflineCodecTest {
     }
 
     /** One stored message as the capability serves it; override or drop keys per test. */
-    private fun msg(vararg overrides: Pair<String, Any?>): Map<String, Any?> = mapOf(
-        "from_agent_id" to friend,
-        "from_agent_name" to "Buddy Friend",
-        "to_agent_id" to agent,
-        "region_id" to region,
-        "dialog" to ImDialog.MESSAGE_FROM_AGENT,
-        "transaction-id" to pair,
-        "timestamp" to 1_700_000_000,
-        "message" to "hello while you were out",
-        "local_x" to 10.0, "local_y" to 20.0, "local_z" to 30.0,
-    ) + overrides
+    private fun msg(vararg overrides: Pair<String, Any?>): Map<String, Any?> =
+        mapOf(
+            "from_agent_id" to friend,
+            "from_agent_name" to "Buddy Friend",
+            "to_agent_id" to agent,
+            "region_id" to region,
+            "dialog" to ImDialog.MESSAGE_FROM_AGENT,
+            "transaction-id" to pair,
+            "timestamp" to 1_700_000_000,
+            "message" to "hello while you were out",
+            "local_x" to 10.0,
+            "local_y" to 20.0,
+            "local_z" to 30.0,
+        ) + overrides
 
     private fun bodyOf(root: Any?): ByteArray = Llsd.toXml(root).encodeToByteArray()
 
@@ -89,9 +91,20 @@ class OfflineCodecTest {
     }
 
     @Test fun explicitFieldsWinOverDefaults() {
-        val parsed = OfflineMessagesProtocol.parseResponse(
-            bodyOf(listOf(listOf(msg("offline" to 0, "binary_bucket" to byteArrayOf(1, 2, 3), "position" to listOf(1.5, 2.5, 3.5))))),
-        )!!
+        val parsed =
+            OfflineMessagesProtocol.parseResponse(
+                bodyOf(
+                    listOf(
+                        listOf(
+                            msg(
+                                "offline" to 0,
+                                "binary_bucket" to byteArrayOf(1, 2, 3),
+                                "position" to listOf(1.5, 2.5, 3.5),
+                            ),
+                        ),
+                    ),
+                ),
+            )!!
         val m = parsed[0]
         assertEquals(0, m.offline)
         assertTrue(m.binaryBucket.contentEquals(byteArrayOf(1, 2, 3)))
@@ -123,9 +136,41 @@ class OfflineCodecTest {
         assertNull(OfflineMessagesProtocol.parseResponse("this is not llsd".encodeToByteArray()))
         assertNull(OfflineMessagesProtocol.parseResponse(bodyOf(mapOf("something_else" to 1))))
         assertNull(OfflineMessagesProtocol.parseResponse(bodyOf(listOf(mapOf("not" to "messages")))))
-        // A message missing its sender cannot be delivered or answered.
+        assertNull(OfflineMessagesProtocol.parseResponseResult("this is not llsd".encodeToByteArray()))
+        assertNull(OfflineMessagesProtocol.parseResponseResult(bodyOf(mapOf("something_else" to 1))))
+    }
+
+    @Test fun malformedEntriesAreSkippedWithoutDroppingValidMessages() {
+        // A message missing its sender cannot be delivered, but it must not discard sibling entries.
         val noSender = msg().toMutableMap().apply { remove("from_agent_id") }
-        assertNull(OfflineMessagesProtocol.parseResponse(bodyOf(listOf(listOf(noSender)))))
+        val singleBad = OfflineMessagesProtocol.parseResponseResult(bodyOf(listOf(listOf(noSender))))!!
+        assertTrue(singleBad.messages.isEmpty())
+        assertEquals(1, singleBad.skippedCount)
+
+        // Mixed batch with non-map element and missing required fields preserves all valid messages in order.
+        val missingDialog = msg().toMutableMap().apply { remove("dialog") }
+        val mixed =
+            listOf(
+                msg("message" to "first"),
+                "corrupted-not-a-map",
+                msg("message" to "second"),
+                noSender,
+                missingDialog,
+                msg("message" to "third"),
+            )
+        val parsedArray = OfflineMessagesProtocol.parseResponseResult(bodyOf(listOf(mixed)))!!
+        assertEquals(listOf("first", "second", "third"), parsedArray.messages.map { it.message })
+        assertEquals(3, parsedArray.skippedCount)
+
+        val parsedMap = OfflineMessagesProtocol.parseResponseResult(bodyOf(mapOf("messages" to mixed)))!!
+        assertEquals(listOf("first", "second", "third"), parsedMap.messages.map { it.message })
+        assertEquals(3, parsedMap.skippedCount)
+
+        // parseResponse delegates to parseResponseResult and returns the preserved valid messages.
+        assertEquals(
+            listOf("first", "second", "third"),
+            OfflineMessagesProtocol.parseResponse(bodyOf(mapOf("messages" to mixed)))!!.map { it.message },
+        )
     }
 
     @Test fun emptyBodiesAreAnEmptyBacklog() {

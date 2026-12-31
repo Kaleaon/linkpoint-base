@@ -352,6 +352,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -360,6 +361,7 @@ jobs:
             exit 1
           fi
           gh release create "$RELEASE_TAG" dist/* \
+            --repo "$GH_REPO" \
             --verify-tag \
             --title "$RELEASE_TAG" \
             --generate-notes
