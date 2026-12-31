@@ -39,6 +39,7 @@ import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.GroupProfile
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.InventoryState
@@ -315,6 +316,52 @@ internal class SessionContext(
 
     internal val eventsWaits =
         SynchronizedMap<Uuid, CompletableDeferred<Pair<List<app.linkpoint.core.directory.EventHit>, Int>>>()
+
+    internal val groupsWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<List<app.linkpoint.core.directory.GroupHit>>>()
+
+    internal val directoryClassifiedsWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<Pair<List<app.linkpoint.core.directory.ClassifiedHit>, Int>>>()
+
+    internal val landWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<List<app.linkpoint.core.directory.LandHit>>>()
+
+    internal val parcelInfoWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<app.linkpoint.core.directory.DirectoryParcelInfo>>()
+
+    internal val eventInfoWaits =
+        SynchronizedMap<Long, CompletableDeferred<app.linkpoint.core.directory.DirectoryEventInfo>>()
+
+    internal val groupProfileWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<GroupProfile>>()
+
+    internal val joinGroupWaits =
+        SynchronizedMap<Uuid, CompletableDeferred<Boolean>>()
+
+    internal var directoryTimeoutMs: Long = 8_000L
+
+    internal fun cancelDirectoryAndInspectorWaiters() {
+        peopleWaits.valuesSnapshot().forEach { it.cancel() }
+        peopleWaits.clear()
+        placesWaits.valuesSnapshot().forEach { it.cancel() }
+        placesWaits.clear()
+        eventsWaits.valuesSnapshot().forEach { it.cancel() }
+        eventsWaits.clear()
+        groupsWaits.valuesSnapshot().forEach { it.cancel() }
+        groupsWaits.clear()
+        directoryClassifiedsWaits.valuesSnapshot().forEach { it.cancel() }
+        directoryClassifiedsWaits.clear()
+        landWaits.valuesSnapshot().forEach { it.cancel() }
+        landWaits.clear()
+        parcelInfoWaits.valuesSnapshot().forEach { it.cancel() }
+        parcelInfoWaits.clear()
+        eventInfoWaits.valuesSnapshot().forEach { it.cancel() }
+        eventInfoWaits.clear()
+        groupProfileWaits.valuesSnapshot().forEach { it.cancel() }
+        groupProfileWaits.clear()
+        joinGroupWaits.valuesSnapshot().forEach { it.cancel() }
+        joinGroupWaits.clear()
+    }
 
     val conversationStore =
         app.linkpoint.core.im

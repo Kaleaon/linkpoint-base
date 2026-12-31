@@ -17,14 +17,19 @@ import kotlinx.coroutines.flow.StateFlow
 object ProfileFlags {
     /** The profile is externally visible (web). */
     const val ALLOW_PUBLISH = 0x01L
+
     /** The profile is published as mature. */
     const val MATURE_PUBLISH = 0x02L
+
     /** The resident has provided payment info. */
     const val IDENTIFIED = 0x04L
+
     /** The resident has used payment info. */
     const val TRANSACTED = 0x08L
+
     /** The resident is online, when the grid reports it. */
     const val ONLINE = 0x10L
+
     /** The resident has been age-verified. */
     const val AGE_VERIFIED = 0x20L
 }
@@ -36,40 +41,76 @@ object ProfileFlags {
  * checkbox order; the core carries them raw, as it does flags.
  */
 data class AvatarInterests(
-    val wantToMask: Long, val wantToText: String,
-    val skillsMask: Long, val skillsText: String,
+    val wantToMask: Long,
+    val wantToText: String,
+    val skillsMask: Long,
+    val skillsText: String,
     val languagesText: String,
 )
 
 /** One group an avatar lists in their profile (AvatarGroupsReply's GroupData, or the AgentProfile cap's groups). */
 data class AvatarGroupMembership(
-    val groupId: Uuid, val groupName: String, val groupTitle: String,
-    val groupPowers: Long, val acceptNotices: Boolean, val groupInsigniaId: Uuid,
+    val groupId: Uuid,
+    val groupName: String,
+    val groupTitle: String,
+    val groupPowers: Long,
+    val acceptNotices: Boolean,
+    val groupInsigniaId: Uuid,
 )
 
 /** One pick in an avatar's profile (AvatarPicksReply, or the AgentProfile cap's picks): id + name; detail is separate. */
-data class ProfilePick(val id: Uuid, val name: String)
+data class ProfilePick(
+    val id: Uuid,
+    val name: String,
+)
 
 /** A position in global (grid-wide) coordinates: the LLVector3d's three doubles. */
-data class Vec3d(val x: Double, val y: Double, val z: Double)
+data class Vec3d(
+    val x: Double,
+    val y: Double,
+    val z: Double,
+)
 
 /** One pick in full (PickInfoReply). [userName] is the parcel owner's name as the grid reports it. */
 data class ProfilePickDetail(
-    val pickId: Uuid, val creatorId: Uuid, val topPick: Boolean, val parcelId: Uuid,
-    val name: String, val desc: String, val snapshotId: Uuid,
-    val userName: String, val originalName: String, val simName: String,
-    val posGlobal: Vec3d, val sortOrder: Int, val enabled: Boolean,
+    val pickId: Uuid,
+    val creatorId: Uuid,
+    val topPick: Boolean,
+    val parcelId: Uuid,
+    val name: String,
+    val desc: String,
+    val snapshotId: Uuid,
+    val userName: String,
+    val originalName: String,
+    val simName: String,
+    val posGlobal: Vec3d,
+    val sortOrder: Int,
+    val enabled: Boolean,
 )
 
 /** One classified in an avatar's profile (AvatarClassifiedReply): id + name; detail is separate. */
-data class ClassifiedSummary(val id: Uuid, val name: String)
+data class ClassifiedSummary(
+    val id: Uuid,
+    val name: String,
+)
 
 /** One classified in full (ClassifiedInfoReply). Dates are seconds since the epoch, as the wire carries them. */
 data class ClassifiedDetail(
-    val classifiedId: Uuid, val creatorId: Uuid, val creationDate: Long, val expirationDate: Long,
-    val category: Long, val name: String, val desc: String, val parcelId: Uuid, val parentEstate: Long,
-    val snapshotId: Uuid, val simName: String, val posGlobal: Vec3d, val parcelName: String,
-    val classifiedFlags: Int, val priceForListing: Int,
+    val classifiedId: Uuid,
+    val creatorId: Uuid,
+    val creationDate: Long,
+    val expirationDate: Long,
+    val category: Long,
+    val name: String,
+    val desc: String,
+    val parcelId: Uuid,
+    val parentEstate: Long,
+    val snapshotId: Uuid,
+    val simName: String,
+    val posGlobal: Vec3d,
+    val parcelName: String,
+    val classifiedFlags: Int,
+    val priceForListing: Int,
 )
 
 /**
@@ -109,10 +150,14 @@ class ProfileStore {
 
     fun profileOf(id: Uuid): AgentProfile? = _profiles.value[id]
 
-    private fun update(id: Uuid, change: (AgentProfile) -> AgentProfile) {
-        _profiles.value = _profiles.value.toMutableMap().apply {
-            this[id] = change(this[id] ?: AgentProfile(id))
-        }
+    private fun update(
+        id: Uuid,
+        change: (AgentProfile) -> AgentProfile,
+    ) {
+        _profiles.value =
+            _profiles.value.toMutableMap().apply {
+                this[id] = change(this[id] ?: AgentProfile(id))
+            }
     }
 
     /** Replace the whole record (the capability path answers every section it carries at once). */
@@ -121,11 +166,31 @@ class ProfileStore {
     }
 
     fun putProperties(properties: AvatarProfile) = update(properties.id) { it.copy(properties = properties) }
-    fun putInterests(id: Uuid, interests: AvatarInterests) = update(id) { it.copy(interests = interests) }
-    fun putGroups(id: Uuid, groups: List<AvatarGroupMembership>) = update(id) { it.copy(groups = groups) }
-    fun putPicks(id: Uuid, picks: List<ProfilePick>) = update(id) { it.copy(picks = picks) }
-    fun putClassifieds(id: Uuid, classifieds: List<ClassifiedSummary>) = update(id) { it.copy(classifieds = classifieds) }
-    fun putNotes(id: Uuid, notes: String) = update(id) { it.copy(notes = notes) }
+
+    fun putInterests(
+        id: Uuid,
+        interests: AvatarInterests,
+    ) = update(id) { it.copy(interests = interests) }
+
+    fun putGroups(
+        id: Uuid,
+        groups: List<AvatarGroupMembership>,
+    ) = update(id) { it.copy(groups = groups) }
+
+    fun putPicks(
+        id: Uuid,
+        picks: List<ProfilePick>,
+    ) = update(id) { it.copy(picks = picks) }
+
+    fun putClassifieds(
+        id: Uuid,
+        classifieds: List<ClassifiedSummary>,
+    ) = update(id) { it.copy(classifieds = classifieds) }
+
+    fun putNotes(
+        id: Uuid,
+        notes: String,
+    ) = update(id) { it.copy(notes = notes) }
 
     fun clear() {
         _profiles.value = emptyMap()
@@ -145,37 +210,59 @@ class ProfileStore {
  * is rejected, as the viewer rejects it.
  */
 object ProfileProtocol {
-    fun parseAgentProfile(root: Any?, expectedId: Uuid): AgentProfile? {
-        val m = root.asLlsdMap() ?: return null
-        val id = m["id"].asUuid() ?: return null
-        if (id != expectedId) return null
+    fun parseAgentProfile(
+        root: Any?,
+        expectedId: Uuid,
+    ): AgentProfile? {
+        val m = root.asLlsdMap()
+        val id = m?.get("id").asUuid()
+        if (m == null || id == null || id != expectedId) return null
+        val groups = parseProfileGroups(m)
+        val properties =
+            AvatarProfile(
+                id = id,
+                about = m["sl_about_text"] as? String ?: "",
+                bornOn = parseBornOn(m["member_since"]),
+                partnerId = m["partner_id"].asUuid()?.takeIf { it != Uuid.ZERO },
+                // The viewer's cap path synthesises the profile URL from
+                // the id rather than reading one; the core leaves it
+                // blank and lets the shell do the same.
+                profileUrl = "",
+                flags = parseProfileFlags(m),
+                imageId = m["sl_image_id"].asUuid() ?: Uuid.ZERO,
+                flImageId = m["fl_image_id"].asUuid() ?: Uuid.ZERO,
+                flAbout = m["fl_about_text"] as? String ?: "",
+                captionIndex = (m["charter_member"] as? Number)?.toInt(),
+                captionText = m["caption"] as? String,
+                groups = groups.map { it.groupName.trim().ifEmpty { it.groupId.toString() } },
+            )
+        return AgentProfile(
+            id = id,
+            properties = properties,
+            groups = groups,
+            picks = parseProfilePicks(m),
+            notes = m["notes"] as? String ?: "",
+        )
+    }
+
+    private fun parseProfileFlags(m: Map<String, Any?>): Long {
         var flags = 0L
         if (m["online"] as? Boolean == true) flags = flags or ProfileFlags.ONLINE
         if (m["allow_publish"] as? Boolean == true) flags = flags or ProfileFlags.ALLOW_PUBLISH
         if (m["identified"] as? Boolean == true) flags = flags or ProfileFlags.IDENTIFIED
         if (m["transacted"] as? Boolean == true) flags = flags or ProfileFlags.TRANSACTED
-        val bornOn = when (val d = m["member_since"]) {
-            is LlsdDate -> d.iso.substringBefore('T')
-            is String -> d.substringBefore('T')
+        return flags
+    }
+
+    private fun parseBornOn(raw: Any?): String =
+        when (raw) {
+            is LlsdDate -> raw.iso.substringBefore('T')
+            is String -> raw.substringBefore('T')
             else -> ""
         }
-        val properties = AvatarProfile(
-            id = id,
-            about = m["sl_about_text"] as? String ?: "",
-            bornOn = bornOn,
-            partnerId = m["partner_id"].asUuid()?.takeIf { it != Uuid.ZERO },
-            // The viewer's cap path synthesises the profile URL from
-            // the id rather than reading one; the core leaves it
-            // blank and lets the shell do the same.
-            profileUrl = "",
-            flags = flags,
-            imageId = m["sl_image_id"].asUuid() ?: Uuid.ZERO,
-            flImageId = m["fl_image_id"].asUuid() ?: Uuid.ZERO,
-            flAbout = m["fl_about_text"] as? String ?: "",
-            captionIndex = (m["charter_member"] as? Number)?.toInt(),
-            captionText = m["caption"] as? String,
-        )
-        val groups = m["groups"].asLlsdList().orEmpty().mapNotNull { e ->
+
+    private fun parseProfileGroups(m: Map<String, Any?>): List<AvatarGroupMembership> =
+        m["groups"].asLlsdList().orEmpty().mapNotNull { e ->
             val g = e.asLlsdMap() ?: return@mapNotNull null
             val gid = g["id"].asUuid() ?: return@mapNotNull null
             val name = g["name"] as? String ?: ""
@@ -184,23 +271,18 @@ object ProfileProtocol {
             // as the group name.
             AvatarGroupMembership(gid, name, name, 0L, false, g["image_id"].asUuid() ?: Uuid.ZERO)
         }
-        val picks = m["picks"].asLlsdList().orEmpty().mapNotNull { e ->
+
+    private fun parseProfilePicks(m: Map<String, Any?>): List<ProfilePick> =
+        m["picks"].asLlsdList().orEmpty().mapNotNull { e ->
             val p = e.asLlsdMap() ?: return@mapNotNull null
             val pid = p["id"].asUuid() ?: return@mapNotNull null
             ProfilePick(pid, p["name"] as? String ?: "")
         }
-        return AgentProfile(
-            id = id,
-            properties = properties,
-            groups = groups,
-            picks = picks,
-            notes = m["notes"] as? String ?: "",
-        )
-    }
 
-    private fun Any?.asUuid(): Uuid? = when (this) {
-        is Uuid -> this
-        is String -> runCatching { Uuid.fromString(this) }.getOrNull()
-        else -> null
-    }
+    private fun Any?.asUuid(): Uuid? =
+        when (this) {
+            is Uuid -> this
+            is String -> runCatching { Uuid.fromString(this) }.getOrNull()
+            else -> null
+        }
 }

@@ -342,6 +342,68 @@ internal object AgentMessageCodec {
         true,
     )
 
+    fun dirClassifiedQuery(
+        agentId: Uuid,
+        sessionId: Uuid,
+        queryId: Uuid,
+        text: String,
+        flags: Int,
+        category: Int,
+        queryStart: Int,
+    ) = Outgoing(
+        Msg.DirClassifiedQuery,
+        agentData(agentId, sessionId)
+            .uuid(queryId)
+            .str1(text)
+            .u32(flags.toLong() and U32_MASK)
+            .u32(category.toLong() and U32_MASK)
+            .s32(queryStart)
+            .toByteArray(),
+        true,
+    )
+
+    fun dirLandQuery(
+        agentId: Uuid,
+        sessionId: Uuid,
+        queryId: Uuid,
+        flags: Int,
+        searchType: Int,
+        price: Int,
+        area: Int,
+        queryStart: Int,
+    ) = Outgoing(
+        Msg.DirLandQuery,
+        agentData(agentId, sessionId)
+            .uuid(queryId)
+            .u32(flags.toLong() and U32_MASK)
+            .u32(searchType.toLong() and U32_MASK)
+            .s32(price)
+            .s32(area)
+            .s32(queryStart)
+            .toByteArray(),
+        true,
+    )
+
+    fun parcelInfoRequest(
+        agentId: Uuid,
+        sessionId: Uuid,
+        parcelId: Uuid,
+    ) = Outgoing(
+        Msg.ParcelInfoRequest,
+        agentData(agentId, sessionId).uuid(parcelId).toByteArray(),
+        true,
+    )
+
+    fun eventInfoRequest(
+        agentId: Uuid,
+        sessionId: Uuid,
+        eventId: Long,
+    ) = Outgoing(
+        Msg.EventInfoRequest,
+        agentData(agentId, sessionId).u32(eventId and U32_MASK).toByteArray(),
+        true,
+    )
+
     fun moneyBalanceRequest(
         agentId: Uuid,
         sessionId: Uuid,

@@ -38,6 +38,120 @@ data class EventHit(
     val flags: Int,
 )
 
+/**
+ * One hit of a groups directory search (DirGroupsReply's QueryReplies block,
+ * field for field): group id, group name, member count, and search order.
+ */
+data class GroupHit(
+    val groupId: Uuid,
+    val groupName: String,
+    val members: Int,
+    val searchOrder: Float,
+)
+
+/**
+ * One hit of a classifieds directory search (DirClassifiedReply's QueryReplies
+ * block, field for field): classified id, title, flags, timestamps, and price.
+ */
+data class ClassifiedHit(
+    val classifiedId: Uuid,
+    val name: String,
+    val classifiedFlags: Int,
+    val creationDate: Long,
+    val expirationDate: Long,
+    val priceForListing: Int,
+)
+
+/**
+ * One hit of a land-for-sale directory search (DirLandReply's QueryReplies
+ * block, field for field): parcel id, name, auction/for-sale flags, price, area.
+ */
+data class LandHit(
+    val parcelId: Uuid,
+    val name: String,
+    val auction: Boolean,
+    val forSale: Boolean,
+    val salePrice: Int,
+    val actualArea: Int,
+)
+
+/** Classified ad categories matching SL DirClassifiedQuery Category U32. */
+object ClassifiedCategory {
+    const val ANY = 0
+    const val SHOPPING = 1
+    const val LAND_RENTAL = 2
+    const val PROPERTY_RENTAL = 3
+    const val SPECIAL_ATTRACTION = 4
+    const val NEW_PRODUCTS = 5
+    const val EMPLOYMENT = 6
+    const val WANTED = 7
+    const val SERVICE = 8
+    const val PERSONAL = 9
+}
+
+/** Classified query flags matching llclassifiedflags.h CLASSIFIED_QUERY_*. */
+object ClassifiedQueryFlags {
+    const val FILTER_MATURE = 1 shl 1
+    const val INC_PG = 1 shl 2
+    const val INC_MATURE = 1 shl 3
+    const val AUTO_RENEW = 1 shl 5
+    const val INC_ADULT = 1 shl 6
+    const val INCLUDE_ALL_MATURITIES = INC_PG or INC_MATURE or INC_ADULT
+}
+
+/** Land sale search types matching llqueryflags.h ST_*. */
+object LandSearchType {
+    const val AUCTION = 1 shl 1
+    const val NEWBIE = 1 shl 2
+    const val MAINLAND = 1 shl 3
+    const val ESTATE = 1 shl 4
+    const val ALL = -1
+}
+
+/**
+ * Full parcel metadata returned by ParcelInfoReply (Low 55) for directory
+ * inspector resolution and teleportation.
+ */
+data class DirectoryParcelInfo(
+    val parcelId: Uuid,
+    val ownerId: Uuid,
+    val name: String,
+    val desc: String,
+    val actualArea: Int,
+    val billableArea: Int,
+    val flags: Int,
+    val globalX: Float,
+    val globalY: Float,
+    val globalZ: Float,
+    val simName: String,
+    val snapshotId: Uuid,
+    val dwell: Float,
+    val salePrice: Int = 0,
+    val auctionId: Int = 0,
+)
+
+/**
+ * Full event metadata returned by EventInfoReply (Low 180) for directory
+ * inspector resolution and teleportation.
+ */
+data class DirectoryEventInfo(
+    val eventId: Long,
+    val creator: String,
+    val name: String,
+    val category: String,
+    val desc: String,
+    val date: String,
+    val dateUtc: Long,
+    val duration: Int,
+    val cover: Int,
+    val amount: Int,
+    val simName: String,
+    val globalX: Double,
+    val globalY: Double,
+    val globalZ: Double,
+    val eventFlags: Int,
+)
+
 /** An event's maturity rating (DirEventsReply's EventFlags): the official viewer's EVENT_FLAG_* / LibreMetaverse's EventFlags. */
 object DirEventFlags {
     const val PG = 0
@@ -66,6 +180,7 @@ object ParcelCategory {
     const val SHOPPING = 11
     const val STAGE = 12
     const val OTHER = 13
+
     /** Query-only: parcels of every category. */
     const val ANY = -1
 }
@@ -105,12 +220,16 @@ object DirSearchStatus {
     const val SHORT_STRING = 2
     const val FOUND_NONE = 4
     const val SEARCH_DISABLED = 8
+
     /** Places only: the estate part of the query came back empty. */
     const val PLACES_ESTATE_EMPTY = 16
+
     /** Events only: the query carried no recognisable day offset. */
     const val EVENTS_NO_DATE_OFFSET = 16
+
     /** Events only: the query carried no category. */
     const val EVENTS_NO_CATEGORY = 32
+
     /** Events only: the query text was empty where one was required. */
     const val EVENTS_NO_QUERY = 64
 }
@@ -169,6 +288,15 @@ class DirectoryStore {
     private val _eventsPage = MutableStateFlow<DirectoryPage<EventHit>?>(null)
     val eventsPage: StateFlow<DirectoryPage<EventHit>?> = _eventsPage
 
+    private val _groupsPage = MutableStateFlow<DirectoryPage<GroupHit>?>(null)
+    val groupsPage: StateFlow<DirectoryPage<GroupHit>?> = _groupsPage
+
+    private val _classifiedsPage = MutableStateFlow<DirectoryPage<ClassifiedHit>?>(null)
+    val classifiedsPage: StateFlow<DirectoryPage<ClassifiedHit>?> = _classifiedsPage
+
+    private val _landPage = MutableStateFlow<DirectoryPage<LandHit>?>(null)
+    val landPage: StateFlow<DirectoryPage<LandHit>?> = _landPage
+
     fun recordPeople(page: DirectoryPage<PeopleHit>) {
         _peoplePage.value = page
     }
@@ -181,10 +309,25 @@ class DirectoryStore {
         _eventsPage.value = page
     }
 
+    fun recordGroups(page: DirectoryPage<GroupHit>) {
+        _groupsPage.value = page
+    }
+
+    fun recordClassifieds(page: DirectoryPage<ClassifiedHit>) {
+        _classifiedsPage.value = page
+    }
+
+    fun recordLand(page: DirectoryPage<LandHit>) {
+        _landPage.value = page
+    }
+
     fun clear() {
         _peoplePage.value = null
         _placesPage.value = null
         _eventsPage.value = null
+        _groupsPage.value = null
+        _classifiedsPage.value = null
+        _landPage.value = null
     }
 
     companion object {
