@@ -36,42 +36,36 @@ import platform.Foundation.setHTTPMethod
 import platform.Foundation.setHTTPShouldHandleCookies
 import platform.Foundation.setValue
 import platform.darwin.NSObject
+import platform.darwin.NSUInteger
 import platform.posix.memcpy
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Apple actual for [createHttp] (docs/HTTP-SEAM-DESIGN.md step 5): [Http]
- * backed by a shared ephemeral `NSURLSession` and a streaming
- * [NSURLSessionDataDelegateProtocol].
+ * Apple actual for [createHttp] (docs/HTTP-SEAM-DESIGN.md): [Http] backed by a
+ * shared stateless `NSURLSession` (`ephemeralSessionConfiguration`, cookies and
+ * disk cache disabled) with a streaming [NSURLSessionDataDelegateProtocol].
  *
- * Contract guarantees preserved against `UrlConnectionHttp`:
- * - Only `http://` and `https://` URLs (validated by [BaseHttp] via
- *   [HttpValidation.validateRequest]); `http://` capability and loopback URLs
- *   are sent verbatim.
- * - Stateless across calls: uses `ephemeralSessionConfiguration` with
- *   `HTTPShouldSetCookies = false`, `HTTPCookieStorage = null`,
- *   `URLCache = null`, and `HTTPShouldHandleCookies = false` on every request,
- *   while reusing HTTP/1.1 keep-alive connections through the shared session.
- * - Per-request `timeoutMs` is applied as `NSMutableURLRequest.timeoutInterval`.
- * - Automatic redirects are disabled in `willPerformHTTPRedirection` and
- *   resolved manually up to 20 hops via [HttpValidation.resolveSafeRedirectUrl]
- *   so HTTPS->HTTP downgrades and non-HTTP schemes are never followed.
- * - Status codes >= 400 are returned as [HttpResponse] values with their error
- *   bodies intact.
- * - `maxResponseBytes` is enforced both early (against `Content-Length` in
- *   `didReceiveResponse`) and while streaming chunks directly into a single
- *   growable [HttpResponseBuffer] in `didReceiveData`, cancelling the active
- *   `NSURLSessionDataTask` immediately on overflow or coroutine cancellation.
- * - Transport failures throw [HttpException] with the `NSError` description.
+ * Objective-C category members on `NSMutableURLRequest` (`NSMutableHTTPURLRequest`)
+ * and `NSData` (`NSDataCreation`) are generated as top-level Kotlin/Native extension
+ * functions in `platform.Foundation` and are imported explicitly above.
  *
- * Note on Kotlin/Native `platform.Foundation` bindings: Objective-C category
- * members (`NSMutableURLRequest.setHTTPMethod`, `setHTTPBody`,
- * `setHTTPShouldHandleCookies`, `setValue:forHTTPHeaderField:`, and
- * `NSData.dataWithBytes:length:`) are generated as top-level extension
- * functions in `platform.Foundation` and therefore require explicit imports.
+ * Contract highlights (see commonMain's `Http.kt`):
+ * - Shared `NSURLSession` reuses persistent HTTP/1.1 keep-alive connections across
+ *   consecutive requests to the same host without leaking un-invalidated sessions.
+ * - Automatic redirects are disabled in `willPerformHTTPRedirection`; redirects are
+ *   followed manually up to [MAX_REDIRECTS] hops via [HttpValidation.resolveSafeRedirectUrl]
+ *   so HTTPS->HTTP downgrades and non-HTTP schemes are rejected.
+ * - Status codes >= 400 are returned as [HttpResponse] values with their error bodies.
+ * - `maxResponseBytes` is enforced both early on `Content-Length` in `didReceiveResponse`
+ *   and incrementally per chunk in `didReceiveData` into a single [HttpResponseBuffer],
+ *   cancelling the active `NSURLSessionDataTask` immediately on overflow or coroutine
+ *   cancellation.
+ * - Per-request `timeoutMs` is applied via `NSMutableURLRequest.setTimeoutInterval`.
+ * - `http://` URLs are passed verbatim for `ViewerAsset`, OpenSim capabilities, and
+ *   loopback tests.
  */
-class NSURLSessionHttp : BaseHttp() {
+open class NSURLSessionHttp : BaseHttp() {
     override suspend fun execute(
         method: String,
         url: String,
@@ -81,49 +75,59 @@ class NSURLSessionHttp : BaseHttp() {
         timeoutMs: Int,
         maxResponseBytes: Int,
     ): HttpResponse {
-        var current =
-            RequestSpec(
-                url = url,
-                method = method,
-                body = body,
-                contentType = contentType,
-                headers = headers,
-                limits = RequestLimits(timeoutMs = timeoutMs, maxResponseBytes = maxResponseBytes),
-            )
+        var currentUrl = url
+        var currentMethod = method
+        var currentBody = body
+        var currentContentType = contentType
+        var currentHeaders = headers
         for (redirects in 0..MAX_REDIRECTS) {
-            val (response, location) = executeSingleRequest(current)
-            val nextUrl =
-                if (HttpValidation.isRedirectStatus(response.status) && !location.isNullOrBlank()) {
-                    HttpValidation.resolveSafeRedirectUrl(current.url, location)
-                } else {
-                    null
-                }
-            if (nextUrl == null) {
+            val spec =
+                RequestSpec(
+                    url = currentUrl,
+                    method = currentMethod,
+                    body = currentBody,
+                    contentType = currentContentType,
+                    headers = currentHeaders,
+                    timeoutMs = timeoutMs,
+                )
+            val (response, location) = executeSingleRequest(spec, maxResponseBytes)
+            if (!HttpValidation.isRedirectStatus(response.status) || location.isNullOrBlank()) {
                 return response
             }
+            val nextUrl =
+                HttpValidation.resolveSafeRedirectUrl(currentUrl, location)
+                    ?: return response
             if (redirects == MAX_REDIRECTS) {
                 break
             }
-            current = advanceRedirect(current, response.status, nextUrl)
+            if (shouldRewriteRedirectToGet(response.status, currentMethod)) {
+                if (currentMethod != "HEAD") currentMethod = "GET"
+                currentBody = null
+                currentContentType = null
+                currentHeaders = currentHeaders.filterKeys { !it.equals("Content-Type", ignoreCase = true) }
+            }
+            currentUrl = nextUrl
         }
         throw HttpException("Too many redirects (exceeded $MAX_REDIRECTS)")
     }
 
-    private suspend fun executeSingleRequest(spec: RequestSpec): SingleResponse {
+    private suspend fun executeSingleRequest(
+        spec: RequestSpec,
+        maxResponseBytes: Int,
+    ): Pair<HttpResponse, String?> {
         val request = buildRequest(spec)
         return suspendCancellableCoroutine { cont ->
-            val task = SharedUrlSession.session.dataTaskWithRequest(request)
-            val taskId = task.taskIdentifier.toLong()
+            val task = SharedSession.session.dataTaskWithRequest(request)
             val state =
                 TaskState(
                     method = spec.method,
-                    maxResponseBytes = spec.limits.maxResponseBytes,
-                    buffer = HttpResponseBuffer(spec.limits.maxResponseBytes, READ_CHUNK),
+                    maxResponseBytes = maxResponseBytes,
+                    buffer = HttpResponseBuffer(maxResponseBytes, READ_CHUNK),
                     continuation = cont,
                 )
-            SharedUrlSession.delegate.register(taskId, state)
+            SharedSession.delegate.register(task.taskIdentifier, state)
             cont.invokeOnCancellation {
-                SharedUrlSession.delegate.cancelAndRemove(taskId)
+                SharedSession.delegate.markCancelled(task.taskIdentifier)
                 task.cancel()
             }
             task.resume()
@@ -131,116 +135,56 @@ class NSURLSessionHttp : BaseHttp() {
     }
 
     private fun buildRequest(spec: RequestSpec): NSMutableURLRequest {
-        val nsUrl =
-            NSURL.URLWithString(spec.url)
-                ?: throw HttpException("Malformed URL: ${spec.url}")
+        val nsUrl = NSURL.URLWithString(spec.url) ?: throw HttpException("Malformed URL: ${spec.url}")
         val request = NSMutableURLRequest.requestWithURL(nsUrl)
-        val timeoutSeconds = spec.limits.timeoutMs.coerceAtLeast(1) / MILLIS_PER_SECOND
-        request.setTimeoutInterval(timeoutSeconds)
+        request.setCachePolicy(NSURLRequestReloadIgnoringLocalCacheData)
+        request.setTimeoutInterval(spec.timeoutMs.coerceAtLeast(1) / MILLIS_PER_SECOND)
         request.setHTTPMethod(spec.method)
         request.setHTTPShouldHandleCookies(false)
         for ((name, value) in spec.headers) {
             request.setValue(value, forHTTPHeaderField = name)
         }
-        val requestBody = spec.body
-        if (requestBody != null) {
-            request.setValue(
-                spec.contentType ?: DEFAULT_CONTENT_TYPE,
-                forHTTPHeaderField = HEADER_CONTENT_TYPE,
-            )
-            request.setHTTPBody(requestBody.toNSData())
+        if (spec.body != null) {
+            request.setValue(spec.contentType ?: "application/octet-stream", forHTTPHeaderField = "Content-Type")
+            request.setHTTPBody(spec.body.toNSData())
         }
         return request
     }
 
-    private fun advanceRedirect(
-        current: RequestSpec,
-        status: Int,
-        nextUrl: String,
-    ): RequestSpec =
-        if (shouldSwitchRedirectToGet(status, current.method)) {
-            current.copy(
-                url = nextUrl,
-                method = if (current.method == METHOD_HEAD) METHOD_HEAD else METHOD_GET,
-                body = null,
-                contentType = null,
-                headers = current.headers.filterKeys { !it.equals(HEADER_CONTENT_TYPE, ignoreCase = true) },
-            )
-        } else {
-            current.copy(url = nextUrl)
-        }
-
-    private fun shouldSwitchRedirectToGet(
-        status: Int,
-        method: String,
-    ): Boolean {
-        val isPostDowngrade = (status == HTTP_MOVED_PERMANENTLY || status == HTTP_FOUND) && method == METHOD_POST
-        return status == HTTP_SEE_OTHER || isPostDowngrade
-    }
-
-    private data class RequestLimits(
-        val timeoutMs: Int,
-        val maxResponseBytes: Int,
-    )
-
-    private data class RequestSpec(
+    private class RequestSpec(
         val url: String,
         val method: String,
         val body: ByteArray?,
         val contentType: String?,
         val headers: Map<String, String>,
-        val limits: RequestLimits,
-    )
-
-    private data class SingleResponse(
-        val response: HttpResponse,
-        val location: String?,
+        val timeoutMs: Int,
     )
 
     private class TaskState(
         val method: String,
         val maxResponseBytes: Int,
         val buffer: HttpResponseBuffer,
-        val continuation: CancellableContinuation<SingleResponse>,
+        var continuation: CancellableContinuation<Pair<HttpResponse, String?>>?,
     ) {
         var status: Int = 0
         var location: String? = null
         var failure: HttpException? = null
+        var cancelled: Boolean = false
     }
 
     /**
-     * Process-wide shared ephemeral `NSURLSession`.
-     *
-     * [delegate] holds no reference back to [session] or any [NSURLSessionHttp]
-     * instance, avoiding retain cycles; per-task [TaskState] entries are
-     * removed in `didCompleteWithError` or on coroutine cancellation.
+     * Streaming delegate owned by [SharedSession]. Holds no reference back to
+     * `NSURLSession` or [NSURLSessionHttp] to avoid retain cycles, and removes
+     * every task's [TaskState] in `didCompleteWithError`.
      */
-    private object SharedUrlSession {
-        val delegate: StreamingSessionDelegate = StreamingSessionDelegate()
-        val session: NSURLSession =
-            NSURLSession.sessionWithConfiguration(
-                configuration = createConfiguration(),
-                delegate = delegate,
-                delegateQueue = null,
-            )
-
-        private fun createConfiguration(): NSURLSessionConfiguration =
-            NSURLSessionConfiguration.ephemeralSessionConfiguration.apply {
-                HTTPShouldSetCookies = false
-                HTTPCookieStorage = null
-                URLCache = null
-                requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData
-            }
-    }
-
     private class StreamingSessionDelegate :
         NSObject(),
         NSURLSessionDataDelegateProtocol {
         private val lock = SynchronizedObject()
-        private val tasks = HashMap<Long, TaskState>()
+        private val tasks = mutableMapOf<NSUInteger, TaskState>()
 
         fun register(
-            taskId: Long,
+            taskId: NSUInteger,
             state: TaskState,
         ) {
             synchronized(lock) {
@@ -248,9 +192,11 @@ class NSURLSessionHttp : BaseHttp() {
             }
         }
 
-        fun cancelAndRemove(taskId: Long) {
+        fun markCancelled(taskId: NSUInteger) {
             synchronized(lock) {
-                tasks.remove(taskId)
+                val state = tasks[taskId] ?: return
+                state.cancelled = true
+                state.continuation = null
             }
         }
 
@@ -261,11 +207,9 @@ class NSURLSessionHttp : BaseHttp() {
             newRequest: NSURLRequest,
             completionHandler: (NSURLRequest?) -> Unit,
         ) {
-            val taskId = task.taskIdentifier.toLong()
             synchronized(lock) {
-                val state = tasks[taskId]
-                if (state != null) {
-                    recordResponseHeaders(state, willPerformHTTPRedirection)
+                tasks[task.taskIdentifier]?.let { state ->
+                    captureResponseHeaders(state, willPerformHTTPRedirection)
                 }
             }
             completionHandler(null)
@@ -277,14 +221,30 @@ class NSURLSessionHttp : BaseHttp() {
             didReceiveResponse: NSURLResponse,
             completionHandler: (NSURLSessionResponseDisposition) -> Unit,
         ) {
-            val taskId = dataTask.taskIdentifier.toLong()
             val disposition =
                 synchronized(lock) {
-                    val state = tasks[taskId]
-                    if (state == null || state.failure != null) {
+                    val state = tasks[dataTask.taskIdentifier]
+                    if (state == null || state.cancelled) {
                         NSURLSessionResponseCancel
                     } else {
-                        evaluateResponseHeaders(state, didReceiveResponse)
+                        val httpResponse = didReceiveResponse as? NSHTTPURLResponse
+                        captureResponseHeaders(state, httpResponse)
+                        val contentLength =
+                            HttpResponseBuffer.parseContentLength(headerValue(httpResponse, "Content-Length"))
+                                ?: didReceiveResponse.expectedContentLength.takeIf { it >= 0L }
+                        if (state.method != "HEAD" &&
+                            contentLength != null &&
+                            !state.buffer.applyContentLength(contentLength)
+                        ) {
+                            state.failure =
+                                HttpException(
+                                    "HTTP response exceeded limit of ${state.maxResponseBytes} bytes",
+                                    state.status.takeIf { it > 0 },
+                                )
+                            NSURLSessionResponseCancel
+                        } else {
+                            NSURLSessionResponseAllow
+                        }
                     }
                 }
             completionHandler(disposition)
@@ -295,20 +255,22 @@ class NSURLSessionHttp : BaseHttp() {
             dataTask: NSURLSessionDataTask,
             didReceiveData: NSData,
         ) {
-            val taskId = dataTask.taskIdentifier.toLong()
+            val chunkLen = didReceiveData.length.toLong()
+            if (chunkLen <= 0L) return
             val shouldCancel =
                 synchronized(lock) {
-                    val state = tasks[taskId]
-                    if (state == null || state.failure != null) {
-                        false
-                    } else {
-                        val overflow = appendNSData(state, didReceiveData)
-                        if (overflow != null) {
-                            state.failure = overflow
+                    val state = tasks[dataTask.taskIdentifier]
+                    when {
+                        state == null || state.cancelled || state.failure != null -> false
+                        !appendChunk(state, didReceiveData, chunkLen) -> {
+                            state.failure =
+                                HttpException(
+                                    "HTTP response exceeded limit of ${state.maxResponseBytes} bytes",
+                                    state.status.takeIf { it > 0 },
+                                )
                             true
-                        } else {
-                            false
                         }
+                        else -> false
                     }
                 }
             if (shouldCancel) {
@@ -321,81 +283,96 @@ class NSURLSessionHttp : BaseHttp() {
             task: NSURLSessionTask,
             didCompleteWithError: NSError?,
         ) {
-            val taskId = task.taskIdentifier.toLong()
-            val state = synchronized(lock) { tasks.remove(taskId) } ?: return
-            if (!state.continuation.isActive) return
-            val failure = resolveFailure(state, didCompleteWithError)
-            if (failure != null) {
-                state.continuation.resumeWithException(failure)
-            } else {
-                if (state.status == 0) {
-                    (task.response as? NSHTTPURLResponse)?.let { recordResponseHeaders(state, it) }
+            var continuation: CancellableContinuation<Pair<HttpResponse, String?>>? = null
+            var failure: HttpException? = null
+            var result: Pair<HttpResponse, String?>? = null
+            synchronized(lock) {
+                val state = tasks.remove(task.taskIdentifier) ?: return
+                continuation = state.continuation
+                state.continuation = null
+                if (continuation != null && !state.cancelled) {
+                    if (state.status == 0) {
+                        captureResponseHeaders(state, task.response as? NSHTTPURLResponse)
+                    }
+                    failure =
+                        state.failure
+                            ?: didCompleteWithError?.let { error ->
+                                HttpException(error.localizedDescription.ifBlank { "HTTP request failed" })
+                            }
+                    if (failure == null) {
+                        result = HttpResponse(state.status, state.buffer.toByteArray()) to state.location
+                    }
                 }
-                val result = SingleResponse(HttpResponse(state.status, state.buffer.toByteArray()), state.location)
-                state.continuation.resume(result)
             }
-        }
-
-        private fun evaluateResponseHeaders(
-            state: TaskState,
-            response: NSURLResponse,
-        ): NSURLSessionResponseDisposition {
-            val httpResponse = response as? NSHTTPURLResponse
-            if (httpResponse != null) {
-                recordResponseHeaders(state, httpResponse)
-            }
-            val contentLength = resolveContentLength(response, httpResponse)
-            val rejected =
-                state.method != METHOD_HEAD &&
-                    contentLength != null &&
-                    !state.buffer.applyContentLength(contentLength)
-            return if (rejected) {
-                state.failure =
-                    HttpException(
-                        "HTTP response exceeded limit of ${state.maxResponseBytes} bytes",
-                        state.status.takeIf { it > 0 },
-                    )
-                NSURLSessionResponseCancel
+            val cont = continuation ?: return
+            val err = failure
+            if (err != null) {
+                cont.resumeWithException(err)
             } else {
-                NSURLSessionResponseAllow
+                val completed = result
+                if (completed != null) {
+                    cont.resume(completed)
+                }
             }
         }
 
-        private fun recordResponseHeaders(
+        private fun captureResponseHeaders(
             state: TaskState,
-            httpResponse: NSHTTPURLResponse,
+            httpResponse: NSHTTPURLResponse?,
         ) {
+            if (httpResponse == null) return
             state.status = httpResponse.statusCode.toInt()
-            state.location = headerValue(httpResponse, HEADER_LOCATION)
+            state.location = headerValue(httpResponse, "Location")
         }
 
-        private fun appendNSData(
+        private fun appendChunk(
             state: TaskState,
             data: NSData,
-        ): HttpException? {
-            val chunkLength = data.length.toLong()
-            val rawBytes = data.bytes
-            return when {
-                chunkLength <= 0L || rawBytes == null -> null
-                state.buffer.size.toLong() + chunkLength > state.maxResponseBytes.toLong() ->
-                    HttpException(
-                        "HTTP response exceeded limit of ${state.maxResponseBytes} bytes",
-                        state.status.takeIf { it > 0 },
-                    )
-                else -> {
-                    copyBytesIntoBuffer(state.buffer, rawBytes.reinterpret(), chunkLength.toInt())
-                    null
-                }
+            chunkLen: Long,
+        ): Boolean =
+            if (state.buffer.size.toLong() + chunkLen > state.maxResponseBytes.toLong()) {
+                false
+            } else {
+                val srcPtr = data.bytes?.reinterpret<ByteVar>()
+                srcPtr == null || copyBytesIntoBuffer(state.buffer, srcPtr, chunkLen.toInt())
             }
-        }
 
-        private fun resolveFailure(
-            state: TaskState,
-            error: NSError?,
-        ): HttpException? =
-            state.failure ?: error?.let {
-                HttpException(it.localizedDescription.takeIf { msg -> msg.isNotBlank() } ?: DEFAULT_ERROR_MESSAGE)
+        private fun copyBytesIntoBuffer(
+            buffer: HttpResponseBuffer,
+            srcPtr: CPointer<ByteVar>,
+            totalBytes: Int,
+        ): Boolean {
+            var srcOffset = 0L
+            var remaining = totalBytes
+            while (remaining > 0) {
+                val writable = buffer.ensureWritableSpace()
+                if (writable <= 0) return false
+                val toCopy = minOf(remaining, writable)
+                val destOffset = buffer.size
+                buffer.backingArray.usePinned { pinned ->
+                    memcpy(pinned.addressOf(destOffset), srcPtr + srcOffset, toCopy.convert())
+                }
+                buffer.commitWritten(toCopy)
+                srcOffset += toCopy
+                remaining -= toCopy
             }
+            return true
+        }
+    }
+
+    private object SharedSession {
+        val delegate: StreamingSessionDelegate = StreamingSessionDelegate()
+        val session: NSURLSession =
+            NSURLSession.sessionWithConfiguration(
+                NSURLSessionConfiguration.ephemeralSessionConfiguration.apply {
+                    HTTPShouldSetCookies = false
+                    HTTPCookieStorage = null
+                    URLCache = null
+                    requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData
+                },
+                delegate = delegate,
+                delegateQueue = null,
+            )
     }
 
     private companion object {
@@ -405,64 +382,35 @@ class NSURLSessionHttp : BaseHttp() {
         const val HTTP_MOVED_PERMANENTLY = 301
         const val HTTP_FOUND = 302
         const val HTTP_SEE_OTHER = 303
-        const val METHOD_GET = "GET"
-        const val METHOD_HEAD = "HEAD"
-        const val METHOD_POST = "POST"
-        const val HEADER_CONTENT_TYPE = "Content-Type"
-        const val HEADER_CONTENT_LENGTH = "Content-Length"
-        const val HEADER_LOCATION = "Location"
-        const val DEFAULT_CONTENT_TYPE = "application/octet-stream"
-        const val DEFAULT_ERROR_MESSAGE = "HTTP transport error"
 
-        fun resolveContentLength(
-            response: NSURLResponse,
-            httpResponse: NSHTTPURLResponse?,
-        ): Long? {
-            val headerLength =
-                httpResponse?.let { HttpResponseBuffer.parseContentLength(headerValue(it, HEADER_CONTENT_LENGTH)) }
-            return headerLength ?: response.expectedContentLength.takeIf { it >= 0L }
-        }
+        fun shouldRewriteRedirectToGet(
+            status: Int,
+            method: String,
+        ): Boolean =
+            status == HTTP_SEE_OTHER ||
+                ((status == HTTP_MOVED_PERMANENTLY || status == HTTP_FOUND) && method == "POST")
 
         fun headerValue(
-            httpResponse: NSHTTPURLResponse,
+            response: NSHTTPURLResponse?,
             name: String,
         ): String? =
-            httpResponse.allHeaderFields.entries
-                .firstOrNull { (it.key as? String)?.equals(name, ignoreCase = true) == true }
-                ?.value as? String
+            response
+                ?.allHeaderFields
+                ?.entries
+                ?.firstOrNull { (key, _) -> key is String && key.equals(name, ignoreCase = true) }
+                ?.value
+                ?.toString()
 
-        fun copyBytesIntoBuffer(
-            buffer: HttpResponseBuffer,
-            srcBase: CPointer<ByteVar>,
-            totalToCopy: Int,
-        ) {
-            var srcOffset = 0
-            while (srcOffset < totalToCopy) {
-                val writable = buffer.ensureWritableSpace()
-                val toCopy = minOf(writable, totalToCopy - srcOffset)
-                val destOffset = buffer.size
-                buffer.backingArray.usePinned { pinned ->
-                    memcpy(pinned.addressOf(destOffset), srcBase + srcOffset, toCopy.convert())
+        fun ByteArray.toNSData(): NSData =
+            if (isEmpty()) {
+                NSData()
+            } else {
+                usePinned { pinned ->
+                    NSData.dataWithBytes(pinned.addressOf(0), size.convert())
                 }
-                buffer.commitWritten(toCopy)
-                srcOffset += toCopy
             }
-        }
     }
 }
-
-/** Copies a [ByteArray] into an `NSData` (empty array produces an empty `NSData`). */
-private fun ByteArray.toNSData(): NSData =
-    if (isEmpty()) {
-        NSData()
-    } else {
-        usePinned { pinned ->
-            NSData.dataWithBytes(pinned.addressOf(0), size.convert())
-        }
-    }
-
-/** Compatibility alias preserving the historical Apple client type name for tests and callers. */
-typealias CFNetworkHttp = NSURLSessionHttp
 
 /** The appleMain actual: the system `NSURLSession` stack via [NSURLSessionHttp]. */
 actual fun createHttp(): Http = NSURLSessionHttp()
