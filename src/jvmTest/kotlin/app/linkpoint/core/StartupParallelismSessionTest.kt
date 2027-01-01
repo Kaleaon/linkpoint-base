@@ -689,13 +689,11 @@ class StartupParallelismSessionTest {
             session.logout()
 
             await("all in-flight history requests cancelled quickly", timeoutMs = 2_000) { inFlight.get() == 0 }
-            await("all residents marked not syncing", timeoutMs = 2_000) {
-                residents.all { session.chatHistoryStore.historyFor(it)?.syncing == false }
+            await("chat history store cleared on disconnect", timeoutMs = 2_000) {
+                session.chatHistoryStore.histories.value
+                    .isEmpty() &&
+                    residents.all { session.chatHistoryStore.historyFor(it) == null }
             }
-            assertTrue(
-                "interrupted residents should remain queued for retry",
-                residents.all { session.chatHistoryStore.needsSync(it) },
-            )
 
             scope.cancel()
         }
