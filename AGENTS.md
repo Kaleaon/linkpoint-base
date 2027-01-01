@@ -61,8 +61,11 @@ PYTHONPATH=tools/ci python3 -m unittest discover -s tools/ci
 python3 tools/ci/check_kotlin_file_size.py
 python3 tools/ci/check_kotlin_file_size.py --base-ref origin/main
 
-# Run all pre-commit hygiene and local Kotlin guardrail hooks
-# (CI sets SKIP=spotless-check,detekt,kotlin-file-size here and runs those checks once in dedicated steps)
+# Check GitHub Actions SHA pinning and checkout credential hardening
+python3 tools/ci/check_workflow_pinning.py
+
+# Run all pre-commit hygiene and local guardrail hooks
+# (CI sets SKIP=spotless-check,detekt,kotlin-file-size,workflow-action-pinning here and runs those checks once in dedicated steps)
 pre-commit run --all-files
 ```
 
@@ -160,7 +163,7 @@ This repository cryptographically verifies both the Gradle wrapper distribution 
 - **`main` is pull-request-only**: Direct pushes, force pushes, and branch deletion on `main` are blocked by the versioned GitHub branch protection ruleset in `.github/rulesets/main-protection.json`. All changes must land via a pull request targeting `main` with resolved review threads and up-to-date passing status checks.
 - **Required status checks on `main`** (both enforced by `.github/rulesets/main-protection.json` with `strict_required_status_checks_policy: true`):
   - **`CI Gate`** (`.github/workflows/ci.yml`, job `ci-gate`): Always-running aggregator job (`needs: [changes, ubuntu, cross-os]`, `if: always()`) that requires **Detect Native & Build Changes** (`changes`) and **Ubuntu (JVM, Android, Linux)** (`ubuntu`) to succeed, requires **macOS (Apple Frameworks & Tests)** and **Windows (MinGW)** (`cross-os`) to succeed whenever `run_native == 'true'`, and allows `cross-os` to be skipped only when `run_native != 'true'`.
-  - **`Pre-commit, Spotless & Detekt`** (`.github/workflows/lint.yml`, job `lint`): Always-running pre-commit hygiene hooks, CI guardrail unit tests, Kotlin file-size ceiling check, Spotless, and Detekt checks.
+  - **`Pre-commit, Spotless & Detekt`** (`.github/workflows/lint.yml`, job `lint`): Always-running pre-commit hygiene hooks, CI guardrail unit tests, workflow action pinning check, Kotlin file-size ceiling check, Spotless, and Detekt checks.
 - Every pull request to `main` runs the **Ubuntu** job (`:jvmTest`, `:compileDebugKotlinAndroid`, `:assembleDebug`, `:compileKotlinLinuxX64`, `:linuxX64Test`, plus `:compileKotlinLinuxArm64` when ARM64 cross-headers are present).
 - **macOS** and **Windows** jobs run automatically on:
   - Pushes to `main`, daily scheduled runs, and manual `workflow_dispatch` runs.
