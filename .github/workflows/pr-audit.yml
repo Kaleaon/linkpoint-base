@@ -1,28 +1,28 @@
 name: PR Deduplication Audit
 
-# Audits open pull requests strictly within Kaleaon/linkpoint-base:
-# - Auto-closes non-draft, same-repo, zero-diff PRs targeting `main` that have
-#   no human comments/reviews (using GraphQL `author { __typename login }` bot
-#   detection so automated bot comments do not block cleanup).
-# - Labels (`duplicate-pr`) and posts a single idempotent comparison comment on
-#   intra-repo high-overlap PRs (Jaccard >= 0.80) in label-and-comment mode.
+# Audits open non-draft pull requests in Kaleaon/linkpoint-base on pull_request,
+# daily schedule, and manual workflow_dispatch:
+# - Auto-closes zero-diff PRs (0 changed files against main) with no human comments/reviews.
+# - Labels (`duplicate-pr`) and posts a single comparison comment on high-overlap
+#   duplicates (>= 0.80 Jaccard file overlap) in label-and-comment mode.
+# - Keeps permissions minimal (`contents: read`, `pull-requests: write`).
 
 on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
   schedule:
-    - cron: '30 6 * * *'
+    - cron: "35 7 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Log planned deduplication and zero-diff actions without mutating PRs'
+        description: "Log audit decisions without modifying labels, comments, or PR state"
         type: boolean
         default: false
       pr_number:
-        description: 'Optional single PR number to audit (leave empty to audit all open PRs)'
+        description: "Optional single PR number to audit (leave empty to audit all open PRs)"
         type: string
-        default: ''
+        default: ""
 
 permissions:
   contents: read
@@ -30,8 +30,8 @@ permissions:
 concurrency:
   group: >-
     ${{
-      (github.event_name == 'pull_request') && format('pr-audit-pr-{0}', github.event.pull_request.number) ||
-      (github.event_name == 'workflow_dispatch' && inputs.pr_number != '') && format('pr-audit-pr-{0}', inputs.pr_number) ||
+      (github.event_name == 'pull_request' && format('pr-audit-pr-{0}', github.event.pull_request.number)) ||
+      (github.event_name == 'workflow_dispatch' && inputs.pr_number != '' && format('pr-audit-pr-{0}', inputs.pr_number)) ||
       'pr-audit-sweep'
     }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -52,10 +52,16 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Run PR deduplication and zero-diff audit
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run PR deduplication audit
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}

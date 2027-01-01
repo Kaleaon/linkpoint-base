@@ -1,23 +1,33 @@
 #!/usr/bin/env python3
-"""Intra-repository PR deduplication and zero-diff cleanup audit for linkpoint-base.
+"""Shared open pull request deduplication and zero-diff cleanup auditor.
 
-Compares open pull requests strictly within a single GitHub repository:
-- Auto-closes non-draft, same-repo, zero-diff PRs targeting the base branch
-  when they have no human comments or reviews, no opt-out labels, and were
-  not reopened after a prior bot closure.
-- Labels (``duplicate-pr``) and posts a single idempotent comparison comment
-  on non-empty high-overlap PRs (Jaccard file overlap >= 0.80, identical
-  normalized title, or shared ``stitch/<slug>`` branch slug) in
-  label-and-comment mode (never auto-closing non-empty overlaps).
-- Queries GraphQL ``author { __typename login }`` on comments and reviews so
-  automated bot accounts (``coderabbitai``, ``revyl``, ``google-labs-stitch``,
-  ``dependabot``, ``github-actions``, etc.) do not block zero-diff cleanup.
+Pinned source: Kaleaon/Linkpoint-Android@ce720f38d56728f14b69f9afdccec17bc5791b67
+(tools/ci/audit_open_prs.py), adapted for minimal-permission same-repository
+deduplication (``contents: read``, ``pull-requests: write``) with GraphQL
+``author.__typename`` bot detection.
+
+Behavior:
+- Compares open non-draft pull requests strictly within the target repository
+  and base branch (never across repositories or untrusted forks).
+- Excludes configured automated sync branches (for example,
+  ``sync-android-contracts``, ``sync-react-linkpoint-todos``,
+  ``sync-upstream-design-proposals``).
+- Auto-closes zero-diff PRs (0 changed files against the base branch) that have
+  no human comments or reviews, no opt-out labels, and were not manually
+  reopened after an earlier bot closure.
+- Labels (``duplicate-pr``) and posts a single idempotent comparison comment on
+  high-overlap duplicate PRs (``>= 0.80`` Jaccard file overlap, identical
+  normalized title, shared ``stitch/<slug>-jm<N>-<uuid>`` branch slug, or
+  explicit ``Replaces/Supersedes #N`` reference) pointing to the canonical PR.
+- Starts in label-and-comment mode for non-empty duplicate overlaps (never
+  auto-closing non-empty PRs).
+- Surfaces partial file overlaps (below the duplicate Jaccard threshold) in the
+  audit report and ``GITHUB_STEP_SUMMARY`` without labeling or closing.
 """
 
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import json
 import os
 import re
@@ -25,41 +35,24 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
-DEFAULT_BASE_BRANCH = "main"
-DEFAULT_JACCARD_THRESHOLD = 0.80
-DEFAULT_MIN_OVERLAPPING_FILES = 1
-DEFAULT_API_BASE = "https://api.github.com"
-MAX_PAGINATION_PAGES = 20
+UPSTREAM_SOURCE_REPO = "Kaleaon/Linkpoint-Android"
+UPSTREAM_SOURCE_SHA = "ce720f38d56728f14b69f9afdccec17bc5791b67"
 
-LABEL_DUPLICATE_PR = "duplicate-pr"
-MANAGED_LABELS: dict[str, dict[str, str]] = {
-    LABEL_DUPLICATE_PR: {
-        "color": "cfd3d7",
-        "description": "Pull request duplicates an open canonical pull request",
-    },
-}
+COMMENT_MARKER = "<!-- linkpoint-pr-audit -->"
+AUTO_CLOSE_COMMENT_MARKER = "<!-- linkpoint-pr-audit-auto-closed -->"
+# Markers posted by the earlier intra-repo audit (#96) before the shared
+# canonical deployment; recognized so existing comments stay idempotent
+# and a reopened PR is not auto-closed a second time.
+LEGACY_COMMENT_MARKER = "<!-- linkpoint-pr-dedup-audit -->"
+LEGACY_AUTO_CLOSE_COMMENT_MARKER = "<!-- linkpoint-pr-dedup-audit-auto-closed -->"
 
-AUTO_CLOSE_OPT_OUT_LABELS: frozenset[str] = frozenset(
-    {
-        "keep-open",
-        "keep-draft",
-        "do-not-close",
-        "no-auto-close",
-    }
-)
-
-COMMENT_MARKER = "<!-- linkpoint-pr-dedup-audit -->"
-AUTO_CLOSE_COMMENT_MARKER = "<!-- linkpoint-pr-dedup-audit-auto-closed -->"
-
-AUDIT_BOT_LOGINS: frozenset[str] = frozenset(
-    {
-        "github-actions",
-        "github-actions[bot]",
-    }
-)
-
+# Known automation logins recognized even when GraphQL omits
+# ``author.__typename`` (fallback ported from the intra-repo audit).
 KNOWN_BOT_LOGINS: frozenset[str] = frozenset(
     {
         "github-actions",
@@ -79,8 +72,43 @@ KNOWN_BOT_LOGINS: frozenset[str] = frozenset(
     }
 )
 
+LABEL_DUPLICATE_PR = "duplicate-pr"
+MANAGED_LABELS: dict[str, dict[str, str]] = {
+    LABEL_DUPLICATE_PR: {
+        "color": "cfd3d7",
+        "description": "Pull request duplicates an open canonical pull request",
+    },
+}
+
+AUTO_CLOSE_OPT_OUT_LABELS: frozenset[str] = frozenset(
+    {
+        "keep-open",
+        "keep-draft",
+        "do-not-close",
+        "no-auto-close",
+    }
+)
+
+DEFAULT_BOT_AUTHOR_LOGINS: frozenset[str] = frozenset(
+    {
+        "github-actions",
+        "github-actions[bot]",
+    }
+)
+DEPENDABOT_AUTHOR_LOGINS: frozenset[str] = frozenset(
+    {
+        "dependabot",
+        "dependabot[bot]",
+    }
+)
+
+DEFAULT_JACCARD_THRESHOLD = 0.80
+DEFAULT_MIN_OVERLAPPING_FILES = 1
+MAX_PAGINATION_PAGES = 20
+
 _STITCH_BRANCH_SLUG_RE = re.compile(
-    r"^(?:refs/heads/)?stitch/([a-z0-9][a-z0-9._-]*?)-jm\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    r"^(?:refs/heads/)?stitch/([a-z0-9][a-z0-9._-]*?)-jm\d+-"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
 )
 _DUPLICATE_TITLE_PREFIX_RE = re.compile(
@@ -88,18 +116,28 @@ _DUPLICATE_TITLE_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _REPLACES_PR_SUFFIX_RE = re.compile(
-    r"(?:\s*[\[(]\s*(?:replaces|supersedes)\s+#(\d+)\s*[\])]|\s*(?:[:\-–—]\s*|\s+)(?:replaces|supersedes)\s+#(\d+)|^(?:replaces|supersedes)\s+#(\d+))\s*$",
+    r"(?:\s*[\[(]\s*(?:replaces|supersedes)\s+#(\d+)\s*[\])]|"
+    r"\s*(?:[:\-–—]\s*|\s+)(?:replaces|supersedes)\s+#(\d+)|"
+    r"^(?:replaces|supersedes)\s+#(\d+))\s*$",
     re.IGNORECASE,
 )
 
-OPEN_PRS_QUERY = """
-query($owner: String!, $name: String!, $cursor: String) {
+IGNORABLE_CLOSE_PR_ERRORS: tuple[str, ...] = (
+    "already closed",
+    "pull request is closed",
+    "already merged",
+    "was already merged",
+)
+
+OPEN_PRS_GRAPHQL_QUERY = """
+query($owner: String!, $name: String!, $baseRefName: String!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(
       states: OPEN
+      baseRefName: $baseRefName
       first: 50
       after: $cursor
-      orderBy: {field: CREATED_AT, direction: ASC}
+      orderBy: { field: CREATED_AT, direction: ASC }
     ) {
       pageInfo {
         hasNextPage
@@ -218,7 +256,7 @@ query($id: ID!, $cursor: String!) {
 }
 """
 
-PR_REVIEWS_PAGE_QUERY = """
+PR_LATEST_REVIEWS_PAGE_QUERY = """
 query($id: ID!, $cursor: String!) {
   node(id: $id) {
     ... on PullRequest {
@@ -240,45 +278,67 @@ query($id: ID!, $cursor: String!) {
 }
 """
 
+CLOSE_PULL_REQUEST_MUTATION = """
+mutation($pullRequestId: ID!) {
+  closePullRequest(
+    input: { pullRequestId: $pullRequestId }
+  ) {
+    pullRequest {
+      number
+      state
+    }
+  }
+}
+"""
+
 
 @dataclass(frozen=True)
-class CommentRecord:
-    database_id: int | None
+class ExistingComment:
+    database_id: int
     body: str
-    author_login: str
+    author_login: str = ""
     author_typename: str = ""
     created_at: str = ""
 
 
 @dataclass(frozen=True)
-class ReviewRecord:
-    state: str
+class PullRequestReview:
     author_login: str
+    state: str
     author_typename: str = ""
 
 
 @dataclass(frozen=True)
 class PullRequestSnapshot:
+    node_id: str
     number: int
     title: str
     url: str
+    is_draft: bool
+    is_cross_repository: bool
+    mergeable: str
+    merge_state_status: str
     base_ref_name: str
     head_ref_name: str
-    is_draft: bool = False
-    is_cross_repository: bool = False
-    mergeable: str = "UNKNOWN"
-    merge_state_status: str = "UNKNOWN"
+    labels: tuple[str, ...]
+    changed_files: tuple[str, ...]
+    files_complete: bool
+    comments: tuple[ExistingComment, ...] = ()
+    comments_complete: bool = True
     review_decision: str = ""
-    in_merge_queue: bool = False
+    latest_reviews: tuple[PullRequestReview, ...] = ()
+    reviews_complete: bool = True
     author_login: str = ""
     author_typename: str = ""
-    labels: frozenset[str] = frozenset()
-    changed_files: tuple[str, ...] = ()
-    files_complete: bool = True
-    comments: tuple[CommentRecord, ...] = ()
-    comments_complete: bool = True
-    latest_reviews: tuple[ReviewRecord, ...] = ()
-    reviews_complete: bool = True
+    replaces_pr_number: int | None = None
+    updated_at: str = ""
+    in_merge_queue: bool = False
+
+    def __post_init__(self) -> None:
+        if self.replaces_pr_number is None:
+            parsed = extract_replaces_pr_number(self.title)
+            if parsed is not None and parsed != self.number:
+                object.__setattr__(self, "replaces_pr_number", parsed)
 
 
 @dataclass(frozen=True)
@@ -288,179 +348,71 @@ class DuplicatePrInfo:
     matched_by_title: bool = False
     file_overlap_ratio: float | None = None
     overlapping_file_count: int = 0
-    matched_by_branch_slug: bool = False
-    branch_slug: str = ""
+    overlapping_files: tuple[str, ...] = ()
     matched_by_replaces: bool = False
     replaces_target_number: int | None = None
+    matched_by_branch_slug: bool = False
+    branch_slug: str = ""
 
 
 @dataclass(frozen=True)
-class PrActionPlan:
-    pr_number: int
-    pr_url: str
-    pr_title: str
+class PartialOverlapInfo:
+    other_pr_number: int
+    jaccard_ratio: float
+    overlapping_files: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AuditDecision:
+    classification: str  # "skipped" | "zero-diff-close" | "zero-diff-waiting" | "duplicate" | "partial-overlap" | "clean"
+    is_excluded_branch: bool = False
+    is_empty_diff: bool = False
+    has_human_activity: bool = False
+    is_duplicate: bool = False
+    duplicate_info: DuplicatePrInfo | None = None
+    partial_overlaps: tuple[PartialOverlapInfo, ...] = ()
+    should_close: bool = False
+    close_reason: str | None = None
+    desired_labels: frozenset[str] = frozenset()
+    skip_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class AuditActionPlan:
     labels_to_add: tuple[str, ...] = ()
     labels_to_remove: tuple[str, ...] = ()
     comment_action: str = "none"  # "none" | "create" | "update"
     comment_id: int | None = None
     comment_body: str | None = None
-    should_close: bool = False
+    close_pr: bool = False
     close_reason: str | None = None
-    duplicate_info: DuplicatePrInfo | None = None
-    is_zero_diff: bool = False
-    skipped_reason: str | None = None
-
-
-def is_bot_author(
-    author_login: str,
-    author_typename: str = "",
-    *,
-    allowed_bot_logins: Iterable[str] | None = None,
-) -> bool:
-    """Return True when the GraphQL author represents an automated bot account.
-
-    Uses GraphQL ``author.__typename == "Bot"`` as primary detection so GitHub App
-    bots (whose GraphQL ``login`` omits ``[bot]``, such as ``coderabbitai``,
-    ``revyl``, and ``google-labs-stitch``) are reliably recognized. Fails closed
-    (returns False) for empty, deleted, or human authors.
-    """
-    typename = str(author_typename or "").strip()
-    if typename == "Bot":
-        return True
-    cleaned = str(author_login or "").strip().lower()
-    if not cleaned:
-        return False
-    if cleaned.endswith("[bot]"):
-        return True
-    known = set(KNOWN_BOT_LOGINS)
-    if allowed_bot_logins is not None:
-        known.update(str(login or "").strip().lower() for login in allowed_bot_logins if login)
-    return cleaned in known
-
-
-def is_audit_bot_author(
-    author_login: str,
-    author_typename: str = "",
-    *,
-    allowed_audit_logins: Iterable[str] | None = None,
-) -> bool:
-    """Return True when a comment author is this workflow's own automation identity."""
-    cleaned = str(author_login or "").strip().lower()
-    if not cleaned:
-        return False
-    allowed = set(AUDIT_BOT_LOGINS)
-    if allowed_audit_logins is not None:
-        allowed.update(str(login or "").strip().lower() for login in allowed_audit_logins if login)
-    if cleaned in allowed:
-        return True
-    typename = str(author_typename or "").strip()
-    return typename == "Bot" and cleaned in {"github-actions", "github-actions[bot]"}
-
-
-def has_human_activity(
-    pr: PullRequestSnapshot,
-    *,
-    allowed_bot_logins: Iterable[str] | None = None,
-) -> bool:
-    """Return True when a PR has any human comment/review or truncated data (fail closed)."""
-    if not pr.comments_complete or not pr.reviews_complete:
-        return True
-    if pr.review_decision.upper() == "APPROVED":
-        return True
-    for review in pr.latest_reviews:
-        if is_bot_author(
-            review.author_login,
-            review.author_typename,
-            allowed_bot_logins=allowed_bot_logins,
-        ):
-            continue
-        if review.state.upper() in {"APPROVED", "CHANGES_REQUESTED", "COMMENTED"}:
-            return True
-    for comment in pr.comments:
-        if not is_bot_author(
-            comment.author_login,
-            comment.author_typename,
-            allowed_bot_logins=allowed_bot_logins,
-        ):
-            return True
-    return False
-
-
-def has_auto_close_opt_out_label(pr: PullRequestSnapshot) -> bool:
-    """Return True when a PR carries an explicit human opt-out label."""
-    return any(
-        str(label or "").strip().lower() in AUTO_CLOSE_OPT_OUT_LABELS
-        for label in pr.labels
-    )
-
-
-def was_reopened_after_bot_closure(
-    pr: PullRequestSnapshot,
-    *,
-    allowed_audit_logins: Iterable[str] | None = None,
-) -> bool:
-    """Return True when an open PR already has an auto-closure comment from this audit."""
-    for comment in pr.comments:
-        if COMMENT_MARKER not in comment.body:
-            continue
-        if not is_audit_bot_author(
-            comment.author_login,
-            comment.author_typename,
-            allowed_audit_logins=allowed_audit_logins,
-        ):
-            continue
-        if AUTO_CLOSE_COMMENT_MARKER in comment.body:
-            return True
-    return False
-
-
-def find_existing_audit_comment(
-    pr: PullRequestSnapshot,
-    *,
-    allowed_audit_logins: Iterable[str] | None = None,
-) -> CommentRecord | None:
-    """Find the most recent audit comment authored by this workflow's bot identity."""
-    for comment in reversed(pr.comments):
-        if COMMENT_MARKER not in comment.body:
-            continue
-        if is_audit_bot_author(
-            comment.author_login,
-            comment.author_typename,
-            allowed_audit_logins=allowed_audit_logins,
-        ):
-            return comment
-    return None
 
 
 def extract_replaces_pr_number(title: str) -> int | None:
-    """Extract an explicit ``Replaces #N`` or ``Supersedes #N`` PR reference from a title."""
+    """Extract an explicit ``Replaces #N`` or ``Supersedes #N`` PR number from a title."""
     text = str(title or "").strip()
     if not text:
         return None
     match = _REPLACES_PR_SUFFIX_RE.search(text)
     if not match:
         return None
-    raw_num = next((group for group in match.groups() if group), None)
-    if not raw_num:
-        return None
-    parsed = int(raw_num)
-    return parsed if parsed > 0 else None
+    for group in match.groups():
+        if group:
+            num = int(group)
+            return num if num > 0 else None
+    return None
 
 
 def normalize_pr_title(title: str) -> str:
-    """Normalize a PR title for duplicate detection."""
+    """Normalize a PR title for duplicate comparison."""
     text = str(title or "").strip()
-    while text:
+    while True:
         stripped = _DUPLICATE_TITLE_PREFIX_RE.sub("", text, count=1).strip()
         if stripped == text:
             break
         text = stripped
-    while text:
-        stripped = _REPLACES_PR_SUFFIX_RE.sub("", text, count=1).strip()
-        if stripped == text:
-            break
-        text = stripped
-    return " ".join(text.lower().split())
+    text = _REPLACES_PR_SUFFIX_RE.sub("", text).strip()
+    return re.sub(r"\s+", " ", text).lower()
 
 
 def extract_branch_slug(head_ref_name: str) -> str:
@@ -485,56 +437,173 @@ def _normalize_changed_files_set(changed_files: Iterable[str]) -> frozenset[str]
 def compute_file_jaccard(
     files_a: frozenset[str],
     files_b: frozenset[str],
-) -> tuple[float, int]:
-    """Compute (jaccard_ratio, intersection_count) for two non-empty file sets."""
+) -> tuple[float, tuple[str, ...]]:
+    """Return ``(jaccard_ratio, sorted_overlapping_files)`` for two file sets."""
     if not files_a or not files_b:
-        return 0.0, 0
-    intersection_count = len(files_a & files_b)
-    if intersection_count == 0:
-        return 0.0, 0
+        return 0.0, ()
+    intersection = files_a & files_b
+    if not intersection:
+        return 0.0, ()
     union_count = len(files_a | files_b)
-    return intersection_count / union_count, intersection_count
+    return len(intersection) / union_count, tuple(sorted(intersection))
 
 
 def is_excluded_branch(
     head_ref_name: str,
-    excluded_branch_prefixes: Sequence[str] = (),
+    exclude_branch_patterns: Sequence[str] = (),
 ) -> bool:
-    """Return True when head_ref_name matches any configured allowlisted branch prefix."""
+    """Return True when ``head_ref_name`` matches any configured exclusion pattern."""
     ref = str(head_ref_name or "").strip()
-    if not ref:
+    if ref.startswith("refs/heads/"):
+        ref = ref[len("refs/heads/") :]
+    ref_lower = ref.lower()
+    if not ref_lower:
         return False
-    for prefix in excluded_branch_prefixes:
-        cleaned = str(prefix or "").strip()
-        if cleaned and ref.startswith(cleaned):
+    for raw_pattern in exclude_branch_patterns:
+        pattern = str(raw_pattern or "").strip().lower()
+        if not pattern:
+            continue
+        if pattern in ref_lower:
             return True
     return False
 
 
-def evaluate_zero_diff_closure(
+def _normalize_allowed_bot_logins(
+    allowed_bot_logins: Iterable[str] | None,
+) -> frozenset[str]:
+    if allowed_bot_logins is None:
+        return DEFAULT_BOT_AUTHOR_LOGINS
+    normalized = {str(login).strip().lower() for login in allowed_bot_logins if str(login).strip()}
+    return frozenset(normalized) if normalized else DEFAULT_BOT_AUTHOR_LOGINS
+
+
+def is_allowed_bot_author(
+    author_login: str,
+    author_typename: str = "",
+    *,
+    allowed_bot_logins: Iterable[str] | None = None,
+) -> bool:
+    """Return True when the author is one of the allowed audit bot accounts."""
+    cleaned = str(author_login or "").strip().lower()
+    if not cleaned:
+        return False
+    allowed = _normalize_allowed_bot_logins(allowed_bot_logins)
+    if cleaned in allowed:
+        return True
+    if str(author_typename or "").strip().lower() == "bot" and f"{cleaned}[bot]" in allowed:
+        return True
+    return False
+
+
+def is_automated_bot_author(
+    author_login: str,
+    author_typename: str = "",
+    *,
+    allowed_bot_logins: Iterable[str] | None = None,
+) -> bool:
+    """Return True when author metadata identifies a bot account; fail closed on humans/empty.
+
+    Uses GraphQL ``author.__typename == "Bot"`` first so GitHub App bots such as
+    ``google-labs-stitch`` and ``coderabbitai`` (whose GraphQL ``login`` omits
+    ``[bot]``) are reliably classified as bots.
+    """
+    if str(author_typename or "").strip().lower() == "bot":
+        return True
+    cleaned = str(author_login or "").strip().lower()
+    if not cleaned:
+        return False
+    if is_allowed_bot_author(cleaned, author_typename, allowed_bot_logins=allowed_bot_logins):
+        return True
+    if cleaned in DEPENDABOT_AUTHOR_LOGINS:
+        return True
+    if cleaned in KNOWN_BOT_LOGINS:
+        return True
+    return cleaned.endswith("[bot]")
+
+
+def has_human_review_or_comment(
     pr: PullRequestSnapshot,
     *,
-    base_branch: str = DEFAULT_BASE_BRANCH,
-    excluded_branch_prefixes: Sequence[str] = (),
     allowed_bot_logins: Iterable[str] | None = None,
-    allowed_audit_logins: Iterable[str] | None = None,
-) -> str | None:
-    """Return a closure reason if a PR is eligible for zero-diff auto-closure, else None."""
-    if pr.is_draft or pr.is_cross_repository or pr.in_merge_queue:
-        return None
-    if pr.base_ref_name != base_branch:
-        return None
-    if is_excluded_branch(pr.head_ref_name, excluded_branch_prefixes):
-        return None
-    if not pr.files_complete or len(pr.changed_files) != 0:
-        return None
-    if has_auto_close_opt_out_label(pr):
-        return None
-    if was_reopened_after_bot_closure(pr, allowed_audit_logins=allowed_audit_logins):
-        return None
-    if has_human_activity(pr, allowed_bot_logins=allowed_bot_logins):
-        return None
-    return f"PR has 0 changed files against `{base_branch}` and no human comments or reviews"
+) -> bool:
+    """Return True when a PR has any human review/comment or truncated history (fail closed)."""
+    if not pr.reviews_complete or not pr.comments_complete:
+        return True
+    if pr.review_decision.upper() == "APPROVED":
+        return True
+    for review in pr.latest_reviews:
+        if is_automated_bot_author(
+            review.author_login,
+            review.author_typename,
+            allowed_bot_logins=allowed_bot_logins,
+        ):
+            continue
+        if review.state.upper() in {"APPROVED", "CHANGES_REQUESTED", "COMMENTED"}:
+            return True
+    for comment in pr.comments:
+        if not is_automated_bot_author(
+            comment.author_login,
+            comment.author_typename,
+            allowed_bot_logins=allowed_bot_logins,
+        ):
+            return True
+    return False
+
+
+def has_auto_close_opt_out_label(pr: PullRequestSnapshot) -> bool:
+    """Return True when a PR carries an explicit opt-out label."""
+    return any(
+        str(label or "").strip().lower() in AUTO_CLOSE_OPT_OUT_LABELS
+        for label in pr.labels
+    )
+
+
+def was_reopened_after_bot_closure(
+    pr: PullRequestSnapshot,
+    *,
+    allowed_bot_logins: Iterable[str] | None = None,
+) -> bool:
+    """Return True when an open PR already has an audit auto-close comment."""
+    for comment in pr.comments:
+        if COMMENT_MARKER not in comment.body and LEGACY_COMMENT_MARKER not in comment.body:
+            continue
+        if not is_allowed_bot_author(
+            comment.author_login,
+            comment.author_typename,
+            allowed_bot_logins=allowed_bot_logins,
+        ):
+            continue
+        if (
+            AUTO_CLOSE_COMMENT_MARKER in comment.body
+            or LEGACY_AUTO_CLOSE_COMMENT_MARKER in comment.body
+            or "#### Closed as Zero-Diff" in comment.body
+        ):
+            return True
+    return False
+
+
+def format_duplicate_match_reason(info: DuplicatePrInfo) -> str:
+    """Format a human-readable explanation of why a PR matched a canonical PR."""
+    reasons: list[str] = []
+    if info.matched_by_title:
+        reasons.append("identical normalized title")
+    if info.matched_by_branch_slug:
+        if info.branch_slug:
+            reasons.append(f"shared branch slug (`{info.branch_slug}`)")
+        else:
+            reasons.append("shared branch slug")
+    if info.matched_by_replaces:
+        if info.replaces_target_number is not None:
+            reasons.append(f"replacement reference (`Replaces #{info.replaces_target_number}`)")
+        else:
+            reasons.append("replacement reference")
+    if info.file_overlap_ratio is not None and info.overlapping_file_count > 0:
+        pct = round(info.file_overlap_ratio * 100)
+        reasons.append(
+            f"changed-file overlap {pct}% (Jaccard {info.file_overlap_ratio:.2f}, "
+            f"{info.overlapping_file_count} overlapping file(s))"
+        )
+    return "; ".join(reasons) if reasons else "connected duplicate group"
 
 
 def detect_duplicate_prs(
@@ -542,51 +611,49 @@ def detect_duplicate_prs(
     *,
     jaccard_threshold: float = DEFAULT_JACCARD_THRESHOLD,
     min_overlapping_files: int = DEFAULT_MIN_OVERLAPPING_FILES,
-    excluded_branch_prefixes: Sequence[str] = (),
-) -> dict[int, DuplicatePrInfo]:
-    """Group open non-draft intra-repo duplicate PRs by base branch and return non-canonical duplicates."""
-    eligible: list[PullRequestSnapshot] = [
-        pr
-        for pr in pull_requests
-        if not pr.is_draft
-        and not is_excluded_branch(pr.head_ref_name, excluded_branch_prefixes)
-    ]
+    exclude_branch_patterns: Sequence[str] = (),
+) -> tuple[dict[int, DuplicatePrInfo], dict[int, tuple[PartialOverlapInfo, ...]]]:
+    """Group open non-draft same-repo duplicate PRs and also collect partial file overlaps."""
+    eligible: list[PullRequestSnapshot] = []
+    seen: set[int] = set()
+    for pr in sorted(pull_requests, key=lambda item: item.number):
+        if pr.number in seen:
+            continue
+        seen.add(pr.number)
+        if pr.is_draft or pr.is_cross_repository:
+            continue
+        if is_excluded_branch(pr.head_ref_name, exclude_branch_patterns):
+            continue
+        eligible.append(pr)
+
     if len(eligible) < 2:
-        return {}
+        return {}, {}
 
     by_base: dict[str, list[PullRequestSnapshot]] = {}
-    for pr in sorted(eligible, key=lambda item: item.number):
+    for pr in eligible:
         by_base.setdefault(pr.base_ref_name, []).append(pr)
 
     duplicate_map: dict[int, DuplicatePrInfo] = {}
+    partial_overlap_lists: dict[int, list[PartialOverlapInfo]] = {}
 
     for group_prs in by_base.values():
         if len(group_prs) < 2:
             continue
 
         norm_titles = {pr.number: normalize_pr_title(pr.title) for pr in group_prs}
-        branch_slugs = {
-            pr.number: ("" if pr.is_cross_repository else extract_branch_slug(pr.head_ref_name))
-            for pr in group_prs
-        }
+        branch_slugs = {pr.number: extract_branch_slug(pr.head_ref_name) for pr in group_prs}
         replaces_targets = {
             pr.number: (
-                None
-                if pr.is_cross_repository
-                else (
-                    target
-                    if (target := extract_replaces_pr_number(pr.title)) != pr.number
-                    else None
-                )
+                pr.replaces_pr_number
+                if pr.replaces_pr_number is not None and pr.replaces_pr_number != pr.number
+                else None
             )
             for pr in group_prs
         }
         file_sets = {
-            pr.number: (
-                _normalize_changed_files_set(pr.changed_files)
-                if pr.files_complete
-                else frozenset()
-            )
+            pr.number: _normalize_changed_files_set(pr.changed_files)
+            if pr.files_complete
+            else frozenset()
             for pr in group_prs
         }
 
@@ -608,7 +675,7 @@ def detect_duplicate_prs(
 
         edge_reasons: dict[
             tuple[int, int],
-            tuple[bool, float | None, int, bool, str, bool, int | None],
+            tuple[bool, float | None, tuple[str, ...], bool, int | None, bool, str],
         ] = {}
 
         for i in range(len(group_prs)):
@@ -617,11 +684,9 @@ def detect_duplicate_prs(
             slug_a = branch_slugs[pr_a.number]
             files_a = file_sets[pr_a.number]
             target_a = replaces_targets[pr_a.number]
+
             for j in range(i + 1, len(group_prs)):
                 pr_b = group_prs[j]
-                # Fork PRs cannot suppress same-repository PRs.
-                if pr_a.is_cross_repository != pr_b.is_cross_repository:
-                    continue
                 title_b = norm_titles[pr_b.number]
                 slug_b = branch_slugs[pr_b.number]
                 files_b = file_sets[pr_b.number]
@@ -644,31 +709,42 @@ def detect_duplicate_prs(
                     replaces_target = target_a
 
                 file_overlap_ratio: float | None = None
-                overlapping_count = 0
+                overlapping_files: tuple[str, ...] = ()
                 matched_by_files = False
                 if pr_a.files_complete and pr_b.files_complete and files_a and files_b:
-                    jaccard, overlap = compute_file_jaccard(files_a, files_b)
-                    if overlap >= min_overlapping_files and jaccard >= jaccard_threshold:
-                        matched_by_files = True
-                        file_overlap_ratio = jaccard
-                        overlapping_count = overlap
+                    jaccard, shared = compute_file_jaccard(files_a, files_b)
+                    if shared:
+                        if len(shared) >= min_overlapping_files and jaccard >= jaccard_threshold:
+                            matched_by_files = True
+                            file_overlap_ratio = jaccard
+                            overlapping_files = shared
+                        else:
+                            partial_overlap_lists.setdefault(pr_a.number, []).append(
+                                PartialOverlapInfo(
+                                    other_pr_number=pr_b.number,
+                                    jaccard_ratio=jaccard,
+                                    overlapping_files=shared,
+                                )
+                            )
+                            partial_overlap_lists.setdefault(pr_b.number, []).append(
+                                PartialOverlapInfo(
+                                    other_pr_number=pr_a.number,
+                                    jaccard_ratio=jaccard,
+                                    overlapping_files=shared,
+                                )
+                            )
 
-                if (
-                    matched_by_title
-                    or matched_by_files
-                    or matched_by_branch_slug
-                    or matched_by_replaces
-                ):
+                if matched_by_title or matched_by_files or matched_by_replaces or matched_by_branch_slug:
                     union(pr_a.number, pr_b.number)
                     key = (min(pr_a.number, pr_b.number), max(pr_a.number, pr_b.number))
                     edge_reasons[key] = (
                         matched_by_title,
                         file_overlap_ratio,
-                        overlapping_count,
-                        matched_by_branch_slug,
-                        matched_slug,
+                        overlapping_files,
                         matched_by_replaces,
                         replaces_target,
+                        matched_by_branch_slug,
+                        matched_slug,
                     )
 
         components: dict[int, list[PullRequestSnapshot]] = {}
@@ -678,6 +754,7 @@ def detect_duplicate_prs(
         for members in components.values():
             if len(members) < 2:
                 continue
+            members_by_number = {m.number: m for m in members}
 
             def _is_empty(item: PullRequestSnapshot) -> bool:
                 return item.files_complete and not item.changed_files
@@ -688,11 +765,25 @@ def detect_duplicate_prs(
                     or item.merge_state_status.upper() == "DIRTY"
                 )
 
-            def canonical_key(item: PullRequestSnapshot) -> tuple[bool, bool, bool, int]:
+            def _is_viable(item: PullRequestSnapshot) -> bool:
+                return not _is_empty(item) and not _is_conflicting(item)
+
+            superseded_numbers: set[int] = set()
+            for item in members:
+                if not _is_viable(item):
+                    continue
+                target = replaces_targets[item.number]
+                if target is not None and target in members_by_number and target != item.number:
+                    superseded_numbers.add(target)
+
+            def canonical_key(
+                item: PullRequestSnapshot,
+            ) -> tuple[bool, bool, bool, bool, int]:
                 return (
                     not item.in_merge_queue,
                     _is_empty(item),
                     _is_conflicting(item),
+                    item.number in superseded_numbers,
                     item.number,
                 )
 
@@ -702,754 +793,788 @@ def detect_duplicate_prs(
             for member in members:
                 if member.number == canonical.number:
                     continue
-                pair_key = (
-                    min(member.number, canonical.number),
-                    max(member.number, canonical.number),
-                )
+                pair_key = (min(member.number, canonical.number), max(member.number, canonical.number))
                 reason = edge_reasons.get(pair_key)
                 if reason is None:
                     for other_num in member_numbers:
                         if other_num == member.number:
                             continue
-                        candidate_key = (
-                            min(member.number, other_num),
-                            max(member.number, other_num),
-                        )
+                        candidate_key = (min(member.number, other_num), max(member.number, other_num))
                         if candidate_key in edge_reasons:
                             reason = edge_reasons[candidate_key]
                             break
                 (
                     matched_by_title,
                     file_overlap_ratio,
-                    overlapping_count,
-                    matched_by_branch_slug,
-                    matched_slug,
+                    overlapping_files,
                     matched_by_replaces,
                     replaces_target,
+                    matched_by_branch_slug,
+                    matched_slug,
                 ) = (
-                    reason
-                    if reason is not None
-                    else (False, None, 0, False, "", False, None)
+                    reason if reason is not None else (False, None, (), False, None, False, "")
                 )
                 duplicate_map[member.number] = DuplicatePrInfo(
                     canonical_pr_number=canonical.number,
                     sibling_pr_numbers=tuple(n for n in member_numbers if n != member.number),
                     matched_by_title=matched_by_title,
                     file_overlap_ratio=file_overlap_ratio,
-                    overlapping_file_count=overlapping_count,
-                    matched_by_branch_slug=matched_by_branch_slug,
-                    branch_slug=matched_slug,
+                    overlapping_file_count=len(overlapping_files),
+                    overlapping_files=overlapping_files,
                     matched_by_replaces=matched_by_replaces,
                     replaces_target_number=replaces_target,
+                    matched_by_branch_slug=matched_by_branch_slug,
+                    branch_slug=matched_slug,
                 )
 
-    return duplicate_map
+    partial_overlaps: dict[int, tuple[PartialOverlapInfo, ...]] = {
+        pr_num: tuple(sorted(items, key=lambda item: (-item.jaccard_ratio, item.other_pr_number)))
+        for pr_num, items in partial_overlap_lists.items()
+    }
+    return duplicate_map, partial_overlaps
 
 
-def format_duplicate_match_reason(info: DuplicatePrInfo) -> str:
-    """Format a concise human-readable summary of duplicate match signals."""
-    reasons: list[str] = []
-    if info.file_overlap_ratio is not None and info.overlapping_file_count > 0:
-        pct = round(info.file_overlap_ratio * 100)
-        file_word = "file" if info.overlapping_file_count == 1 else "files"
-        reasons.append(
-            f"changed-file overlap {pct}% (Jaccard {info.file_overlap_ratio:.2f}, "
-            f"{info.overlapping_file_count} overlapping {file_word})"
-        )
-    if info.matched_by_title:
-        reasons.append("identical normalized title")
-    if info.matched_by_branch_slug:
-        if info.branch_slug:
-            reasons.append(f"shared branch slug `{info.branch_slug}`")
-        else:
-            reasons.append("shared branch slug")
-    if info.matched_by_replaces:
-        if info.replaces_target_number is not None:
-            reasons.append(f"replacement reference (`Replaces #{info.replaces_target_number}`)")
-        else:
-            reasons.append("replacement reference")
-    return "; ".join(reasons) if reasons else "connected duplicate group"
-
-
-def build_duplicate_comment(
+def classify_pr(
     pr: PullRequestSnapshot,
-    info: DuplicatePrInfo,
-    canonical_pr: PullRequestSnapshot | None,
-) -> str:
-    """Build the single idempotent comparison comment for a high-overlap duplicate PR."""
-    canonical_ref = f"#{info.canonical_pr_number}"
-    canonical_line = f"- **Canonical PR**: {canonical_ref}"
-    if canonical_pr is not None and canonical_pr.title:
-        canonical_line += f" — {canonical_pr.title}"
-
-    reason_text = format_duplicate_match_reason(info)
-    siblings_text = ", ".join(f"#{n}" for n in info.sibling_pr_numbers)
-    lines = [
-        COMMENT_MARKER,
-        "### PR Deduplication Audit",
-        "",
-        f"This pull request overlaps with open canonical PR {canonical_ref} in the same repository.",
-        "",
-        canonical_line,
-        f"- **Match signals**: {reason_text}",
-    ]
-    if siblings_text:
-        lines.append(f"- **Related open PRs**: {siblings_text}")
-    if canonical_pr is not None and pr.files_complete and canonical_pr.files_complete:
-        shared_files = sorted(
-            _normalize_changed_files_set(pr.changed_files)
-            & _normalize_changed_files_set(canonical_pr.changed_files)
-        )
-        if shared_files:
-            preview = ", ".join(f"`{path}`" for path in shared_files[:10])
-            if len(shared_files) > 10:
-                preview += f" (+{len(shared_files) - 10} more)"
-            lines.append(f"- **Overlapping files**: {preview}")
-    lines.extend(
-        [
-            "",
-            "_Audit mode: label-and-comment only for non-empty overlaps. Please review and consolidate or close superseded PRs manually._",
-        ]
-    )
-    return "\n".join(lines)
-
-
-def build_zero_diff_close_comment(close_reason: str) -> str:
-    """Build the audit comment posted before auto-closing a zero-diff PR."""
-    lines = [
-        COMMENT_MARKER,
-        AUTO_CLOSE_COMMENT_MARKER,
-        "### PR Deduplication Audit — Closed as Zero-Diff",
-        "",
-        f"Closing this pull request automatically: {close_reason}.",
-        "",
-        "If this PR was closed in error, reopen it (the audit will not re-close a reopened PR) or apply one of the opt-out labels (`keep-open`, `do-not-close`, `no-auto-close`).",
-    ]
-    return "\n".join(lines)
-
-
-def plan_pr_actions(
-    prs: Sequence[PullRequestSnapshot],
     *,
-    base_branch: str = DEFAULT_BASE_BRANCH,
-    jaccard_threshold: float = DEFAULT_JACCARD_THRESHOLD,
-    min_overlapping_files: int = DEFAULT_MIN_OVERLAPPING_FILES,
-    excluded_branch_prefixes: Sequence[str] = (),
-    target_pr_number: int | None = None,
+    duplicate_info: DuplicatePrInfo | None = None,
+    partial_overlaps: tuple[PartialOverlapInfo, ...] = (),
+    exclude_branch_patterns: Sequence[str] = (),
     allowed_bot_logins: Iterable[str] | None = None,
-    allowed_audit_logins: Iterable[str] | None = None,
-) -> list[PrActionPlan]:
-    """Compute deterministic action plans for open PRs within a single repository."""
-    prs_by_number = {pr.number: pr for pr in prs}
-    duplicate_map = detect_duplicate_prs(
-        prs,
-        jaccard_threshold=jaccard_threshold,
-        min_overlapping_files=min_overlapping_files,
-        excluded_branch_prefixes=excluded_branch_prefixes,
-    )
-
-    selected_prs = (
-        [prs_by_number[target_pr_number]]
-        if target_pr_number is not None and target_pr_number in prs_by_number
-        else sorted(prs, key=lambda item: item.number)
-    )
-
-    plans: list[PrActionPlan] = []
-    for pr in selected_prs:
-        if pr.is_draft:
-            plans.append(
-                PrActionPlan(
-                    pr_number=pr.number,
-                    pr_url=pr.url,
-                    pr_title=pr.title,
-                    skipped_reason="draft PR",
-                )
-            )
-            continue
-
-        if is_excluded_branch(pr.head_ref_name, excluded_branch_prefixes):
-            plans.append(
-                PrActionPlan(
-                    pr_number=pr.number,
-                    pr_url=pr.url,
-                    pr_title=pr.title,
-                    skipped_reason=f"excluded branch `{pr.head_ref_name}`",
-                )
-            )
-            continue
-
-        is_zero_diff = pr.files_complete and len(pr.changed_files) == 0
-        close_reason = evaluate_zero_diff_closure(
-            pr,
-            base_branch=base_branch,
-            excluded_branch_prefixes=excluded_branch_prefixes,
-            allowed_bot_logins=allowed_bot_logins,
-            allowed_audit_logins=allowed_audit_logins,
-        )
-        existing_comment = find_existing_audit_comment(
-            pr,
-            allowed_audit_logins=allowed_audit_logins,
+) -> AuditDecision:
+    """Classify an open pull request for deduplication and zero-diff cleanup."""
+    if pr.is_draft:
+        return AuditDecision(classification="skipped", skip_reason="draft PR")
+    if pr.is_cross_repository:
+        return AuditDecision(classification="skipped", skip_reason="cross-repository fork PR")
+    if is_excluded_branch(pr.head_ref_name, exclude_branch_patterns):
+        return AuditDecision(
+            classification="skipped",
+            is_excluded_branch=True,
+            skip_reason=f"excluded sync branch `{pr.head_ref_name}`",
         )
 
-        if close_reason is not None:
-            close_body = build_zero_diff_close_comment(close_reason)
-            if existing_comment is not None and existing_comment.database_id is not None:
-                comment_action = "none" if existing_comment.body.strip() == close_body.strip() else "update"
-                comment_id = existing_comment.database_id
-            else:
-                comment_action = "create"
-                comment_id = None
-            plans.append(
-                PrActionPlan(
-                    pr_number=pr.number,
-                    pr_url=pr.url,
-                    pr_title=pr.title,
-                    comment_action=comment_action,
-                    comment_id=comment_id,
-                    comment_body=close_body if comment_action != "none" else None,
-                    should_close=True,
-                    close_reason=close_reason,
-                    is_zero_diff=True,
-                )
+    is_empty_diff = pr.files_complete and len(pr.changed_files) == 0
+    has_human = has_human_review_or_comment(pr, allowed_bot_logins=allowed_bot_logins)
+
+    if is_empty_diff:
+        if (
+            not pr.in_merge_queue
+            and not has_human
+            and not has_auto_close_opt_out_label(pr)
+            and not was_reopened_after_bot_closure(pr, allowed_bot_logins=allowed_bot_logins)
+        ):
+            reason = (
+                f"PR has 0 changed files against `{pr.base_ref_name}` "
+                "and no human comments or reviews"
             )
-            continue
-
-        dup_info = duplicate_map.get(pr.number)
-        labels_to_add: list[str] = []
-        labels_to_remove: list[str] = []
-        comment_action = "none"
-        comment_id: int | None = None
-        comment_body: str | None = None
-
-        if dup_info is not None:
-            if LABEL_DUPLICATE_PR not in pr.labels:
-                labels_to_add.append(LABEL_DUPLICATE_PR)
-            canonical_pr = prs_by_number.get(dup_info.canonical_pr_number)
-            desired_body = build_duplicate_comment(pr, dup_info, canonical_pr)
-            if existing_comment is not None and existing_comment.database_id is not None:
-                if existing_comment.body.strip() != desired_body.strip():
-                    comment_action = "update"
-                    comment_id = existing_comment.database_id
-                    comment_body = desired_body
-            else:
-                comment_action = "create"
-                comment_body = desired_body
-        else:
-            # Remove duplicate-pr only if previously managed by this audit bot.
-            if LABEL_DUPLICATE_PR in pr.labels and existing_comment is not None:
-                labels_to_remove.append(LABEL_DUPLICATE_PR)
-
-        plans.append(
-            PrActionPlan(
-                pr_number=pr.number,
-                pr_url=pr.url,
-                pr_title=pr.title,
-                labels_to_add=tuple(labels_to_add),
-                labels_to_remove=tuple(labels_to_remove),
-                comment_action=comment_action,
-                comment_id=comment_id,
-                comment_body=comment_body,
-                should_close=False,
-                close_reason=None,
-                duplicate_info=dup_info,
-                is_zero_diff=is_zero_diff,
+            desired = frozenset({LABEL_DUPLICATE_PR}) if duplicate_info is not None else frozenset()
+            return AuditDecision(
+                classification="zero-diff-close",
+                is_empty_diff=True,
+                has_human_activity=False,
+                is_duplicate=duplicate_info is not None,
+                duplicate_info=duplicate_info,
+                should_close=True,
+                close_reason=reason,
+                desired_labels=desired,
             )
+        desired = frozenset({LABEL_DUPLICATE_PR}) if duplicate_info is not None else frozenset()
+        return AuditDecision(
+            classification="zero-diff-waiting",
+            is_empty_diff=True,
+            has_human_activity=has_human,
+            is_duplicate=duplicate_info is not None,
+            duplicate_info=duplicate_info,
+            should_close=False,
+            desired_labels=desired,
         )
 
-    return plans
+    if duplicate_info is not None:
+        return AuditDecision(
+            classification="duplicate",
+            is_empty_diff=False,
+            has_human_activity=has_human,
+            is_duplicate=True,
+            duplicate_info=duplicate_info,
+            partial_overlaps=partial_overlaps,
+            should_close=False,
+            desired_labels=frozenset({LABEL_DUPLICATE_PR}),
+        )
 
+    if partial_overlaps:
+        return AuditDecision(
+            classification="partial-overlap",
+            is_empty_diff=False,
+            has_human_activity=has_human,
+            partial_overlaps=partial_overlaps,
+        )
 
-def parse_pr_node(
-    node: Mapping[str, Any],
-    *,
-    extra_files: Sequence[str] = (),
-    files_complete: bool | None = None,
-    extra_comments: Sequence[Mapping[str, Any]] = (),
-    comments_complete: bool | None = None,
-    extra_reviews: Sequence[Mapping[str, Any]] = (),
-    reviews_complete: bool | None = None,
-) -> PullRequestSnapshot:
-    """Convert a GraphQL PullRequest node (or JSON fixture dict) into PullRequestSnapshot."""
-    author = node.get("author") or {}
-    labels_conn = node.get("labels") or {}
-    raw_labels = labels_conn.get("nodes") if isinstance(labels_conn, Mapping) else labels_conn
-    labels = frozenset(
-        str(item.get("name") if isinstance(item, Mapping) else item)
-        for item in (raw_labels or ())
-        if (item.get("name") if isinstance(item, Mapping) else item)
+    return AuditDecision(
+        classification="clean",
+        is_empty_diff=False,
+        has_human_activity=has_human,
     )
 
-    files_conn = node.get("files") or {}
-    if isinstance(files_conn, Mapping):
-        raw_files = [
-            str(f.get("path") or "")
-            for f in (files_conn.get("nodes") or ())
-            if isinstance(f, Mapping) and f.get("path")
+
+def render_audit_comment(decision: AuditDecision, pr: PullRequestSnapshot) -> str | None:
+    """Render an idempotent bot comment for actionable decisions, else None."""
+    if decision.should_close and decision.close_reason:
+        lines = [
+            COMMENT_MARKER,
+            AUTO_CLOSE_COMMENT_MARKER,
+            "### PR Deduplication Audit",
+            "",
+            "#### Closed as Zero-Diff",
+            "",
+            f"- **Reason**: {decision.close_reason}",
+            f"- **Base branch**: `{pr.base_ref_name}`",
         ]
-        page_info = files_conn.get("pageInfo") or {}
-        inferred_files_complete = not bool(page_info.get("hasNextPage", False))
-    else:
-        raw_files = [str(f) for f in (files_conn or ()) if str(f)]
-        inferred_files_complete = True
-    all_files = tuple(raw_files + [str(f) for f in extra_files if str(f)])
-
-    comments_conn = node.get("comments") or {}
-    if isinstance(comments_conn, Mapping):
-        raw_comments = list(comments_conn.get("nodes") or ())
-        c_page = comments_conn.get("pageInfo") or {}
-        inferred_comments_complete = not bool(c_page.get("hasNextPage", False))
-    else:
-        raw_comments = list(comments_conn or ())
-        inferred_comments_complete = True
-    raw_comments.extend(extra_comments)
-    comments: list[CommentRecord] = []
-    for item in raw_comments:
-        if not isinstance(item, Mapping):
-            continue
-        c_author = item.get("author") or {}
-        db_id = item.get("databaseId")
-        comments.append(
-            CommentRecord(
-                database_id=int(db_id) if db_id is not None else None,
-                body=str(item.get("body") or ""),
-                author_login=str(c_author.get("login") or ""),
-                author_typename=str(c_author.get("__typename") or ""),
-                created_at=str(item.get("createdAt") or ""),
-            )
+        if decision.duplicate_info is not None:
+            lines.append(f"- **Canonical PR**: #{decision.duplicate_info.canonical_pr_number}")
+        lines.extend(
+            [
+                "",
+                "If this closure was unexpected, reopen the pull request or apply the "
+                "`keep-open` label and the audit will not close it again.",
+            ]
         )
+        return "\n".join(lines)
 
-    reviews_conn = node.get("latestReviews") or {}
-    if isinstance(reviews_conn, Mapping):
-        raw_reviews = list(reviews_conn.get("nodes") or ())
-        r_page = reviews_conn.get("pageInfo") or {}
-        inferred_reviews_complete = not bool(r_page.get("hasNextPage", False))
-    else:
-        raw_reviews = list(reviews_conn or ())
-        inferred_reviews_complete = True
-    raw_reviews.extend(extra_reviews)
-    reviews: list[ReviewRecord] = []
-    for item in raw_reviews:
-        if not isinstance(item, Mapping):
-            continue
-        r_author = item.get("author") or {}
-        reviews.append(
-            ReviewRecord(
-                state=str(item.get("state") or ""),
-                author_login=str(r_author.get("login") or ""),
-                author_typename=str(r_author.get("__typename") or ""),
+    if decision.is_duplicate and decision.duplicate_info is not None:
+        info = decision.duplicate_info
+        reason = format_duplicate_match_reason(info)
+        lines = [
+            COMMENT_MARKER,
+            "### PR Deduplication Audit",
+            "",
+            "#### Potential Duplicate PR Detected",
+            "",
+            f"- **Canonical PR**: #{info.canonical_pr_number}",
+            f"- **Match reason**: {reason}",
+        ]
+        if info.overlapping_files:
+            sample = ", ".join(f"`{path}`" for path in info.overlapping_files[:10])
+            suffix = (
+                f" (+{len(info.overlapping_files) - 10} more)"
+                if len(info.overlapping_files) > 10
+                else ""
             )
+            lines.append(f"- **Overlapping files**: {sample}{suffix}")
+        lines.extend(
+            [
+                "",
+                f"This PR has been labeled `{LABEL_DUPLICATE_PR}` in label-and-comment mode "
+                f"(not auto-closed). Please consolidate changes into #{info.canonical_pr_number} "
+                "or close this PR if it is superseded.",
+            ]
         )
+        return "\n".join(lines)
 
-    return PullRequestSnapshot(
-        number=int(node["number"]),
-        title=str(node.get("title") or ""),
-        url=str(node.get("url") or ""),
-        base_ref_name=str(node.get("baseRefName") or DEFAULT_BASE_BRANCH),
-        head_ref_name=str(node.get("headRefName") or ""),
-        is_draft=bool(node.get("isDraft", False)),
-        is_cross_repository=bool(node.get("isCrossRepository", False)),
-        mergeable=str(node.get("mergeable") or "UNKNOWN"),
-        merge_state_status=str(node.get("mergeStateStatus") or "UNKNOWN"),
-        review_decision=str(node.get("reviewDecision") or ""),
-        in_merge_queue=node.get("mergeQueueEntry") is not None,
-        author_login=str(author.get("login") or ""),
-        author_typename=str(author.get("__typename") or ""),
-        labels=labels,
-        changed_files=all_files,
-        files_complete=inferred_files_complete if files_complete is None else files_complete,
-        comments=tuple(comments),
-        comments_complete=(
-            inferred_comments_complete if comments_complete is None else comments_complete
-        ),
-        latest_reviews=tuple(reviews),
-        reviews_complete=(
-            inferred_reviews_complete if reviews_complete is None else reviews_complete
-        ),
+    if decision.is_empty_diff:
+        lines = [
+            COMMENT_MARKER,
+            "### PR Deduplication Audit",
+            "",
+            "#### Empty Diff Detected",
+            "",
+            f"- This pull request currently has **0 changed files** against `{pr.base_ref_name}`.",
+            "- Auto-closure was skipped because human comments/reviews, an opt-out label, "
+            "or a manual reopen was detected.",
+            "- Please close this pull request if its changes have already landed.",
+        ]
+        return "\n".join(lines)
+
+    return None
+
+
+def find_existing_audit_comment(
+    pr: PullRequestSnapshot,
+    *,
+    allowed_bot_logins: Iterable[str] | None = None,
+) -> ExistingComment | None:
+    """Return the latest existing audit bot comment (current or legacy marker)."""
+    latest: ExistingComment | None = None
+    for comment in pr.comments:
+        if COMMENT_MARKER not in comment.body and LEGACY_COMMENT_MARKER not in comment.body:
+            continue
+        if not is_allowed_bot_author(
+            comment.author_login,
+            comment.author_typename,
+            allowed_bot_logins=allowed_bot_logins,
+        ):
+            continue
+        latest = comment
+    return latest
+
+
+def plan_actions(
+    pr: PullRequestSnapshot,
+    decision: AuditDecision,
+    *,
+    allowed_bot_logins: Iterable[str] | None = None,
+) -> AuditActionPlan:
+    """Compute idempotent label, comment, and close actions for a PR."""
+    if decision.classification == "skipped":
+        return AuditActionPlan()
+
+    existing_labels = set(pr.labels)
+    managed_names = set(MANAGED_LABELS.keys())
+    labels_to_add = tuple(sorted(decision.desired_labels - existing_labels))
+    labels_to_remove = tuple(sorted((existing_labels & managed_names) - decision.desired_labels))
+
+    comment_body = render_audit_comment(decision, pr)
+    existing_comment = find_existing_audit_comment(pr, allowed_bot_logins=allowed_bot_logins)
+
+    comment_action = "none"
+    comment_id: int | None = None
+    if comment_body is not None:
+        if existing_comment is None:
+            comment_action = "create"
+        elif existing_comment.body.strip() != comment_body.strip():
+            comment_action = "update"
+            comment_id = existing_comment.database_id
+
+    return AuditActionPlan(
+        labels_to_add=labels_to_add,
+        labels_to_remove=labels_to_remove,
+        comment_action=comment_action,
+        comment_id=comment_id,
+        comment_body=comment_body if comment_action != "none" else None,
+        close_pr=decision.should_close,
+        close_reason=decision.close_reason,
     )
+
+
+class GitHubApiError(RuntimeError):
+    """Error raised for GitHub REST or GraphQL API failures."""
 
 
 class GitHubClient:
-    """Minimal stdlib GitHub GraphQL + REST API client for PR deduplication audit."""
+    """Minimal GitHub REST + GraphQL client using only Python stdlib."""
 
-    def __init__(self, repo: str, token: str, api_base: str = DEFAULT_API_BASE) -> None:
+    def __init__(self, repo: str, token: str, api_base: str = "https://api.github.com") -> None:
         if "/" not in repo:
-            raise ValueError(f"Expected 'owner/repo' format, got: {repo!r}")
-        self.owner, self.name = repo.split("/", 1)
+            raise ValueError(f"Expected owner/name repo format, got: {repo!r}")
         self.repo = repo
+        self.owner, self.name = repo.split("/", 1)
         self.token = token
         self.api_base = api_base.rstrip("/")
-        self._ensured_labels: set[str] = set()
 
-    def _request(
+    def _request_json(
         self,
         method: str,
-        url: str,
-        payload: Mapping[str, Any] | None = None,
+        path: str,
+        payload: dict[str, Any] | None = None,
     ) -> Any:
+        url = path if path.startswith("http") else f"{self.api_base}{path}"
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
         headers = {
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
+            "User-Agent": "linkpoint-pr-dedup-audit",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "linkpoint-base-pr-dedup-audit",
         }
-        data: bytes | None = None
-        if payload is not None:
-            data = json.dumps(payload).encode("utf-8")
+        if data is not None:
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                raw = resp.read().decode("utf-8")
-                return json.loads(raw) if raw else None
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw = response.read().decode("utf-8")
+                return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(
-                f"GitHub API {method} {url} failed with HTTP {exc.code}: {body}"
-            ) from exc
+            raise GitHubApiError(f"GitHub API {method} {url} failed ({exc.code}): {body}") from exc
 
-    def graphql(self, query: str, variables: Mapping[str, Any]) -> dict[str, Any]:
-        result = self._request(
+    def graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        response = self._request_json(
             "POST",
-            f"{self.api_base}/graphql",
-            {"query": query, "variables": dict(variables)},
+            "/graphql",
+            {"query": query, "variables": variables},
         )
-        if not isinstance(result, dict):
-            raise RuntimeError("Unexpected non-object GraphQL response")
-        if result.get("errors"):
-            raise RuntimeError(f"GraphQL errors: {result['errors']}")
-        return result.get("data") or {}
+        errors = response.get("errors")
+        if errors:
+            raise GitHubApiError(f"GraphQL error: {json.dumps(errors)}")
+        return response.get("data") or {}
 
-    def _paginate_connection(
+    def _paginate_pr_connection(
         self,
-        pr_id: str,
-        query: str,
-        field_name: str,
-        initial_conn: Mapping[str, Any],
-    ) -> tuple[list[Any], bool]:
-        page_info = initial_conn.get("pageInfo") or {}
-        has_next = bool(page_info.get("hasNextPage", False))
+        pr_node_id: str,
+        connection_name: str,
+        page_query: str,
+        initial_connection: dict[str, Any] | None,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        conn = initial_connection or {}
+        nodes: list[dict[str, Any]] = [
+            node for node in (conn.get("nodes") or []) if isinstance(node, dict)
+        ]
+        page_info = conn.get("pageInfo") or {}
+        has_next = bool(page_info.get("hasNextPage"))
         cursor = page_info.get("endCursor")
-        extra_nodes: list[Any] = []
-        pages = 0
+        pages = 1
+
         while has_next and cursor and pages < MAX_PAGINATION_PAGES:
             pages += 1
-            data = self.graphql(query, {"id": pr_id, "cursor": cursor})
-            node = data.get("node") or {}
-            conn = node.get(field_name) or {}
-            extra_nodes.extend(conn.get("nodes") or ())
-            next_info = conn.get("pageInfo") or {}
-            has_next = bool(next_info.get("hasNextPage", False))
-            cursor = next_info.get("endCursor")
-        return extra_nodes, not has_next
+            data = self.graphql(page_query, {"id": pr_node_id, "cursor": cursor})
+            pr_node = data.get("node") or {}
+            next_conn = pr_node.get(connection_name) or {}
+            nodes.extend(
+                node for node in (next_conn.get("nodes") or []) if isinstance(node, dict)
+            )
+            page_info = next_conn.get("pageInfo") or {}
+            has_next = bool(page_info.get("hasNextPage"))
+            cursor = page_info.get("endCursor")
 
-    def fetch_open_prs(self) -> list[PullRequestSnapshot]:
-        prs: list[PullRequestSnapshot] = []
+        return nodes, not has_next
+
+    def fetch_open_pull_requests(self, base_branch: str) -> list[PullRequestSnapshot]:
+        snapshots: list[PullRequestSnapshot] = []
         cursor: str | None = None
         pages = 0
+
         while pages < MAX_PAGINATION_PAGES:
             pages += 1
             data = self.graphql(
-                OPEN_PRS_QUERY,
-                {"owner": self.owner, "name": self.name, "cursor": cursor},
-            )
-            repo_data = data.get("repository") or {}
-            conn = repo_data.get("pullRequests") or {}
-            for node in conn.get("nodes") or ():
-                if not isinstance(node, Mapping):
-                    continue
-                pr_id = str(node.get("id") or "")
-                extra_file_nodes, files_complete = self._paginate_connection(
-                    pr_id, PR_FILES_PAGE_QUERY, "files", node.get("files") or {}
-                )
-                extra_files = [
-                    str(f.get("path") or "")
-                    for f in extra_file_nodes
-                    if isinstance(f, Mapping) and f.get("path")
-                ]
-                extra_comments, comments_complete = self._paginate_connection(
-                    pr_id, PR_COMMENTS_PAGE_QUERY, "comments", node.get("comments") or {}
-                )
-                extra_reviews, reviews_complete = self._paginate_connection(
-                    pr_id, PR_REVIEWS_PAGE_QUERY, "latestReviews", node.get("latestReviews") or {}
-                )
-                prs.append(
-                    parse_pr_node(
-                        node,
-                        extra_files=extra_files,
-                        files_complete=files_complete,
-                        extra_comments=extra_comments,
-                        comments_complete=comments_complete,
-                        extra_reviews=extra_reviews,
-                        reviews_complete=reviews_complete,
-                    )
-                )
-            page_info = conn.get("pageInfo") or {}
-            if not page_info.get("hasNextPage"):
-                break
-            cursor = page_info.get("endCursor")
-            if not cursor:
-                break
-        return prs
-
-    def ensure_label(self, label_name: str) -> None:
-        if label_name in self._ensured_labels:
-            return
-        spec = MANAGED_LABELS.get(label_name)
-        if spec is None:
-            return
-        try:
-            self._request(
-                "POST",
-                f"{self.api_base}/repos/{self.repo}/labels",
+                OPEN_PRS_GRAPHQL_QUERY,
                 {
-                    "name": label_name,
-                    "color": spec["color"],
-                    "description": spec["description"],
+                    "owner": self.owner,
+                    "name": self.name,
+                    "baseRefName": base_branch,
+                    "cursor": cursor,
                 },
             )
-        except RuntimeError as exc:
-            if "HTTP 422" not in str(exc):
-                raise
-        self._ensured_labels.add(label_name)
+            repo_node = data.get("repository") or {}
+            prs_conn = repo_node.get("pullRequests") or {}
+            for node in prs_conn.get("nodes") or []:
+                if not isinstance(node, dict):
+                    continue
+                node_id = str(node.get("id") or "")
+                file_nodes, files_complete = self._paginate_pr_connection(
+                    node_id, "files", PR_FILES_PAGE_QUERY, node.get("files")
+                )
+                comment_nodes, comments_complete = self._paginate_pr_connection(
+                    node_id, "comments", PR_COMMENTS_PAGE_QUERY, node.get("comments")
+                )
+                review_nodes, reviews_complete = self._paginate_pr_connection(
+                    node_id,
+                    "latestReviews",
+                    PR_LATEST_REVIEWS_PAGE_QUERY,
+                    node.get("latestReviews"),
+                )
+                author = node.get("author") or {}
+                labels = tuple(
+                    str(item.get("name"))
+                    for item in ((node.get("labels") or {}).get("nodes") or [])
+                    if isinstance(item, dict) and item.get("name")
+                )
+                changed_files = tuple(
+                    str(item.get("path"))
+                    for item in file_nodes
+                    if item.get("path")
+                )
+                comments = tuple(
+                    ExistingComment(
+                        database_id=int(item.get("databaseId") or 0),
+                        body=str(item.get("body") or ""),
+                        author_login=str((item.get("author") or {}).get("login") or ""),
+                        author_typename=str((item.get("author") or {}).get("__typename") or ""),
+                        created_at=str(item.get("createdAt") or ""),
+                    )
+                    for item in comment_nodes
+                )
+                reviews = tuple(
+                    PullRequestReview(
+                        author_login=str((item.get("author") or {}).get("login") or ""),
+                        author_typename=str((item.get("author") or {}).get("__typename") or ""),
+                        state=str(item.get("state") or ""),
+                    )
+                    for item in review_nodes
+                )
+                snapshots.append(
+                    PullRequestSnapshot(
+                        node_id=node_id,
+                        number=int(node["number"]),
+                        title=str(node.get("title") or ""),
+                        url=str(node.get("url") or ""),
+                        is_draft=bool(node.get("isDraft")),
+                        is_cross_repository=bool(node.get("isCrossRepository")),
+                        mergeable=str(node.get("mergeable") or ""),
+                        merge_state_status=str(node.get("mergeStateStatus") or ""),
+                        base_ref_name=str(node.get("baseRefName") or base_branch),
+                        head_ref_name=str(node.get("headRefName") or ""),
+                        labels=labels,
+                        changed_files=changed_files,
+                        files_complete=files_complete,
+                        comments=comments,
+                        comments_complete=comments_complete,
+                        review_decision=str(node.get("reviewDecision") or ""),
+                        latest_reviews=reviews,
+                        reviews_complete=reviews_complete,
+                        author_login=str(author.get("login") or ""),
+                        author_typename=str(author.get("__typename") or ""),
+                        updated_at=str(node.get("updatedAt") or ""),
+                        in_merge_queue=node.get("mergeQueueEntry") is not None,
+                    )
+                )
+
+            page_info = prs_conn.get("pageInfo") or {}
+            if not page_info.get("hasNextPage") or not page_info.get("endCursor"):
+                break
+            cursor = str(page_info["endCursor"])
+
+        return snapshots
+
+    def ensure_label(self, label_name: str) -> None:
+        meta = MANAGED_LABELS.get(label_name)
+        if not meta:
+            return
+        try:
+            self._request_json(
+                "POST",
+                f"/repos/{self.repo}/labels",
+                {
+                    "name": label_name,
+                    "color": meta["color"],
+                    "description": meta["description"],
+                },
+            )
+        except GitHubApiError as exc:
+            message = str(exc).lower()
+            if "already_exists" in message or "(422)" in message:
+                return
+            raise
 
     def add_labels(self, pr_number: int, labels: Sequence[str]) -> None:
+        if not labels:
+            return
         for label in labels:
             self.ensure_label(label)
-        self._request(
+        self._request_json(
             "POST",
-            f"{self.api_base}/repos/{self.repo}/issues/{pr_number}/labels",
+            f"/repos/{self.repo}/issues/{pr_number}/labels",
             {"labels": list(labels)},
         )
 
     def remove_label(self, pr_number: int, label: str) -> None:
         encoded = urllib.parse.quote(label, safe="")
         try:
-            self._request(
+            self._request_json(
                 "DELETE",
-                f"{self.api_base}/repos/{self.repo}/issues/{pr_number}/labels/{encoded}",
+                f"/repos/{self.repo}/issues/{pr_number}/labels/{encoded}",
             )
-        except RuntimeError as exc:
-            if "HTTP 404" not in str(exc):
-                raise
+        except GitHubApiError as exc:
+            if "(404)" in str(exc):
+                return
+            raise
 
     def create_comment(self, pr_number: int, body: str) -> None:
-        self._request(
+        self._request_json(
             "POST",
-            f"{self.api_base}/repos/{self.repo}/issues/{pr_number}/comments",
+            f"/repos/{self.repo}/issues/{pr_number}/comments",
             {"body": body},
         )
 
     def update_comment(self, comment_id: int, body: str) -> None:
-        self._request(
+        self._request_json(
             "PATCH",
-            f"{self.api_base}/repos/{self.repo}/issues/comments/{comment_id}",
+            f"/repos/{self.repo}/issues/comments/{comment_id}",
             {"body": body},
         )
 
-    def close_pr(self, pr_number: int) -> None:
-        self._request(
-            "PATCH",
-            f"{self.api_base}/repos/{self.repo}/pulls/{pr_number}",
-            {"state": "closed"},
-        )
+    def close_pull_request(self, pull_request_id: str) -> bool:
+        try:
+            self.graphql(CLOSE_PULL_REQUEST_MUTATION, {"pullRequestId": pull_request_id})
+            return True
+        except GitHubApiError as exc:
+            message = str(exc).lower()
+            if any(phrase in message for phrase in IGNORABLE_CLOSE_PR_ERRORS):
+                return False
+            raise
 
 
-def execute_action_plans(
-    plans: Sequence[PrActionPlan],
-    client: GitHubClient | None,
-    *,
-    dry_run: bool = False,
-) -> None:
-    """Apply planned mutations (or log them without mutating in dry-run mode)."""
-    for plan in plans:
-        if plan.skipped_reason:
-            print(f"[PR #{plan.pr_number}] Skipped ({plan.skipped_reason})")
-            continue
-
-        has_action = bool(
-            plan.labels_to_add
-            or plan.labels_to_remove
-            or plan.comment_action != "none"
-            or plan.should_close
-        )
-        if not has_action:
-            print(f"[PR #{plan.pr_number}] No changes needed")
-            continue
-
-        prefix = "[DRY-RUN] " if dry_run else ""
-        if plan.should_close:
-            print(f"{prefix}[PR #{plan.pr_number}] Auto-close zero-diff PR: {plan.close_reason}")
-        if plan.labels_to_add:
-            print(f"{prefix}[PR #{plan.pr_number}] Add labels: {', '.join(plan.labels_to_add)}")
-        if plan.labels_to_remove:
-            print(
-                f"{prefix}[PR #{plan.pr_number}] Remove labels: {', '.join(plan.labels_to_remove)}"
+def load_pull_requests_from_json(path: Path) -> list[PullRequestSnapshot]:
+    """Load PR snapshots from a JSON fixture file for offline dry-run verification."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    items = raw.get("pull_requests", raw) if isinstance(raw, dict) else raw
+    snapshots: list[PullRequestSnapshot] = []
+    for item in items:
+        comments = tuple(
+            ExistingComment(
+                database_id=int(c.get("database_id") or 0),
+                body=str(c.get("body") or ""),
+                author_login=str(c.get("author_login") or ""),
+                author_typename=str(c.get("author_typename") or ""),
+                created_at=str(c.get("created_at") or ""),
             )
-        if plan.comment_action == "create":
-            print(f"{prefix}[PR #{plan.pr_number}] Create audit comment")
-        elif plan.comment_action == "update":
-            print(f"{prefix}[PR #{plan.pr_number}] Update audit comment #{plan.comment_id}")
+            for c in (item.get("comments") or ())
+        )
+        reviews = tuple(
+            PullRequestReview(
+                author_login=str(r.get("author_login") or ""),
+                author_typename=str(r.get("author_typename") or ""),
+                state=str(r.get("state") or ""),
+            )
+            for r in (item.get("latest_reviews") or ())
+        )
+        snapshots.append(
+            PullRequestSnapshot(
+                node_id=str(item.get("node_id") or f"PR_{item['number']}"),
+                number=int(item["number"]),
+                title=str(item.get("title") or ""),
+                url=str(item.get("url") or ""),
+                is_draft=bool(item.get("is_draft", False)),
+                is_cross_repository=bool(item.get("is_cross_repository", False)),
+                mergeable=str(item.get("mergeable") or "MERGEABLE"),
+                merge_state_status=str(item.get("merge_state_status") or "CLEAN"),
+                base_ref_name=str(item.get("base_ref_name") or "main"),
+                head_ref_name=str(item.get("head_ref_name") or ""),
+                labels=tuple(item.get("labels") or ()),
+                changed_files=tuple(item.get("changed_files") or ()),
+                files_complete=bool(item.get("files_complete", True)),
+                comments=comments,
+                comments_complete=bool(item.get("comments_complete", True)),
+                review_decision=str(item.get("review_decision") or ""),
+                latest_reviews=reviews,
+                reviews_complete=bool(item.get("reviews_complete", True)),
+                author_login=str(item.get("author_login") or ""),
+                author_typename=str(item.get("author_typename") or ""),
+                replaces_pr_number=item.get("replaces_pr_number"),
+                updated_at=str(item.get("updated_at") or ""),
+                in_merge_queue=bool(item.get("in_merge_queue", False)),
+            )
+        )
+    return snapshots
 
-        if dry_run or client is None:
+
+def audit_pull_requests(
+    *,
+    client: Any,
+    pull_requests: Sequence[PullRequestSnapshot],
+    dry_run: bool = False,
+    target_pr_number: int | None = None,
+    jaccard_threshold: float = DEFAULT_JACCARD_THRESHOLD,
+    min_overlapping_files: int = DEFAULT_MIN_OVERLAPPING_FILES,
+    exclude_branch_patterns: Sequence[str] = (),
+    allowed_bot_logins: Iterable[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Run deduplication and zero-diff cleanup across open PRs and execute planned actions."""
+    duplicate_map, partial_overlap_map = detect_duplicate_prs(
+        pull_requests,
+        jaccard_threshold=jaccard_threshold,
+        min_overlapping_files=min_overlapping_files,
+        exclude_branch_patterns=exclude_branch_patterns,
+    )
+
+    results: list[dict[str, Any]] = []
+    for pr in sorted(pull_requests, key=lambda item: item.number):
+        if target_pr_number is not None and pr.number != target_pr_number:
             continue
 
-        if plan.labels_to_add:
-            client.add_labels(plan.pr_number, plan.labels_to_add)
-        for label in plan.labels_to_remove:
-            client.remove_label(plan.pr_number, label)
-        if plan.comment_action == "create" and plan.comment_body:
-            client.create_comment(plan.pr_number, plan.comment_body)
-        elif (
-            plan.comment_action == "update"
-            and plan.comment_id is not None
-            and plan.comment_body
-        ):
-            client.update_comment(plan.comment_id, plan.comment_body)
-        if plan.should_close:
-            client.close_pr(plan.pr_number)
+        dup_info = duplicate_map.get(pr.number)
+        partials = partial_overlap_map.get(pr.number, ())
+        decision = classify_pr(
+            pr,
+            duplicate_info=dup_info,
+            partial_overlaps=partials,
+            exclude_branch_patterns=exclude_branch_patterns,
+            allowed_bot_logins=allowed_bot_logins,
+        )
+        plan = plan_actions(pr, decision, allowed_bot_logins=allowed_bot_logins)
+
+        if not dry_run and client is not None:
+            if plan.labels_to_add:
+                client.add_labels(pr.number, plan.labels_to_add)
+            for label in plan.labels_to_remove:
+                client.remove_label(pr.number, label)
+            if plan.comment_action == "create" and plan.comment_body:
+                client.create_comment(pr.number, plan.comment_body)
+            elif (
+                plan.comment_action == "update"
+                and plan.comment_id is not None
+                and plan.comment_body
+            ):
+                client.update_comment(plan.comment_id, plan.comment_body)
+            if plan.close_pr:
+                client.close_pull_request(pr.node_id)
+
+        results.append(
+            {
+                "number": pr.number,
+                "title": pr.title,
+                "head_ref_name": pr.head_ref_name,
+                "classification": decision.classification,
+                "is_excluded_branch": decision.is_excluded_branch,
+                "skip_reason": decision.skip_reason,
+                "is_empty_diff": decision.is_empty_diff,
+                "has_human_activity": decision.has_human_activity,
+                "is_duplicate": decision.is_duplicate,
+                "canonical_pr_number": (
+                    decision.duplicate_info.canonical_pr_number
+                    if decision.duplicate_info is not None
+                    else None
+                ),
+                "duplicate_reason": (
+                    format_duplicate_match_reason(decision.duplicate_info)
+                    if decision.duplicate_info is not None
+                    else None
+                ),
+                "partial_overlaps": [
+                    {
+                        "other_pr_number": item.other_pr_number,
+                        "jaccard_ratio": round(item.jaccard_ratio, 4),
+                        "overlapping_files": list(item.overlapping_files),
+                    }
+                    for item in decision.partial_overlaps
+                ],
+                "should_close": decision.should_close,
+                "close_reason": decision.close_reason,
+                "labels_to_add": list(plan.labels_to_add),
+                "labels_to_remove": list(plan.labels_to_remove),
+                "comment_action": plan.comment_action,
+                "dry_run": dry_run,
+            }
+        )
+
+    return results
 
 
-def format_step_summary(
-    repo: str,
-    plans: Sequence[PrActionPlan],
-    *,
-    dry_run: bool = False,
-) -> str:
-    """Format a Markdown summary suitable for GITHUB_STEP_SUMMARY."""
+def render_step_summary(repo: str, results: Sequence[dict[str, Any]], *, dry_run: bool) -> str:
+    """Render a Markdown summary table suitable for ``GITHUB_STEP_SUMMARY``."""
     mode = "dry-run" if dry_run else "apply"
-    zero_diff_closures = [p for p in plans if p.should_close]
-    duplicates = [p for p in plans if p.duplicate_info is not None and not p.should_close]
     lines = [
-        f"## PR Deduplication Audit (`{repo}`)",
+        f"## PR Deduplication Audit (`{repo}` — `{mode}`)",
         "",
-        f"- **Mode**: `{mode}` (auto-close zero-diff PRs with no human comments; label-and-comment for non-empty overlaps)",
-        f"- **Audited PRs**: {len(plans)}",
-        f"- **Zero-diff closures**: {len(zero_diff_closures)}",
-        f"- **High-overlap duplicates flagged**: {len(duplicates)}",
+        f"- Audited pull requests: **{len(results)}**",
+        f"- Zero-diff closures: **{sum(1 for r in results if r['should_close'])}**",
+        f"- Duplicate PRs labeled: **{sum(1 for r in results if r['is_duplicate'])}**",
+        f"- Partial file overlaps: **{sum(1 for r in results if r['classification'] == 'partial-overlap')}**",
+        f"- Skipped / excluded: **{sum(1 for r in results if r['classification'] == 'skipped')}**",
         "",
+        "| PR | Branch | Classification | Details |",
+        "| --- | --- | --- | --- |",
     ]
-    if zero_diff_closures or duplicates:
-        lines.extend(
-            [
-                "| PR | Action | Details |",
-                "|---|---|---|",
+    for item in results:
+        details: list[str] = []
+        if item["skip_reason"]:
+            details.append(str(item["skip_reason"]))
+        if item["close_reason"]:
+            details.append(f"close: {item['close_reason']}")
+        if item["canonical_pr_number"] is not None:
+            details.append(
+                f"canonical #{item['canonical_pr_number']} ({item['duplicate_reason']})"
+            )
+        if item["partial_overlaps"]:
+            overlap_strs = [
+                f"#{ov['other_pr_number']} ({', '.join(ov['overlapping_files'][:3])})"
+                for ov in item["partial_overlaps"]
             ]
+            details.append("partial overlap: " + "; ".join(overlap_strs))
+        detail_text = "; ".join(details) if details else "ok"
+        lines.append(
+            f"| #{item['number']} | `{item['head_ref_name']}` | `{item['classification']}` | {detail_text} |"
         )
-        for plan in zero_diff_closures:
-            lines.append(
-                f"| #{plan.pr_number} | {'Would close (zero-diff)' if dry_run else 'Closed (zero-diff)'} | {plan.close_reason} |"
-            )
-        for plan in duplicates:
-            assert plan.duplicate_info is not None
-            reason = format_duplicate_match_reason(plan.duplicate_info)
-            lines.append(
-                f"| #{plan.pr_number} | {'Would label + comment' if dry_run else 'Labeled + commented'} | Canonical #{plan.duplicate_info.canonical_pr_number} ({reason}) |"
-            )
-    else:
-        lines.append("No zero-diff closures or high-overlap duplicates detected.")
     lines.append("")
     return "\n".join(lines)
 
 
-def load_prs_from_json(path: str) -> list[PullRequestSnapshot]:
-    """Load PR snapshots from a JSON fixture file (list of PR nodes or {'pullRequests': [...]})."""
-    with open(path, "r", encoding="utf-8") as handle:
-        raw = json.load(handle)
-    if isinstance(raw, Mapping):
-        nodes = raw.get("pullRequests") or raw.get("nodes") or []
-    elif isinstance(raw, list):
-        nodes = raw
-    else:
-        raise ValueError(f"Unsupported JSON fixture root type: {type(raw).__name__}")
-    return [parse_pr_node(node) for node in nodes if isinstance(node, Mapping)]
-
-
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Audit open PRs within a single repository for zero-diff cleanup and high-overlap duplicates."
+        description="Audit open pull requests for duplicates and zero-diff cleanup."
     )
-    parser.add_argument(
-        "--repo",
-        required=True,
-        help="GitHub repository in 'owner/repo' format (compared strictly within this repo).",
-    )
-    parser.add_argument(
-        "--base-branch",
-        default=DEFAULT_BASE_BRANCH,
-        help=f"Base branch eligible for zero-diff cleanup (default: {DEFAULT_BASE_BRANCH}).",
-    )
+    parser.add_argument("--repo", required=True, help="Target repository in owner/name format")
+    parser.add_argument("--base-branch", default="main", help="Base branch to audit (default: main)")
     parser.add_argument(
         "--jaccard-threshold",
         type=float,
         default=DEFAULT_JACCARD_THRESHOLD,
-        help=f"Minimum Jaccard file-overlap ratio to flag duplicates (default: {DEFAULT_JACCARD_THRESHOLD}).",
+        help=f"Minimum Jaccard file overlap ratio for duplicates (default: {DEFAULT_JACCARD_THRESHOLD})",
     )
     parser.add_argument(
         "--min-overlapping-files",
         type=int,
         default=DEFAULT_MIN_OVERLAPPING_FILES,
-        help=f"Minimum overlapping files required for Jaccard matching (default: {DEFAULT_MIN_OVERLAPPING_FILES}).",
+        help=f"Minimum overlapping file count for Jaccard matches (default: {DEFAULT_MIN_OVERLAPPING_FILES})",
     )
     parser.add_argument(
-        "--exclude-branch-prefix",
+        "--exclude-branch-pattern",
         action="append",
         default=[],
-        help="Branch prefix to exclude from deduplication and zero-diff cleanup (repeatable).",
+        help="Case-insensitive substring pattern of head branch names to exclude (repeatable)",
     )
     parser.add_argument(
         "--pr-number",
         type=int,
         default=None,
-        help="Optional single PR number to act on (all open PRs are still fetched for comparison).",
+        help="Optional single PR number to act on (still compares against all open PRs)",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Log planned actions and write summary without modifying labels, comments, or PR state.",
+        help="Evaluate and print decisions without mutating labels, comments, or PR state",
     )
     parser.add_argument(
         "--input-json",
+        type=Path,
         default=None,
-        help="Optional local JSON fixture of open PRs for offline dry-run verification.",
+        help="Optional local JSON fixture of PR snapshots for offline dry-run verification",
+    )
+    parser.add_argument(
+        "--json-out",
+        type=Path,
+        default=None,
+        help="Optional file path to write JSON audit results",
     )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
+    dry_run = bool(args.dry_run)
+
     client: GitHubClient | None = None
-    if args.input_json:
-        prs = load_prs_from_json(args.input_json)
+    if args.input_json is not None:
+        pull_requests = load_pull_requests_from_json(args.input_json)
         dry_run = True
     else:
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
         if not token:
             print(
-                "::error::GH_TOKEN or GITHUB_TOKEN environment variable is required.",
+                "::error::Missing GH_TOKEN or GITHUB_TOKEN environment variable.",
                 file=sys.stderr,
             )
             return 1
-        client = GitHubClient(args.repo, token)
-        prs = client.fetch_open_prs()
-        dry_run = bool(args.dry_run)
+        client = GitHubClient(repo=args.repo, token=token)
+        pull_requests = client.fetch_open_pull_requests(args.base_branch)
 
-    plans = plan_pr_actions(
-        prs,
-        base_branch=args.base_branch,
+    results = audit_pull_requests(
+        client=client,
+        pull_requests=pull_requests,
+        dry_run=dry_run,
+        target_pr_number=args.pr_number,
         jaccard_threshold=args.jaccard_threshold,
         min_overlapping_files=args.min_overlapping_files,
-        excluded_branch_prefixes=args.exclude_branch_prefix,
-        target_pr_number=args.pr_number,
+        exclude_branch_patterns=args.exclude_branch_pattern,
     )
-    execute_action_plans(plans, client, dry_run=dry_run)
 
-    summary_md = format_step_summary(args.repo, plans, dry_run=dry_run)
-    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary_path:
-        with open(summary_path, "a", encoding="utf-8") as handle:
+    payload = {
+        "repo": args.repo,
+        "base_branch": args.base_branch,
+        "dry_run": dry_run,
+        "upstream_source": f"{UPSTREAM_SOURCE_REPO}@{UPSTREAM_SOURCE_SHA}",
+        "results": results,
+    }
+    if args.json_out is not None:
+        args.json_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    summary_md = render_step_summary(args.repo, results, dry_run=dry_run)
+    print(summary_md)
+
+    step_summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary_path:
+        with open(step_summary_path, "a", encoding="utf-8") as handle:
             handle.write(summary_md)
-    else:
-        print(summary_md)
+
     return 0
 
 
