@@ -73,6 +73,10 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-overwrite-existing: ${{ github.ref == 'refs/heads/main' }}
+          cache-cleanup: on-success
 
       - name: Install libcurl development headers
         run: |
@@ -128,6 +132,10 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-overwrite-existing: ${{ github.ref == 'refs/heads/main' }}
+          cache-cleanup: on-success
 
       - name: Link Apple frameworks and run macOS tests
         if: runner.os == 'macOS'
