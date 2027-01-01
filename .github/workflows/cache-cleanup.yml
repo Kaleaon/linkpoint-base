@@ -1,0 +1,319 @@
+name: Actions Cache Cleanup
+
+on:
+  schedule:
+    - cron: "15 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview candidate cache deletions without deleting any entries"
+        type: boolean
+        default: false
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+concurrency:
+  group: >-
+    ${{
+      github.event_name == 'pull_request' &&
+      format('cache-cleanup-pr-{0}', github.event.pull_request.number) ||
+      'cache-cleanup-main'
+    }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Prune GitHub Actions Caches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Prune stale Actions caches
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          # BEGIN_CACHE_CLEANUP_SCRIPT
+          from __future__ import annotations
+
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from typing import Any
+
+          MAIN_REF = "refs/heads/main"
+          BUDGET_BYTES = 6 * 1024 * 1024 * 1024  # 6 GiB
+          PER_PAGE = 100
+          GRADLE_PREFIX_RE = re.compile(r"^(gradle-[a-z0-9-]+?-v\d+)(?:[-|]|$)", re.IGNORECASE)
+          OS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+              ("macos", re.compile(r"(?:^|[^a-z0-9])(macos|darwin)(?:[^a-z0-9]|$)", re.IGNORECASE)),
+              ("windows", re.compile(r"(?:^|[^a-z0-9])(windows|win32|mingw)(?:[^a-z0-9]|$)", re.IGNORECASE)),
+              ("linux", re.compile(r"(?:^|[^a-z0-9])(linux|ubuntu)(?:[^a-z0-9]|$)", re.IGNORECASE)),
+          )
+
+
+          def format_mib(num_bytes: int) -> str:
+              return f"{num_bytes / (1024 * 1024):.2f} MiB"
+
+
+          def format_gib(num_bytes: int) -> str:
+              return f"{num_bytes / (1024 * 1024 * 1024):.2f} GiB"
+
+
+          def classify_gradle_group(key: str) -> tuple[str, str] | None:
+              if not key.lower().startswith("gradle-"):
+                  return None
+
+              if "|" in key:
+                  prefix = key.split("|", 1)[0].lower()
+              else:
+                  match = GRADLE_PREFIX_RE.match(key)
+                  if match:
+                      prefix = match.group(1).lower()
+                  else:
+                      parts = key.split("-")
+                      prefix = "-".join(parts[:2]).lower() if len(parts) >= 2 else key.lower()
+
+              os_bucket = "shared"
+              for os_name, pattern in OS_PATTERNS:
+                  if pattern.search(key):
+                      os_bucket = os_name
+                      break
+
+              return (prefix, os_bucket)
+
+
+          def access_sort_key(cache: dict[str, Any]) -> tuple[str, str, int]:
+              last_accessed = str(cache.get("last_accessed_at") or cache.get("created_at") or "")
+              created_at = str(cache.get("created_at") or "")
+              cache_id = int(cache.get("id") or 0)
+              return (last_accessed, created_at, cache_id)
+
+
+          class GitHubCacheApi:
+              def __init__(self, api_url: str, repo: str, token: str) -> None:
+                  self.api_url = api_url.rstrip("/")
+                  self.repo = repo
+                  self.token = token
+
+              def _request(self, method: str, path: str) -> Any:
+                  url = f"{self.api_url}{path}"
+                  req = urllib.request.Request(
+                      url,
+                      method=method,
+                      headers={
+                          "Authorization": f"Bearer {self.token}",
+                          "Accept": "application/vnd.github+json",
+                          "X-GitHub-Api-Version": "2022-11-28",
+                          "User-Agent": "linkpoint-base-cache-cleanup",
+                      },
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=30) as resp:
+                          body = resp.read()
+                          if not body:
+                              return None
+                          return json.loads(body.decode("utf-8"))
+                  except urllib.error.HTTPError as exc:
+                      if method == "DELETE" and exc.code == 404:
+                          return {"already_deleted": True}
+                      detail = exc.read().decode("utf-8", errors="replace")
+                      raise RuntimeError(f"GitHub API {method} {path} failed ({exc.code}): {detail}") from exc
+
+              def get_cache_usage(self) -> dict[str, Any]:
+                  data = self._request("GET", f"/repos/{self.repo}/actions/cache/usage")
+                  return data if isinstance(data, dict) else {}
+
+              def list_caches(self, ref: str | None = None) -> list[dict[str, Any]]:
+                  caches: list[dict[str, Any]] = []
+                  page = 1
+                  while True:
+                      params: dict[str, Any] = {
+                          "per_page": PER_PAGE,
+                          "page": page,
+                          "sort": "last_accessed_at",
+                          "direction": "asc",
+                      }
+                      if ref is not None:
+                          params["ref"] = ref
+                      query = urllib.parse.urlencode(params)
+                      data = self._request("GET", f"/repos/{self.repo}/actions/caches?{query}")
+                      page_items = data.get("actions_caches", []) if isinstance(data, dict) else []
+                      if not page_items:
+                          break
+                      caches.extend(page_items)
+                      if len(page_items) < PER_PAGE:
+                          break
+                      page += 1
+                  return caches
+
+              def delete_cache(self, cache_id: int) -> bool:
+                  result = self._request("DELETE", f"/repos/{self.repo}/actions/caches/{cache_id}")
+                  return not (isinstance(result, dict) and result.get("already_deleted"))
+
+
+          def prune_pr_caches(api: GitHubCacheApi, pr_number: str, dry_run: bool) -> int:
+              if not pr_number.isdigit():
+                  raise ValueError(f"Invalid PR_NUMBER: {pr_number!r}")
+              target_ref = f"refs/pull/{pr_number}/merge"
+              caches = [c for c in api.list_caches(ref=target_ref) if c.get("ref") == target_ref]
+              if not caches:
+                  print(f"No Actions caches found for {target_ref}.")
+                  return 0
+
+              total_freed = 0
+              deleted_count = 0
+              for cache in caches:
+                  cache_id = int(cache["id"])
+                  key = str(cache.get("key") or "")
+                  size_bytes = int(cache.get("size_in_bytes") or 0)
+                  if dry_run:
+                      print(f"[DRY RUN] Would delete PR cache id={cache_id} ref={target_ref} size={format_mib(size_bytes)} key={key}")
+                  else:
+                      existed = api.delete_cache(cache_id)
+                      status = "Deleted" if existed else "Already deleted"
+                      print(f"{status} PR cache id={cache_id} ref={target_ref} size={format_mib(size_bytes)} key={key}")
+                  deleted_count += 1
+                  total_freed += size_bytes
+
+              action = "Would delete" if dry_run else "Deleted"
+              print(f"{action} {deleted_count} cache(s) for {target_ref} ({format_mib(total_freed)}).")
+              return 0
+
+
+          def select_main_pruning_candidates(
+              all_caches: list[dict[str, Any]],
+              budget_bytes: int = BUDGET_BYTES,
+          ) -> tuple[int, set[int], list[dict[str, Any]]]:
+              total_bytes = sum(int(c.get("size_in_bytes") or 0) for c in all_caches)
+              main_caches = [c for c in all_caches if c.get("ref") == MAIN_REF]
+
+              newest_by_group: dict[tuple[str, str], dict[str, Any]] = {}
+              for cache in main_caches:
+                  group = classify_gradle_group(str(cache.get("key") or ""))
+                  if group is None:
+                      continue
+                  current = newest_by_group.get(group)
+                  if current is None or access_sort_key(cache) > access_sort_key(current):
+                      newest_by_group[group] = cache
+
+              protected_ids = {int(c["id"]) for c in newest_by_group.values()}
+
+              if total_bytes <= budget_bytes:
+                  return (total_bytes, protected_ids, [])
+
+              candidates = [c for c in main_caches if int(c["id"]) not in protected_ids]
+              candidates.sort(key=access_sort_key)
+
+              selected: list[dict[str, Any]] = []
+              projected_bytes = total_bytes
+              for cache in candidates:
+                  if projected_bytes <= budget_bytes:
+                      break
+                  selected.append(cache)
+                  projected_bytes -= int(cache.get("size_in_bytes") or 0)
+
+              return (total_bytes, protected_ids, selected)
+
+
+          def prune_main_budget(api: GitHubCacheApi, dry_run: bool, budget_bytes: int = BUDGET_BYTES) -> int:
+              usage = api.get_cache_usage()
+              usage_bytes = int(usage.get("active_caches_size_in_bytes") or 0)
+              usage_count = int(usage.get("active_caches_count") or 0)
+              print(
+                  f"Reported repository cache usage: {format_gib(usage_bytes)} "
+                  f"({usage_bytes} bytes) across {usage_count} active cache(s); "
+                  f"budget={format_gib(budget_bytes)}."
+              )
+
+              all_caches = api.list_caches()
+              total_bytes, protected_ids, selected = select_main_pruning_candidates(
+                  all_caches,
+                  budget_bytes=budget_bytes,
+              )
+              print(
+                  f"Listed {len(all_caches)} active cache(s) totaling {format_gib(total_bytes)} "
+                  f"({len(protected_ids)} newest Gradle cache(s) on {MAIN_REF} protected)."
+              )
+
+              if total_bytes <= budget_bytes:
+                  print(f"Cache usage is within the {format_gib(budget_bytes)} budget; nothing to delete.")
+                  return 0
+
+              if not selected:
+                  print(
+                      f"Cache usage ({format_gib(total_bytes)}) exceeds budget ({format_gib(budget_bytes)}), "
+                      f"but no unprotected caches on {MAIN_REF} are eligible for deletion."
+                  )
+                  return 0
+
+              freed_bytes = 0
+              for cache in selected:
+                  cache_id = int(cache["id"])
+                  key = str(cache.get("key") or "")
+                  size_bytes = int(cache.get("size_in_bytes") or 0)
+                  last_accessed = str(cache.get("last_accessed_at") or cache.get("created_at") or "")
+                  if dry_run:
+                      print(
+                          f"[DRY RUN] Would delete id={cache_id} last_accessed={last_accessed} "
+                          f"size={format_mib(size_bytes)} key={key}"
+                      )
+                  else:
+                      existed = api.delete_cache(cache_id)
+                      status = "Deleted" if existed else "Already deleted"
+                      print(
+                          f"{status} id={cache_id} last_accessed={last_accessed} "
+                          f"size={format_mib(size_bytes)} key={key}"
+                      )
+                  freed_bytes += size_bytes
+
+              remaining_bytes = max(0, total_bytes - freed_bytes)
+              action = "Would delete" if dry_run else "Deleted"
+              print(
+                  f"{action} {len(selected)} cache(s) on {MAIN_REF}, freeing {format_gib(freed_bytes)} "
+                  f"(projected remaining: {format_gib(remaining_bytes)})."
+              )
+              return 0
+
+
+          def main() -> int:
+              token = os.environ.get("GITHUB_TOKEN", "").strip()
+              repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+              api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com").strip()
+              event_name = os.environ.get("EVENT_NAME", "").strip()
+              pr_number = os.environ.get("PR_NUMBER", "").strip()
+              dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
+
+              if not token:
+                  raise RuntimeError("GITHUB_TOKEN is required.")
+              if not repo or "/" not in repo:
+                  raise RuntimeError(f"Invalid GITHUB_REPOSITORY: {repo!r}")
+
+              api = GitHubCacheApi(api_url=api_url, repo=repo, token=token)
+              if event_name == "pull_request":
+                  return prune_pr_caches(api, pr_number=pr_number, dry_run=dry_run)
+              if event_name in ("schedule", "workflow_dispatch"):
+                  return prune_main_budget(api, dry_run=dry_run)
+              raise RuntimeError(f"Unsupported EVENT_NAME: {event_name!r}")
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          # END_CACHE_CLEANUP_SCRIPT
+          PY
