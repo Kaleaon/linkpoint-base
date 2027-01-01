@@ -41,12 +41,13 @@ object SettingsBackupV2Codec {
     private const val FIELD_VALUE = "value"
 
     @OptIn(ExperimentalSerializationApi::class)
-    private val codecJson = Json {
-        prettyPrint = true
-        prettyPrintIndent = "  "
-        encodeDefaults = true
-        ignoreUnknownKeys = false
-    }
+    private val codecJson =
+        Json {
+            prettyPrint = true
+            prettyPrintIndent = "  "
+            encodeDefaults = true
+            ignoreUnknownKeys = false
+        }
 
     /**
      * Validates and encodes [envelope] into deterministic pretty-printed v2 JSON.
@@ -117,10 +118,11 @@ object SettingsBackupV2Codec {
             }
         }
 
-        val normalizedEnvelope = envelope.copy(
-            portablePreferences = normalizedPortable,
-            platformExtensions = normalizedExtensions,
-        )
+        val normalizedEnvelope =
+            envelope.copy(
+                portablePreferences = normalizedPortable,
+                platformExtensions = normalizedExtensions,
+            )
         return codecJson.encodeToString(SettingsBackupV2Envelope.serializer(), normalizedEnvelope)
     }
 
@@ -145,31 +147,34 @@ object SettingsBackupV2Codec {
             )
         }
 
-        val rootElement = try {
-            codecJson.parseToJsonElement(rawJson)
-        } catch (e: SerializationException) {
-            return SettingsBackupV2ParseResult.Failure(
-                error = SettingsBackupV2Error.MALFORMED_JSON,
-                detail = e.message ?: "Invalid JSON syntax",
-            )
-        } catch (e: IllegalArgumentException) {
-            return SettingsBackupV2ParseResult.Failure(
-                error = SettingsBackupV2Error.MALFORMED_JSON,
-                detail = e.message ?: "Invalid JSON syntax",
-            )
-        }
+        val rootElement =
+            try {
+                codecJson.parseToJsonElement(rawJson)
+            } catch (e: SerializationException) {
+                return SettingsBackupV2ParseResult.Failure(
+                    error = SettingsBackupV2Error.MALFORMED_JSON,
+                    detail = e.message ?: "Invalid JSON syntax",
+                )
+            } catch (e: IllegalArgumentException) {
+                return SettingsBackupV2ParseResult.Failure(
+                    error = SettingsBackupV2Error.MALFORMED_JSON,
+                    detail = e.message ?: "Invalid JSON syntax",
+                )
+            }
 
-        val root = rootElement as? JsonObject
-            ?: return SettingsBackupV2ParseResult.Failure(
-                error = SettingsBackupV2Error.MALFORMED_JSON,
-                detail = "Backup JSON root must be an object",
-            )
+        val root =
+            rootElement as? JsonObject
+                ?: return SettingsBackupV2ParseResult.Failure(
+                    error = SettingsBackupV2Error.MALFORMED_JSON,
+                    detail = "Backup JSON root must be an object",
+                )
 
-        val formatIdentifier = extractNonNullString(root[FIELD_FORMAT_IDENTIFIER])
-            ?: return SettingsBackupV2ParseResult.Failure(
-                error = SettingsBackupV2Error.INVALID_FORMAT_IDENTIFIER,
-                detail = "Missing formatIdentifier",
-            )
+        val formatIdentifier =
+            extractNonNullString(root[FIELD_FORMAT_IDENTIFIER])
+                ?: return SettingsBackupV2ParseResult.Failure(
+                    error = SettingsBackupV2Error.INVALID_FORMAT_IDENTIFIER,
+                    detail = "Missing formatIdentifier",
+                )
         if (formatIdentifier != SettingsBackupV2Envelope.FORMAT_IDENTIFIER) {
             return SettingsBackupV2ParseResult.Failure(
                 error = SettingsBackupV2Error.INVALID_FORMAT_IDENTIFIER,
@@ -177,15 +182,18 @@ object SettingsBackupV2Codec {
             )
         }
 
-        val schemaVersion = parseStrictInt(root[FIELD_SCHEMA_VERSION])
-            ?: return SettingsBackupV2ParseResult.Failure(
-                error = SettingsBackupV2Error.UNSUPPORTED_SCHEMA_VERSION,
-                detail = "Missing or non-integer schemaVersion",
-            )
+        val schemaVersion =
+            parseStrictInt(root[FIELD_SCHEMA_VERSION])
+                ?: return SettingsBackupV2ParseResult.Failure(
+                    error = SettingsBackupV2Error.UNSUPPORTED_SCHEMA_VERSION,
+                    detail = "Missing or non-integer schemaVersion",
+                )
         if (schemaVersion != SettingsBackupV2Envelope.SCHEMA_VERSION) {
             return SettingsBackupV2ParseResult.Failure(
                 error = SettingsBackupV2Error.UNSUPPORTED_SCHEMA_VERSION,
-                detail = "Unsupported schemaVersion $schemaVersion (expected ${SettingsBackupV2Envelope.SCHEMA_VERSION})",
+                detail =
+                    "Unsupported schemaVersion $schemaVersion " +
+                        "(expected ${SettingsBackupV2Envelope.SCHEMA_VERSION})",
             )
         }
 
@@ -196,22 +204,25 @@ object SettingsBackupV2Codec {
         val portablePreferences = LinkedHashMap<String, Map<String, SettingsBackupTypedValue>>()
         val rawPortable = root[FIELD_PORTABLE_PREFERENCES]
         if (rawPortable != null && rawPortable !is JsonNull) {
-            val portableObj = rawPortable as? JsonObject
-                ?: return SettingsBackupV2ParseResult.Failure(
-                    error = SettingsBackupV2Error.MALFORMED_JSON,
-                    detail = "'$FIELD_PORTABLE_PREFERENCES' must be a JSON object",
-                )
-            for ((catKey, catElem) in portableObj) {
-                val category = SettingsBackupCategory.fromWireKey(catKey)
-                    ?: return SettingsBackupV2ParseResult.Failure(
-                        error = SettingsBackupV2Error.UNKNOWN_CATEGORY,
-                        detail = "Unknown portable preference category '$catKey'",
-                    )
-                val catObj = catElem as? JsonObject
+            val portableObj =
+                rawPortable as? JsonObject
                     ?: return SettingsBackupV2ParseResult.Failure(
                         error = SettingsBackupV2Error.MALFORMED_JSON,
-                        detail = "Category '$catKey' must be a JSON object",
+                        detail = "'$FIELD_PORTABLE_PREFERENCES' must be a JSON object",
                     )
+            for ((catKey, catElem) in portableObj) {
+                val category =
+                    SettingsBackupCategory.fromWireKey(catKey)
+                        ?: return SettingsBackupV2ParseResult.Failure(
+                            error = SettingsBackupV2Error.UNKNOWN_CATEGORY,
+                            detail = "Unknown portable preference category '$catKey'",
+                        )
+                val catObj =
+                    catElem as? JsonObject
+                        ?: return SettingsBackupV2ParseResult.Failure(
+                            error = SettingsBackupV2Error.MALFORMED_JSON,
+                            detail = "Category '$catKey' must be a JSON object",
+                        )
                 val parsedEntries = parseTypedValueMap(catObj)
                 if (parsedEntries is TypedMapResult.Error) {
                     return parsedEntries.failure
@@ -223,17 +234,19 @@ object SettingsBackupV2Codec {
         val platformExtensions = LinkedHashMap<String, Map<String, SettingsBackupTypedValue>>()
         val rawExtensions = root[FIELD_PLATFORM_EXTENSIONS]
         if (rawExtensions != null && rawExtensions !is JsonNull) {
-            val extRoot = rawExtensions as? JsonObject
-                ?: return SettingsBackupV2ParseResult.Failure(
-                    error = SettingsBackupV2Error.MALFORMED_JSON,
-                    detail = "'$FIELD_PLATFORM_EXTENSIONS' must be a JSON object",
-                )
-            for ((platformKey, platformElem) in extRoot) {
-                val platformObj = platformElem as? JsonObject
+            val extRoot =
+                rawExtensions as? JsonObject
                     ?: return SettingsBackupV2ParseResult.Failure(
                         error = SettingsBackupV2Error.MALFORMED_JSON,
-                        detail = "Extension map '$platformKey' must be a JSON object",
+                        detail = "'$FIELD_PLATFORM_EXTENSIONS' must be a JSON object",
                     )
+            for ((platformKey, platformElem) in extRoot) {
+                val platformObj =
+                    platformElem as? JsonObject
+                        ?: return SettingsBackupV2ParseResult.Failure(
+                            error = SettingsBackupV2Error.MALFORMED_JSON,
+                            detail = "Extension map '$platformKey' must be a JSON object",
+                        )
                 val parsedExt = parseTypedValueMap(platformObj)
                 if (parsedExt is TypedMapResult.Error) {
                     return parsedExt.failure
@@ -242,38 +255,41 @@ object SettingsBackupV2Codec {
             }
         }
 
-        val customGrids = decodeListField(
-            root[FIELD_CUSTOM_GRIDS],
-            FIELD_CUSTOM_GRIDS,
-            SettingsBackupCustomGrid.serializer(),
-        ).let { result ->
-            when (result) {
-                is ListResult.Error -> return result.failure
-                is ListResult.Ok -> result.items
+        val customGrids =
+            decodeListField(
+                root[FIELD_CUSTOM_GRIDS],
+                FIELD_CUSTOM_GRIDS,
+                SettingsBackupCustomGrid.serializer(),
+            ).let { result ->
+                when (result) {
+                    is ListResult.Error -> return result.failure
+                    is ListResult.Ok -> result.items
+                }
             }
-        }
 
-        val loginProfiles = decodeListField(
-            root[FIELD_LOGIN_PROFILES],
-            FIELD_LOGIN_PROFILES,
-            SettingsBackupLoginProfile.serializer(),
-        ).let { result ->
-            when (result) {
-                is ListResult.Error -> return result.failure
-                is ListResult.Ok -> result.items
+        val loginProfiles =
+            decodeListField(
+                root[FIELD_LOGIN_PROFILES],
+                FIELD_LOGIN_PROFILES,
+                SettingsBackupLoginProfile.serializer(),
+            ).let { result ->
+                when (result) {
+                    is ListResult.Error -> return result.failure
+                    is ListResult.Ok -> result.items
+                }
             }
-        }
 
-        val accountPreferences = decodeListField(
-            root[FIELD_ACCOUNT_PREFERENCES],
-            FIELD_ACCOUNT_PREFERENCES,
-            SettingsBackupAccountPreference.serializer(),
-        ).let { result ->
-            when (result) {
-                is ListResult.Error -> return result.failure
-                is ListResult.Ok -> result.items
+        val accountPreferences =
+            decodeListField(
+                root[FIELD_ACCOUNT_PREFERENCES],
+                FIELD_ACCOUNT_PREFERENCES,
+                SettingsBackupAccountPreference.serializer(),
+            ).let { result ->
+                when (result) {
+                    is ListResult.Error -> return result.failure
+                    is ListResult.Ok -> result.items
+                }
             }
-        }
         for (pref in accountPreferences) {
             if (SettingsBackupSecurityPolicy.isForbiddenAccountPrefDomain(pref.domain)) {
                 return SettingsBackupV2ParseResult.Failure(
@@ -283,16 +299,17 @@ object SettingsBackupV2Codec {
             }
         }
 
-        val accountFiles = decodeListField(
-            root[FIELD_ACCOUNT_FILES],
-            FIELD_ACCOUNT_FILES,
-            SettingsBackupAccountFile.serializer(),
-        ).let { result ->
-            when (result) {
-                is ListResult.Error -> return result.failure
-                is ListResult.Ok -> result.items
+        val accountFiles =
+            decodeListField(
+                root[FIELD_ACCOUNT_FILES],
+                FIELD_ACCOUNT_FILES,
+                SettingsBackupAccountFile.serializer(),
+            ).let { result ->
+                when (result) {
+                    is ListResult.Error -> return result.failure
+                    is ListResult.Ok -> result.items
+                }
             }
-        }
         for (file in accountFiles) {
             if (!SettingsBackupSecurityPolicy.isSafePathComponent(file.category) ||
                 !SettingsBackupSecurityPolicy.isSafePathComponent(file.accountDirectory) ||
@@ -350,32 +367,34 @@ object SettingsBackupV2Codec {
         if (element == null || element is JsonNull) {
             return ListResult.Ok(emptyList())
         }
-        val array = element as? JsonArray
-            ?: return ListResult.Error(
-                SettingsBackupV2ParseResult.Failure(
-                    error = SettingsBackupV2Error.MALFORMED_JSON,
-                    detail = "'$fieldName' must be a JSON array",
-                ),
-            )
+        val array =
+            element as? JsonArray
+                ?: return ListResult.Error(
+                    SettingsBackupV2ParseResult.Failure(
+                        error = SettingsBackupV2Error.MALFORMED_JSON,
+                        detail = "'$fieldName' must be a JSON array",
+                    ),
+                )
         val out = ArrayList<T>(array.size)
         for (item in array) {
-            val decoded = try {
-                codecJson.decodeFromJsonElement(itemSerializer, item)
-            } catch (e: SerializationException) {
-                return ListResult.Error(
-                    SettingsBackupV2ParseResult.Failure(
-                        error = SettingsBackupV2Error.MALFORMED_JSON,
-                        detail = "Invalid entry in '$fieldName': ${e.message ?: "decode error"}",
-                    ),
-                )
-            } catch (e: IllegalArgumentException) {
-                return ListResult.Error(
-                    SettingsBackupV2ParseResult.Failure(
-                        error = SettingsBackupV2Error.MALFORMED_JSON,
-                        detail = "Invalid entry in '$fieldName': ${e.message ?: "decode error"}",
-                    ),
-                )
-            }
+            val decoded =
+                try {
+                    codecJson.decodeFromJsonElement(itemSerializer, item)
+                } catch (e: SerializationException) {
+                    return ListResult.Error(
+                        SettingsBackupV2ParseResult.Failure(
+                            error = SettingsBackupV2Error.MALFORMED_JSON,
+                            detail = "Invalid entry in '$fieldName': ${e.message ?: "decode error"}",
+                        ),
+                    )
+                } catch (e: IllegalArgumentException) {
+                    return ListResult.Error(
+                        SettingsBackupV2ParseResult.Failure(
+                            error = SettingsBackupV2Error.MALFORMED_JSON,
+                            detail = "Invalid entry in '$fieldName': ${e.message ?: "decode error"}",
+                        ),
+                    )
+                }
             out += decoded
         }
         return ListResult.Ok(out)
@@ -392,20 +411,22 @@ object SettingsBackupV2Codec {
                     ),
                 )
             }
-            val entryObj = entryElem as? JsonObject
-                ?: return TypedMapResult.Error(
-                    SettingsBackupV2ParseResult.Failure(
-                        error = SettingsBackupV2Error.TYPE_MISMATCH,
-                        detail = "Entry '$prefKey' must be a {type, value} object",
-                    ),
-                )
-            val declaredType = extractNonNullString(entryObj[FIELD_TYPE])
-                ?: return TypedMapResult.Error(
-                    SettingsBackupV2ParseResult.Failure(
-                        error = SettingsBackupV2Error.TYPE_MISMATCH,
-                        detail = "Entry '$prefKey' is missing a string 'type' field",
-                    ),
-                )
+            val entryObj =
+                entryElem as? JsonObject
+                    ?: return TypedMapResult.Error(
+                        SettingsBackupV2ParseResult.Failure(
+                            error = SettingsBackupV2Error.TYPE_MISMATCH,
+                            detail = "Entry '$prefKey' must be a {type, value} object",
+                        ),
+                    )
+            val declaredType =
+                extractNonNullString(entryObj[FIELD_TYPE])
+                    ?: return TypedMapResult.Error(
+                        SettingsBackupV2ParseResult.Failure(
+                            error = SettingsBackupV2Error.TYPE_MISMATCH,
+                            detail = "Entry '$prefKey' is missing a string 'type' field",
+                        ),
+                    )
             val valuePrimitive = entryObj[FIELD_VALUE] as? JsonPrimitive
             if (valuePrimitive == null || valuePrimitive is JsonNull) {
                 return TypedMapResult.Error(
@@ -434,8 +455,9 @@ object SettingsBackupV2Codec {
         key: String,
         entry: SettingsBackupTypedValue,
     ): String? {
-        val valueType = SettingsBackupValueType.fromWireName(entry.type)
-            ?: return "Key '$key' has unsupported value type '${entry.type}'"
+        val valueType =
+            SettingsBackupValueType.fromWireName(entry.type)
+                ?: return "Key '$key' has unsupported value type '${entry.type}'"
         val primitive = entry.value
         if (primitive is JsonNull) {
             return "Key '$key' has null value"

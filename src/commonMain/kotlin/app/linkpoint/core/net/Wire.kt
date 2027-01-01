@@ -203,7 +203,9 @@ object Msg {
     val MoveInventoryFolder = low(275)
     val RemoveInventoryFolder = low(276)
     val BulkUpdateInventory = low(281)
+    private const val PURGE_INVENTORY_DESCENDENTS_ID = 285
     val RemoveInventoryObjects = low(284)
+    val PurgeInventoryDescendents = low(PURGE_INVENTORY_DESCENDENTS_ID)
     val MoveTaskInventory = low(288)
     val RequestTaskInventory = low(289)
     val ReplyTaskInventory = low(290)

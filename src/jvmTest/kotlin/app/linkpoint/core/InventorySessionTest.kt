@@ -2,19 +2,11 @@ package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.llsd.Llsd
-import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
-import app.linkpoint.core.net.Circuit
-import app.linkpoint.core.net.Endpoint
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Msg
-import app.linkpoint.core.net.PacketCodec
-import app.linkpoint.core.net.PacketFlags
-import app.linkpoint.core.net.ReceivedDatagram
-import app.linkpoint.core.net.UdpSocket
 import app.linkpoint.core.net.WireReader
-import app.linkpoint.core.net.WireWriter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,7 +16,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * U-22 end to end over a scripted socket (no real sockets — the
@@ -44,67 +35,6 @@ class InventorySessionTest {
     private val sub2 = Uuid(1000L, 3L)
     private val item = Uuid(1000L, 4L)
     private val asset = Uuid(1000L, 5L)
-
-    /** A scripted [UdpSocket]: datagrams are queued by the test, sends are recorded. */
-    private class ScriptedSocket : UdpSocket {
-        override val localPort = 54321
-        override val remoteHost = "127.0.0.1"
-        override val remotePort = 9000
-        val sent = CopyOnWriteArrayList<ByteArray>()
-        private val queue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
-
-        @Volatile private var closed = false
-
-        fun enqueue(bytes: ByteArray) = queue.add(bytes)
-
-        override fun connect(
-            host: String,
-            port: Int,
-        ) = Unit
-
-        override fun send(bytes: ByteArray): Boolean {
-            if (closed) return false
-            sent.add(bytes.copyOf())
-            return true
-        }
-
-        override fun receive(buffer: ByteArray): ReceivedDatagram? {
-            if (closed) return null
-            val next =
-                queue.poll() ?: run {
-                    Thread.sleep(2)
-                    return null
-                }
-            next.copyInto(buffer, endIndex = minOf(next.size, buffer.size))
-            return ReceivedDatagram(minOf(next.size, buffer.size), remoteHost, remotePort)
-        }
-
-        override fun close() {
-            closed = true
-        }
-    }
-
-    private fun await(
-        what: String,
-        cond: () -> Boolean,
-    ) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!cond()) {
-            assertTrue("timed out waiting for $what", System.currentTimeMillis() < deadline)
-            Thread.sleep(10)
-        }
-    }
-
-    private fun packet(
-        seq: Int,
-        id: Int,
-        body: ByteArray,
-    ) = PacketCodec.encode(seq, PacketFlags.RELIABLE, id, body)
-
-    private fun sentPackets(
-        socket: ScriptedSocket,
-        id: Int,
-    ) = socket.sent.map { PacketCodec.decode(it) }.filter { it.messageId == id }
 
     /** The descendents answer for [root]: two subfolders and one fully-recorded item. */
     private fun descendentsXml(): ByteArray =
@@ -165,61 +95,28 @@ class InventorySessionTest {
                 ),
             ).encodeToByteArray()
 
-    private fun newSession(
-        scope: CoroutineScope,
-        socket: ScriptedSocket,
-        withAisCap: Boolean,
-    ): ViewerSession {
+    private fun testHttp(withAisCap: Boolean): FakeHttp {
         val caps = mutableMapOf<String, Any?>("FetchInventoryDescendents2" to "http://test/fetch")
         if (withAisCap) caps["InventoryAPIv3"] = "http://test/ais"
-        val http =
-            FakeHttp { url, _ ->
-                when (url) {
-                    "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
-                    "http://test/fetch" -> HttpResponse(200, descendentsXml())
-                    else -> HttpResponse(200, ByteArray(0))
-                }
+        return FakeHttp { url, _ ->
+            when (url) {
+                "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
+                "http://test/fetch" -> HttpResponse(200, descendentsXml())
+                else -> HttpResponse(200, ByteArray(0))
             }
-        val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
-        return ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit })
+        }
     }
 
-    private suspend fun connect(
+    private suspend fun connectAndFetchRoot(
         session: ViewerSession,
         socket: ScriptedSocket,
     ) {
-        socket.enqueue(
-            packet(
-                1,
-                Msg.AgentMovementComplete,
-                WireWriter()
-                    .uuid(agent)
-                    .uuid(sessionId)
-                    .vec3(128f, 128f, 30f)
-                    .vec3(0f, 1f, 0f)
-                    .u64(0L)
-                    .toByteArray(),
-            ),
-        )
-        session.connect(
-            LoginResult(
-                agentId = agent.toString(),
-                sessionId = sessionId.toString(),
-                secureSessionId = sessionId.toString(),
-                circuitCode = 4242,
-                simIp = "127.0.0.1",
-                simPort = 9000,
-                seedCapability = "http://test/seed",
-                firstName = "Linkpoint",
-                lastName = "Tester",
-                regionX = 0,
-                regionY = 0,
-                message = "",
-                buddies = emptyList(),
-                inventoryRootId = root.toString(),
-                mfaHash = null,
-                raw = emptyMap(),
-            ),
+        connect(
+            session,
+            socket,
+            agent,
+            sessionId,
+            ConnectOptions(seedCapability = "http://test/seed", inventoryRootId = root),
         )
         await("connect-time balance request") { sentPackets(socket, Msg.MoneyBalanceRequest).isNotEmpty() }
         // Caps land in their own job; wait for the fetch cap before using it.
@@ -244,8 +141,8 @@ class InventorySessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket, withAisCap = false)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp(withAisCap = false))
+            connectAndFetchRoot(session, socket)
 
             session.renameInventoryItem(item, "Renamed")
             val sent = sentPackets(socket, Msg.UpdateInventoryItem)
@@ -284,8 +181,8 @@ class InventorySessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket, withAisCap = false)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp(withAisCap = false))
+            connectAndFetchRoot(session, socket)
 
             session.deleteInventoryItem(item)
             val sent = sentPackets(socket, Msg.RemoveInventoryItem)
@@ -306,8 +203,8 @@ class InventorySessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket, withAisCap = false)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp(withAisCap = false))
+            connectAndFetchRoot(session, socket)
 
             session.moveInventoryFolder(sub, sub2)
             val sent = sentPackets(socket, Msg.MoveInventoryFolder)
@@ -331,8 +228,8 @@ class InventorySessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket, withAisCap = false)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp(withAisCap = false))
+            connectAndFetchRoot(session, socket)
 
             val id = session.createInventoryFolder(root, "Fresh")
             val sent = sentPackets(socket, Msg.CreateInventoryFolder)
@@ -359,8 +256,8 @@ class InventorySessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket, withAisCap = true)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp(withAisCap = true))
+            connectAndFetchRoot(session, socket)
 
             // FakeHttp leaves Http.request at its default, which refuses
             // PATCH: the verb is unavailable on this platform, which the
@@ -496,40 +393,16 @@ class InventorySessionTest {
                         else -> HttpResponse(200, ByteArray(0))
                     }
                 }
-            val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
-            val session = ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit })
+            val session = newSession(scope, socket, http)
 
-            socket.enqueue(
-                packet(
-                    1,
-                    Msg.AgentMovementComplete,
-                    WireWriter()
-                        .uuid(agent)
-                        .uuid(sessionId)
-                        .vec3(128f, 128f, 30f)
-                        .vec3(0f, 1f, 0f)
-                        .u64(0L)
-                        .toByteArray(),
-                ),
-            )
-            session.connect(
-                LoginResult(
-                    agentId = agent.toString(),
-                    sessionId = sessionId.toString(),
-                    secureSessionId = sessionId.toString(),
-                    circuitCode = 4242,
-                    simIp = "127.0.0.1",
-                    simPort = 9000,
+            connect(
+                session,
+                socket,
+                agent,
+                sessionId,
+                ConnectOptions(
                     seedCapability = "http://test/seed",
-                    firstName = "Linkpoint",
-                    lastName = "Tester",
-                    regionX = 0,
-                    regionY = 0,
-                    message = "",
-                    buddies = emptyList(),
-                    inventoryRootId = root.toString(),
-                    mfaHash = null,
-                    raw = emptyMap(),
+                    inventoryRootId = root,
                     inventorySkeleton = skeleton,
                 ),
             )
@@ -604,7 +477,7 @@ private data class SessionIds(
 
 private suspend fun runFetchEmptyFolderTest(
     ids: SessionIds,
-    socket: UdpSocket,
+    socket: ScriptedSocket,
 ) {
     val emptyFolder = Uuid(5000L, 1L)
     val omittedFolder = Uuid(5000L, 2L)
@@ -631,7 +504,7 @@ private suspend fun runFetchEmptyFolderTest(
 
 private suspend fun runRefetchEmptiedFolderTest(
     ids: SessionIds,
-    socket: UdpSocket,
+    socket: ScriptedSocket,
 ) {
     val targetFolder = Uuid(5100L, 1L)
     val skeleton =
@@ -731,7 +604,7 @@ private fun buildPruneFixture(ids: SessionIds): PruneFixture {
 
 private suspend fun runPruneDeletedSubfoldersTest(
     ids: SessionIds,
-    socket: UdpSocket,
+    socket: ScriptedSocket,
 ) {
     val fx = buildPruneFixture(ids)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -759,7 +632,7 @@ private suspend fun runPruneDeletedSubfoldersTest(
 
 private suspend fun runCopyIntoEmptyFolderTest(
     ids: SessionIds,
-    socket: UdpSocket,
+    socket: ScriptedSocket,
     clearSent: () -> Unit,
     sentCopyCount: () -> Int,
 ) {
@@ -854,7 +727,7 @@ private fun folderReplyXml(
 
 private suspend fun connectSkeletonSession(
     scope: CoroutineScope,
-    socket: UdpSocket,
+    socket: ScriptedSocket,
     ids: SessionIds,
     skeleton: List<InventoryFolder>,
     onFetch: (String) -> ByteArray,
@@ -868,43 +741,18 @@ private suspend fun connectSkeletonSession(
                 else -> HttpResponse(200, ByteArray(0))
             }
         }
-    val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
-    val session = ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit })
-    val moveBody =
-        WireWriter()
-            .uuid(ids.agent)
-            .uuid(ids.sessionId)
-            .vec3(128f, 128f, 30f)
-            .vec3(0f, 1f, 0f)
-            .u64(0L)
-            .toByteArray()
-    val movePacket = PacketCodec.encode(1, PacketFlags.RELIABLE, Msg.AgentMovementComplete, moveBody)
-    socket.javaClass.getMethod("enqueue", ByteArray::class.java).invoke(socket, movePacket)
-    session.connect(
-        LoginResult(
-            agentId = ids.agent.toString(),
-            sessionId = ids.sessionId.toString(),
-            secureSessionId = ids.sessionId.toString(),
-            circuitCode = 4242,
-            simIp = "127.0.0.1",
-            simPort = 9000,
+    val session = newSession(scope, socket, http)
+    connect(
+        session,
+        socket,
+        ids.agent,
+        ids.sessionId,
+        ConnectOptions(
             seedCapability = "http://test/seed",
-            firstName = "Linkpoint",
-            lastName = "Tester",
-            regionX = 0,
-            regionY = 0,
-            message = "",
-            buddies = emptyList(),
-            inventoryRootId = ids.root.toString(),
-            mfaHash = null,
-            raw = emptyMap(),
+            inventoryRootId = ids.root,
             inventorySkeleton = skeleton,
         ),
     )
-    val deadline = System.currentTimeMillis() + 10_000
-    while (!session.capabilities.value.containsKey("FetchInventoryDescendents2")) {
-        assertTrue("timed out waiting for capabilities", System.currentTimeMillis() < deadline)
-        Thread.sleep(10)
-    }
+    await("capabilities settled") { session.capabilities.value.containsKey("FetchInventoryDescendents2") }
     return session
 }
