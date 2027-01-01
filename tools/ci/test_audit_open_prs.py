@@ -77,6 +77,15 @@ class BotDetectionTest(unittest.TestCase):
         self.assertFalse(audit.is_automated_bot_author("Kaleaon", "User"))
         self.assertFalse(audit.is_automated_bot_author("", ""))
 
+    def test_known_bot_logins_detected_without_typename(self) -> None:
+        # Fallback ported from the intra-repo audit (#96): known automation
+        # logins count as bots even when __typename is missing.
+        for login in ("coderabbitai", "revyl", "google-labs-stitch", "renovate", "codecov"):
+            self.assertTrue(audit.is_automated_bot_author(login, ""), login)
+        self.assertFalse(audit.is_automated_bot_author("Kaleaon", "User"))
+        self.assertFalse(audit.is_automated_bot_author("some-human", ""))
+        self.assertFalse(audit.is_automated_bot_author("", ""))
+
     def test_graphql_queries_request_author_typename(self) -> None:
         for query in (
             audit.OPEN_PRS_GRAPHQL_QUERY,
@@ -410,6 +419,40 @@ class DuplicateDetectionAndDesignScenarioTest(unittest.TestCase):
             written = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertTrue(written["dry_run"])
             self.assertEqual(written["results"][0]["classification"], "zero-diff-close")
+
+
+class MergeQueueAndLegacyMarkerTest(unittest.TestCase):
+    def test_merge_queue_pr_is_not_zero_diff_closed_and_is_preferred_canonical(self) -> None:
+        self.assertIn("mergeQueueEntry", audit.OPEN_PRS_GRAPHQL_QUERY)
+        queued_zero_diff = make_pr(number=201, changed_files=(), in_merge_queue=True)
+        decision = audit.classify_pr(queued_zero_diff)
+        self.assertFalse(decision.should_close)
+        self.assertEqual(decision.classification, "zero-diff-waiting")
+
+        plain = make_pr(number=202, title="Same change")
+        queued = make_pr(number=203, title="Same change", in_merge_queue=True)
+        duplicate_map, _ = audit.detect_duplicate_prs([plain, queued])
+        self.assertNotIn(203, duplicate_map)
+        self.assertEqual(duplicate_map[202].canonical_pr_number, 203)
+
+    def test_legacy_comment_markers_are_recognized(self) -> None:
+        legacy_close = audit.ExistingComment(
+            database_id=42,
+            body=(
+                "<!-- linkpoint-pr-dedup-audit -->\n"
+                "<!-- linkpoint-pr-dedup-audit-auto-closed -->\n"
+                "#### Closed as Zero-Diff"
+            ),
+            author_login="github-actions",
+            author_typename="Bot",
+        )
+        reopened = make_pr(number=204, changed_files=(), comments=(legacy_close,))
+        self.assertTrue(audit.was_reopened_after_bot_closure(reopened))
+        self.assertFalse(audit.classify_pr(reopened).should_close)
+        existing = audit.find_existing_audit_comment(reopened)
+        self.assertIsNotNone(existing)
+        assert existing is not None
+        self.assertEqual(existing.database_id, 42)
 
 
 class WorkflowContractTest(unittest.TestCase):

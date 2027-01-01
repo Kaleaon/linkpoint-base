@@ -45,6 +45,32 @@ UPSTREAM_SOURCE_SHA = "ce720f38d56728f14b69f9afdccec17bc5791b67"
 
 COMMENT_MARKER = "<!-- linkpoint-pr-audit -->"
 AUTO_CLOSE_COMMENT_MARKER = "<!-- linkpoint-pr-audit-auto-closed -->"
+# Markers posted by the earlier intra-repo audit (#96) before the shared
+# canonical deployment; recognized so existing comments stay idempotent
+# and a reopened PR is not auto-closed a second time.
+LEGACY_COMMENT_MARKER = "<!-- linkpoint-pr-dedup-audit -->"
+LEGACY_AUTO_CLOSE_COMMENT_MARKER = "<!-- linkpoint-pr-dedup-audit-auto-closed -->"
+
+# Known automation logins recognized even when GraphQL omits
+# ``author.__typename`` (fallback ported from the intra-repo audit).
+KNOWN_BOT_LOGINS: frozenset[str] = frozenset(
+    {
+        "github-actions",
+        "github-actions[bot]",
+        "dependabot",
+        "dependabot[bot]",
+        "coderabbitai",
+        "coderabbitai[bot]",
+        "revyl",
+        "revyl[bot]",
+        "google-labs-stitch",
+        "google-labs-stitch[bot]",
+        "renovate",
+        "renovate[bot]",
+        "codecov",
+        "codecov[bot]",
+    }
+)
 
 LABEL_DUPLICATE_PR = "duplicate-pr"
 MANAGED_LABELS: dict[str, dict[str, str]] = {
@@ -134,6 +160,10 @@ query($owner: String!, $name: String!, $baseRefName: String!, $cursor: String) {
         reviewDecision
         baseRefName
         headRefName
+        mergeQueueEntry {
+          position
+          state
+        }
         labels(first: 100) {
           nodes {
             name
@@ -302,6 +332,7 @@ class PullRequestSnapshot:
     author_typename: str = ""
     replaces_pr_number: int | None = None
     updated_at: str = ""
+    in_merge_queue: bool = False
 
     def __post_init__(self) -> None:
         if self.replaces_pr_number is None:
@@ -485,6 +516,8 @@ def is_automated_bot_author(
         return True
     if cleaned in DEPENDABOT_AUTHOR_LOGINS:
         return True
+    if cleaned in KNOWN_BOT_LOGINS:
+        return True
     return cleaned.endswith("[bot]")
 
 
@@ -532,7 +565,7 @@ def was_reopened_after_bot_closure(
 ) -> bool:
     """Return True when an open PR already has an audit auto-close comment."""
     for comment in pr.comments:
-        if COMMENT_MARKER not in comment.body:
+        if COMMENT_MARKER not in comment.body and LEGACY_COMMENT_MARKER not in comment.body:
             continue
         if not is_allowed_bot_author(
             comment.author_login,
@@ -540,7 +573,11 @@ def was_reopened_after_bot_closure(
             allowed_bot_logins=allowed_bot_logins,
         ):
             continue
-        if AUTO_CLOSE_COMMENT_MARKER in comment.body or "#### Closed as Zero-Diff" in comment.body:
+        if (
+            AUTO_CLOSE_COMMENT_MARKER in comment.body
+            or LEGACY_AUTO_CLOSE_COMMENT_MARKER in comment.body
+            or "#### Closed as Zero-Diff" in comment.body
+        ):
             return True
     return False
 
@@ -739,8 +776,11 @@ def detect_duplicate_prs(
                 if target is not None and target in members_by_number and target != item.number:
                     superseded_numbers.add(target)
 
-            def canonical_key(item: PullRequestSnapshot) -> tuple[bool, bool, bool, int]:
+            def canonical_key(
+                item: PullRequestSnapshot,
+            ) -> tuple[bool, bool, bool, bool, int]:
                 return (
+                    not item.in_merge_queue,
                     _is_empty(item),
                     _is_conflicting(item),
                     item.number in superseded_numbers,
@@ -819,7 +859,8 @@ def classify_pr(
 
     if is_empty_diff:
         if (
-            not has_human
+            not pr.in_merge_queue
+            and not has_human
             and not has_auto_close_opt_out_label(pr)
             and not was_reopened_after_bot_closure(pr, allowed_bot_logins=allowed_bot_logins)
         ):
@@ -952,10 +993,10 @@ def find_existing_audit_comment(
     *,
     allowed_bot_logins: Iterable[str] | None = None,
 ) -> ExistingComment | None:
-    """Return the latest existing audit bot comment containing ``COMMENT_MARKER``."""
+    """Return the latest existing audit bot comment (current or legacy marker)."""
     latest: ExistingComment | None = None
     for comment in pr.comments:
-        if COMMENT_MARKER not in comment.body:
+        if COMMENT_MARKER not in comment.body and LEGACY_COMMENT_MARKER not in comment.body:
             continue
         if not is_allowed_bot_author(
             comment.author_login,
@@ -1173,6 +1214,7 @@ class GitHubClient:
                         author_login=str(author.get("login") or ""),
                         author_typename=str(author.get("__typename") or ""),
                         updated_at=str(node.get("updatedAt") or ""),
+                        in_merge_queue=node.get("mergeQueueEntry") is not None,
                     )
                 )
 
@@ -1299,6 +1341,7 @@ def load_pull_requests_from_json(path: Path) -> list[PullRequestSnapshot]:
                 author_typename=str(item.get("author_typename") or ""),
                 replaces_pr_number=item.get("replaces_pr_number"),
                 updated_at=str(item.get("updated_at") or ""),
+                in_merge_queue=bool(item.get("in_merge_queue", False)),
             )
         )
     return snapshots

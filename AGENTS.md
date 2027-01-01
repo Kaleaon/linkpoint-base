@@ -51,13 +51,18 @@ Run these formatting, static analysis, and hygiene checks locally before opening
 # Auto-format modified Kotlin and Gradle Kotlin script files
 ./gradlew spotlessApply
 
-# Verify formatting against .editorconfig (strict, ratcheted from adoption commit)
-./gradlew spotlessCheck
+# Verify formatting against .editorconfig (ratcheted) and run Detekt across all 12 KMP source sets
+./gradlew spotlessCheck detekt
 
-# Run Detekt static analysis across all 12 Kotlin Multiplatform source sets
-./gradlew detekt
+# Run CI guardrail unit tests
+PYTHONPATH=tools/ci python3 -m unittest discover -s tools/ci
 
-# Run all pre-commit hygiene and Kotlin guardrail hooks
+# Check Kotlin production file-size ceiling (add --base-ref origin/main to verify PR ratchet)
+python3 tools/ci/check_kotlin_file_size.py
+python3 tools/ci/check_kotlin_file_size.py --base-ref origin/main
+
+# Run all pre-commit hygiene and local Kotlin guardrail hooks
+# (CI sets SKIP=spotless-check,detekt,kotlin-file-size here and runs those checks once in dedicated steps)
 pre-commit run --all-files
 ```
 
