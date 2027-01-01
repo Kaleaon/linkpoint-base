@@ -618,6 +618,26 @@ object Messages {
         description,
     )
 
+    fun requestPayPrice(objectId: Uuid) = AgentMessageCodec.requestPayPrice(objectId)
+
+    fun objectBuy(
+        agentId: Uuid,
+        sessionId: Uuid,
+        localId: Long,
+        saleType: Int,
+        salePrice: Int,
+        categoryId: Uuid,
+        groupId: Uuid = Uuid.ZERO,
+    ) = AgentMessageCodec.objectBuy(
+        agentId,
+        sessionId,
+        localId,
+        saleType,
+        salePrice,
+        categoryId,
+        groupId,
+    )
+
     fun mapNameRequest(
         agentId: Uuid,
         sessionId: Uuid,

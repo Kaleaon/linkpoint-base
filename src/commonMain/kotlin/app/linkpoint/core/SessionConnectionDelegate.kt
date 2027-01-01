@@ -20,6 +20,7 @@
 package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.concurrent.SynchronizedMap
 import app.linkpoint.core.env.RegionEnvironment
 import app.linkpoint.core.i18n.LocalizedMessage
 import app.linkpoint.core.i18n.StringKeys
@@ -60,6 +61,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -71,6 +73,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -87,105 +90,26 @@ internal class SessionConnectionDelegate(
             errorRecoveryManager.clearActiveError()
             _recoveryState.value = SessionRecoveryState(isOnline = networkMonitor.isOnline.value)
             _state.value = ConnectionState.CONNECTING
-            _chat.value = emptyList()
-            _filterLog.value = emptyList()
-            drawDistanceOverrideMeters = null
-            bandwidthKbps =
-                defaultBandwidthKbps()
-            _region.value = null
-            _balance.value = null
-            scene.clear()
-            particleScene.clear()
-            grassScene.clear()
-            heightmap.clear()
-            appearances.clear()
-            attachments.clear()
-            animesh.clear()
-            macros.clear()
-            animationPlayer.clear()
-            poser.clear()
-            legacyPoseAnimation =
-                null
-            animationAssets.clear()
-            materialFetcher.clear()
-            meshFetcher.clear()
-            gestureFetcher.clear()
-            _activeGestureIds.value = emptySet()
-            _activeGestureTriggers.value = emptyList()
-            ownAnimations.clear()
-            materialWriter.clear()
-            _materialUpdatesPending.value =
-                0
-            _materialFlushNeeded.value = false
-            unknownStreamingMethodsSeen = 0
-            ownAppearance.onDisconnected()
-            gameControl.clear()
-            _gameControlEnabled.value =
-                false
-            _gameControlActions.value = GameControlActions()
-            _cameraState.value =
-                app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE
-            directorMachine.reset()
-            _directorTrack.value =
-                null
-            _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE
             directorTicker?.cancel()
-            directorTicker =
-                null
+            directorTicker = null
             economyRender.cancelComplexityWorker()
-            _avatarComplexity.value = emptyMap()
-            _controlAvatarComplexity.value = emptyMap()
-            _reportedComplexity.value =
-                emptyMap()
-            _renderInfoRegion.value = null
-            avatarRenderTimes.clear()
-            _groups.value = emptyList()
-            groupStore.clear()
-            muteStore.clear()
-            dispatch.resetMuteListRetryState()
-            nameStore.clear()
-            directoryStore.clear()
-            cancelDirectoryAndInspectorWaiters()
-            conversationStore.clear()
-            chatHistoryStore.clear()
             chatHistoryRefreshJobs.values.forEach { it.cancel() }
             chatHistoryRefreshJobs.clear()
-            transactionHistory.clear()
-            profileStore.clear()
-            propertiesStore.clear()
-            derenderStore.clear()
-            _activeConversation.value =
-                null
-            requestedNames.clear()
-            requestedProperties.clear()
-            xfer.clear()
-            _parcel.value = null
-            _offers.value =
-                emptyList()
-            capsSettled = CompletableDeferred()
-            offlineMessagesRequested = false
-            chatHistoryRequested = false
-            orphanRecoveryDone =
-                false
-            _taskInventories.value = emptyMap()
-            _objectProperties.value = emptyMap()
-            for ((txId, _) in createItemWaiters.entriesSnapshot()) {
-                createItemWaiters.remove(txId)?.cancel()
-            }
-            estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
-            estateCovenantWaits.clear()
-            _orphanedItems.value = emptyList()
-            _orphanedFolders.value = emptyList()
-            _parcelMedia.value = null
-            _mediaPlayback.value = MediaPlayback()
+            dispatch.resetMuteListRetryState()
+            cancelDirectoryAndInspectorWaiters()
+            cancelWaiters(createItemWaiters)
+            cancelWaiters(estateCovenantWaits)
+            clearSessionState()
             try {
                 login = result
-                agentId = Uuid.fromString(result.agentId)
-                sessionId = Uuid.fromString(result.sessionId)
+                val parsedAgentId = Uuid.fromString(result.agentId)
+                val parsedSessionId = Uuid.fromString(result.sessionId)
+                _agentId = parsedAgentId
+                _sessionId = parsedSessionId
                 // U-62: the voice session needs our id to recognise a
                 // moderator-mute aimed at us, and the current
                 // voice-processing settings to hand the engine at join.
-                voice.localAgentId = agentId
+                voice.localAgentId = parsedAgentId
                 voice.voiceProcessingSettings = { _voiceProcessingSettings.value }
                 nameStore.put(
                     app.linkpoint.core.names
@@ -352,6 +276,7 @@ internal class SessionConnectionDelegate(
             _parcel.value = null
             _parcelMedia.value = null
             _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
+            clearPayPriceState()
             estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
             estateCovenantWaits.clear()
         }
@@ -871,79 +796,210 @@ internal class SessionConnectionDelegate(
             _state.value = ConnectionState.LOGGING_OUT
             errorRecoveryManager.cancelPendingTasks(clearExhausted = true)
             val done = CompletableDeferred<Unit>().also { logoutDone = it }
-            circuit?.send(Messages.logoutRequest(agentId, sessionId))
-            if (!wasRecovering && circuit != null) {
-                withTimeoutOrNull(5_000) { done.await() }
+            val currentAgentId = _agentId
+            val currentSessionId = _sessionId
+            if (currentAgentId != null && currentSessionId != null) {
+                circuit?.send(Messages.logoutRequest(currentAgentId, currentSessionId))
+            }
+            if (!wasRecovering && circuit != null && currentAgentId != null && currentSessionId != null) {
+                try {
+                    withTimeoutOrNull(5_000) { done.await() }
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                }
             }
             teardown()
         }
     }
 
-    internal suspend fun teardown(preserveRecoveryFailure: Boolean = false) {
+    private fun <K, T> cancelWaiters(map: SynchronizedMap<K, CompletableDeferred<T>>) {
+        for ((key, _) in map.entriesSnapshot()) {
+            map.remove(key)?.cancel()
+        }
+    }
+
+    private fun clearSessionState() {
         with(ctx) {
-            val currentJob = currentCoroutineContext()[Job]
-            errorRecoveryManager.cancelPendingTasks(
-                clearExhausted = !preserveRecoveryFailure,
-                excludeJob = if (preserveRecoveryFailure) currentJob else null,
-            )
-            if (!preserveRecoveryFailure) {
-                errorRecoveryManager.clearActiveError()
-                _recoveryState.value = SessionRecoveryState(isOnline = networkMonitor.isOnline.value)
-            }
-            appearances.clear()
+            // Private resident flows
+            _chat.value = emptyList()
+            _friends.value = emptyList()
+            _inventory.value = InventoryState()
+            _balance.value = null
+            _groups.value = emptyList()
+            _offers.value = emptyList()
+            _region.value = null
+            _parcel.value = null
+            _parcelMedia.value = null
+            _mediaPlayback.value = MediaPlayback()
+            _orphanedItems.value = emptyList()
+            _orphanedFolders.value = emptyList()
+            _activeConversation.value = null
+            _capabilities.value = emptyMap()
+            social.resetNearbyPresence()
+            _teleportSession.value = null
+            _taskInventories.value = emptyMap()
+            _objectProperties.value = emptyMap()
+            _materialUpdatesPending.value = 0
+            _materialFlushNeeded.value = false
+            _gameControlEnabled.value = false
+            _gameControlActions.value = GameControlActions()
+            _directorTrack.value = null
+            _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE
+            _avatarComplexity.value = emptyMap()
+            _controlAvatarComplexity.value = emptyMap()
+            _reportedComplexity.value = emptyMap()
+            _renderInfoRegion.value = null
+            _loginFirstLogin.value = null // U-56: per-login; the mode state itself survives (per-account preference).
+
+            // Private resident stores
+            transactionHistory.clear()
+            conversationStore.clear()
+            chatHistoryStore.clear()
+            muteStore.clear()
+            profileStore.clear()
             groupStore.clear()
             nameStore.clear()
             directoryStore.clear()
-            cancelDirectoryAndInspectorWaiters()
-            requestedNames.clear()
+
+            // Per-login scene, fetcher, and override state
+            scene.clear()
+            particleScene.clear()
+            grassScene.clear()
+            heightmap.clear()
+            appearances.clear()
+            attachments.clear()
+            animesh.clear()
+            macros.clear()
             animationPlayer.clear()
+            poser.clear()
+            legacyPoseAnimation = null
             animationAssets.clear()
+            materialFetcher.clear()
+            meshFetcher.clear()
             gestureFetcher.clear()
             _activeGestureIds.value = emptySet()
             _activeGestureTriggers.value = emptyList()
-            centralBake.onDisconnected()
+            ownAnimations.clear()
+            materialWriter.clear()
+            propertiesStore.clear()
+            derenderStore.clear()
+            xfer.clear()
+            _environment.value = RegionEnvironment.FALLBACK
+            _filterLog.value = emptyList()
+            drawDistanceOverrideMeters = null
+            bandwidthKbps = defaultBandwidthKbps()
+            _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE
+            unknownStreamingMethodsSeen = 0
             ownAppearance.onDisconnected()
-            voice.onDisconnected()
-            estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
-            estateCovenantWaits.clear()
+            clearPayPriceState()
             gameControl.clear()
-            _gameControlEnabled.value = false
-            _gameControlActions.value = GameControlActions()
-            renderInfoLoop?.stop()
-            renderInfoLoop = null
-            economyRender.cancelComplexityWorker()
-            _avatarComplexity.value = emptyMap()
-            _controlAvatarComplexity.value = emptyMap()
-            _reportedComplexity.value =
-                emptyMap()
-            _renderInfoRegion.value = null
-            avatarRenderTimes.clear()
-            _loginFirstLogin.value = null // U-56: per-login; the mode state itself survives (per-account preference).
-            jobs.forEach { it.cancel() }
-            jobs.clear()
-            directorTicker?.cancel()
-            directorTicker = null
             directorMachine.reset()
-            _directorTrack.value = null
-            _directorState.value =
-                app.linkpoint.core.scene.DirectorPlaybackState.IDLE
-            chatHistoryRefreshJobs.values.forEach { it.cancel() }
-            chatHistoryRefreshJobs.clear()
-            dispatch.resetMuteListRetryState()
-            capsJob?.cancel()
-            eventQueueJob?.cancel()
-            circuitJobs.forEach { it.cancel() }
-            circuitJobs.clear()
-            economyRender.cancelComplexityWorker()
-            circuit?.close()
-            circuit = null
-            closeChildren()
-            social.resetNearbyPresence()
+            avatarRenderTimes.clear()
+            requestedNames.clear()
+            requestedProperties.clear()
+            coarse = null
             teleport.resetOnTeardown()
+            arrivedAt = 0L
+            consecutiveEventQueueRecoveries = 0
+            controlFlags = 0L
+            keyboardControlFlags = 0L
+            keyboardRunning = false
+            controllerControlFlags = 0L
+            bodyYaw = 0f
             _presenceStatus.value = app.linkpoint.core.im.PresenceStatus.ONLINE
             presenceAutoResponsePolicy.clearHistory()
             recomputeControlFlags()
-            _state.value = ConnectionState.DISCONNECTED
+
+            // Per-login identity fields
+            login = null
+            _agentId = null
+            _sessionId = null
+            voice.localAgentId = null
+
+            // Per-login flags
+            offlineMessagesRequested = false
+            chatHistoryRequested = false
+            orphanRecoveryDone = false
+            capsSettled = CompletableDeferred()
+        }
+    }
+
+    internal suspend fun teardown(preserveRecoveryFailure: Boolean = false) {
+        val currentJob = currentCoroutineContext()[Job]
+        withContext(NonCancellable) {
+            ctx.teardownLock.withLock {
+                with(ctx) {
+                    if (_state.value == ConnectionState.DISCONNECTED &&
+                        circuit == null &&
+                        login == null &&
+                        _agentId == null
+                    ) {
+                        return@withLock
+                    }
+                    errorRecoveryManager.cancelPendingTasks(
+                        clearExhausted = !preserveRecoveryFailure,
+                        excludeJob = if (preserveRecoveryFailure) currentJob else null,
+                    )
+                    if (!preserveRecoveryFailure) {
+                        errorRecoveryManager.clearActiveError()
+                        _recoveryState.value = SessionRecoveryState(isOnline = networkMonitor.isOnline.value)
+                    }
+
+                    // Cancel active coroutines and close circuits before clearing stores
+                    // so late simulator packets cannot repopulate flows after disconnect.
+                    renderInfoLoop?.stop()
+                    renderInfoLoop = null
+                    val activeJobs = jobs
+                    jobs = mutableListOf()
+                    for (i in activeJobs.indices) {
+                        activeJobs.getOrNull(i)?.cancel()
+                    }
+                    directorTicker?.cancel()
+                    directorTicker = null
+                    val activeRefreshJobs = chatHistoryRefreshJobs.values.toList()
+                    chatHistoryRefreshJobs.clear()
+                    activeRefreshJobs.forEach { it.cancel() }
+                    dispatch.resetMuteListRetryState()
+                    capsJob?.cancel()
+                    capsJob = null
+                    eventQueueJob?.cancel()
+                    eventQueueJob = null
+                    val activeCircuitJobs = circuitJobs
+                    circuitJobs = mutableListOf()
+                    for (i in activeCircuitJobs.indices) {
+                        activeCircuitJobs.getOrNull(i)?.cancel()
+                    }
+                    economyRender.cancelComplexityWorker()
+                    circuit?.close()
+                    circuit = null
+                    closeChildren()
+
+                    centralBake.onDisconnected()
+                    voice.onDisconnected()
+
+                    // Cancel and clear all in-flight waiter maps and deferreds
+                    cancelWaiters(profileWaits)
+                    cancelWaiters(interestsWaits)
+                    cancelWaiters(profileGroupsWaits)
+                    cancelWaiters(picksWaits)
+                    cancelWaiters(pickInfoWaits)
+                    cancelWaiters(classifiedsWaits)
+                    cancelWaiters(classifiedInfoWaits)
+                    cancelWaiters(notesWaits)
+                    cancelDirectoryAndInspectorWaiters()
+                    cancelWaiters(propertiesWaits)
+                    cancelWaiters(createItemWaiters)
+                    cancelWaiters(estateCovenantWaits)
+                    movementDone?.cancel()
+                    movementDone = null
+                    logoutDone?.cancel()
+                    logoutDone = null
+                    capsSettled.cancel()
+
+                    clearSessionState()
+                    _state.value = ConnectionState.DISCONNECTED
+                }
+            }
         }
     }
 
@@ -1122,12 +1178,14 @@ internal class SessionConnectionDelegate(
         with(ctx) {
             if (_state.value != ConnectionState.CONNECTED) return
             if (!_gameControlEnabled.value) return
+            val currentAgentId = _agentId ?: return
+            val currentSessionId = _sessionId ?: return
             val state = gameControl.pollSend(clock()) ?: return
             val packet = gameControl.nextPacket()
             circuit?.send(
                 Messages.gameControlData(
-                    agentId,
-                    sessionId,
+                    currentAgentId,
+                    currentSessionId,
                     packet,
                     state.mode.wire,
                     state.axes,
@@ -1141,6 +1199,8 @@ internal class SessionConnectionDelegate(
 
     internal fun sendAgentUpdate(extraFlags: Long = 0L) {
         with(ctx) {
+            val currentAgentId = _agentId ?: return
+            val currentSessionId = _sessionId ?: return
             val p = _region.value?.position
             // U-66 (D66.9): while the Director plays, the camera centre follows
             // the playback camera (the official viewer's AgentUpdate behaviour —
@@ -1155,8 +1215,8 @@ internal class SessionConnectionDelegate(
             // must flow through here or the sim keeps sending the full set.
             circuit?.send(
                 Messages.agentUpdate(
-                    agentId,
-                    sessionId,
+                    currentAgentId,
+                    currentSessionId,
                     x,
                     y,
                     z,
@@ -1171,7 +1231,8 @@ internal class SessionConnectionDelegate(
 
     internal fun followOwnAvatar() {
         with(ctx) {
-            val me = scene.findByFullId(agentId)?.takeIf { it.parentId == 0L } ?: return
+            val currentAgentId = _agentId ?: return
+            val me = scene.findByFullId(currentAgentId)?.takeIf { it.parentId == 0L } ?: return
             val p = _region.value?.position
             val x = me.position.x
             val y = me.position.y

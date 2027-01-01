@@ -46,6 +46,7 @@ import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.model.MediaPlayback
 import app.linkpoint.core.model.NearbyAvatar
+import app.linkpoint.core.model.ObjectPayPriceInfo
 import app.linkpoint.core.model.ParcelInfo
 import app.linkpoint.core.model.ParcelMedia
 import app.linkpoint.core.model.PendingOffer
@@ -440,7 +441,7 @@ internal class SessionContext(
         app.linkpoint.core.scene.OwnAppearance(
             send = { circuit?.send(it) },
             agentId = { selfId },
-            sessionId = { if (::sessionId.isInitialized) sessionId else null },
+            sessionId = { _sessionId },
             requestBake = { cof -> scope.launch { centralBake.requestBake(cof) } },
             requestForcedBake = { cof -> scope.launch { centralBake.requestBake(cof, force = true) } },
         )
@@ -716,6 +717,16 @@ internal class SessionContext(
 
     internal val createItemWaiters = SynchronizedMap<Uuid, CompletableDeferred<InventoryItem>>()
 
+    internal val objectPayPrices = SynchronizedMap<Uuid, ObjectPayPriceInfo>()
+
+    internal val payPriceWaits = SynchronizedMap<Uuid, CompletableDeferred<ObjectPayPriceInfo>>()
+
+    internal fun clearPayPriceState() {
+        objectPayPrices.clear()
+        payPriceWaits.valuesSnapshot().forEach { it.cancel() }
+        payPriceWaits.clear()
+    }
+
     internal val requestedProperties = HashSet<Uuid>()
 
     val derenderStore =
@@ -738,13 +749,19 @@ internal class SessionContext(
 
     internal var login: LoginResult? = null
 
-    internal lateinit var agentId: Uuid
+    @Volatile internal var _agentId: Uuid? = null
 
-    internal val isAgentIdInitialized: Boolean get() = ::agentId.isInitialized
+    internal val agentId: Uuid
+        get() = checkNotNull(_agentId) { "Not connected: agentId is not set" }
 
-    internal lateinit var sessionId: Uuid
+    internal val isAgentIdInitialized: Boolean get() = _agentId != null
 
-    internal val isSessionIdInitialized: Boolean get() = ::sessionId.isInitialized
+    @Volatile internal var _sessionId: Uuid? = null
+
+    internal val sessionId: Uuid
+        get() = checkNotNull(_sessionId) { "Not connected: sessionId is not set" }
+
+    internal val isSessionIdInitialized: Boolean get() = _sessionId != null
 
     @Volatile internal var circuit: Circuit? = null
 
@@ -760,13 +777,15 @@ internal class SessionContext(
 
     internal var coarse: Incoming.CoarseLocations? = null
 
-    val selfId: Uuid? get() = if (::agentId.isInitialized) agentId else null
+    val selfId: Uuid? get() = _agentId
 
     val selfName: String? get() = login?.fullName
 
     val currentCircuit: Circuit? get() = circuit
 
     internal val switchLock = kotlinx.coroutines.sync.Mutex()
+
+    internal val teardownLock = kotlinx.coroutines.sync.Mutex()
 
     internal class Child(
         val circuit: Circuit,
@@ -840,10 +859,11 @@ internal class SessionContext(
                             app.linkpoint.core.scene
                                 .Vec3(0f, 0f, 0f)
                         }
+                    val aid = _agentId ?: Uuid.ZERO
                     areaSearch.sendSoundTrigger(id, position = p)
                     _soundEvents.tryEmit(
                         app.linkpoint.core.audio.SoundEvent
-                            .Trigger(id, agentId, agentId, at, 1f),
+                            .Trigger(id, aid, aid, at, 1f),
                     )
                 }
 

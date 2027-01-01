@@ -4,19 +4,12 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.input.GameControlMode
 import app.linkpoint.core.input.GameControlSemantic
 import app.linkpoint.core.llsd.Llsd
-import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.net.AgentControl
-import app.linkpoint.core.net.Circuit
-import app.linkpoint.core.net.Endpoint
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.net.PacketCodec
-import app.linkpoint.core.net.PacketFlags
-import app.linkpoint.core.net.ReceivedDatagram
-import app.linkpoint.core.net.UdpSocket
 import app.linkpoint.core.net.WireReader
-import app.linkpoint.core.net.WireWriter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,7 +19,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * U-55 end to end over a scripted socket (no real sockets — the standing
@@ -40,61 +32,6 @@ class GameControlSessionTest {
     private val agent = Uuid(11L, 22L)
     private val sessionId = Uuid(33L, 44L)
     private val target = Uuid(55L, 66L)
-
-    private class ScriptedSocket : UdpSocket {
-        override val localPort = 54321
-        override val remoteHost = "127.0.0.1"
-        override val remotePort = 9000
-        val sent = CopyOnWriteArrayList<ByteArray>()
-        private val queue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
-
-        @Volatile private var closed = false
-
-        fun enqueue(bytes: ByteArray) = queue.add(bytes)
-
-        override fun connect(
-            host: String,
-            port: Int,
-        ) = Unit
-
-        override fun send(bytes: ByteArray): Boolean {
-            if (closed) return false
-            sent.add(bytes.copyOf())
-            return true
-        }
-
-        override fun receive(buffer: ByteArray): ReceivedDatagram? {
-            if (closed) return null
-            val next =
-                queue.poll() ?: run {
-                    Thread.sleep(2)
-                    return null
-                }
-            next.copyInto(buffer, endIndex = minOf(next.size, buffer.size))
-            return ReceivedDatagram(minOf(next.size, buffer.size), remoteHost, remotePort)
-        }
-
-        override fun close() {
-            closed = true
-        }
-    }
-
-    private fun await(
-        what: String,
-        cond: () -> Boolean,
-    ) {
-        val deadline = System.currentTimeMillis() + 30_000
-        while (!cond()) {
-            assertTrue("timed out waiting for $what", System.currentTimeMillis() < deadline)
-            Thread.sleep(10)
-        }
-    }
-
-    private fun packet(
-        seq: Int,
-        id: Int,
-        body: ByteArray,
-    ) = PacketCodec.encode(seq, PacketFlags.RELIABLE, id, body)
 
     /**
      * Models the real seed/cap flow: the seed caps POST answers cap URLs
@@ -131,48 +68,6 @@ class GameControlSessionTest {
                     )
             }
         }
-
-    private suspend fun connect(
-        session: ViewerSession,
-        socket: ScriptedSocket,
-        seed: String,
-        seq: Int,
-    ): Int {
-        var s = seq
-        val moveBody =
-            WireWriter()
-                .uuid(agent)
-                .uuid(sessionId)
-                .vec3(128f, 128f, 30f)
-                .vec3(0f, 1f, 0f)
-                .u64(0L)
-                .toByteArray()
-        socket.enqueue(packet(++s, Msg.AgentMovementComplete, moveBody))
-        socket.enqueue(
-            packet(++s, Msg.UseCachedMuteList, WireWriter().uuid(agent).toByteArray()),
-        )
-        session.connect(
-            LoginResult(
-                agentId = agent.toString(),
-                sessionId = sessionId.toString(),
-                secureSessionId = sessionId.toString(),
-                circuitCode = 4242,
-                simIp = "127.0.0.1",
-                simPort = 9000,
-                seedCapability = seed,
-                firstName = "Linkpoint",
-                lastName = "Tester",
-                regionX = 0,
-                regionY = 0,
-                message = "",
-                buddies = emptyList(),
-                inventoryRootId = null,
-                mfaHash = null,
-                raw = emptyMap(),
-            ),
-        )
-        return s
-    }
 
     private data class AgentUpdateSeen(
         val controlFlags: Long,
@@ -238,10 +133,15 @@ class GameControlSessionTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val socket = ScriptedSocket()
         val http = capHttp(gameControlEnabled)
-        val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
-        val session = ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit })
-        connect(session, socket, "http://seed", 0)
-        await("connected") { session.state.value == ConnectionState.CONNECTED }
+        val session = newSession(scope, socket, http)
+        connect(
+            session,
+            socket,
+            agent,
+            sessionId,
+            ConnectOptions(seedCapability = "http://seed", preConnectPackets = listOf(useCachedMuteListPacket(agent))),
+        )
+        await("connected", timeoutMs = 30_000L) { session.state.value == ConnectionState.CONNECTED }
         try {
             block(session, socket)
         } finally {
@@ -251,12 +151,12 @@ class GameControlSessionTest {
 
     @Test fun controllerFeedDrivesAgentUpdateAndGameControlData() =
         runSession(true) { session, socket ->
-            await("gate open") { session.gameControlEnabled.value }
+            await("gate open", timeoutMs = 30_000L) { session.gameControlEnabled.value }
             socket.sent.clear()
             // Left stick full forward (LEFTY −1): AT_POS + FAST_AT, no nudge bit.
             session.feedGameControlInput(listOf(0f, -1f, 0f, 0f, 0f, 0f), emptySet())
-            await("agent update sent") { decodeSent(socket).first.isNotEmpty() }
-            await("game control sent") { decodeSent(socket).second.isNotEmpty() }
+            await("agent update sent", timeoutMs = 30_000L) { decodeSent(socket).first.isNotEmpty() }
+            await("game control sent", timeoutMs = 30_000L) { decodeSent(socket).second.isNotEmpty() }
             val (updates, gameControl) = decodeSent(socket)
             val flags = updates.last().controlFlags
             assertTrue(flags and AgentControl.AT_POS != 0L)
@@ -272,7 +172,7 @@ class GameControlSessionTest {
             // Release the stick: flags clear, GameControlData goes back to zero axes.
             socket.sent.clear()
             session.feedGameControlInput(listOf(0f, 0f, 0f, 0f, 0f, 0f), emptySet())
-            await("released update sent") { decodeSent(socket).first.isNotEmpty() }
+            await("released update sent", timeoutMs = 30_000L) { decodeSent(socket).first.isNotEmpty() }
             assertEquals(0L, decodeSent(socket).first.last().controlFlags)
             assertFalse(session.gameControlActions.value.isRunning)
         }
@@ -283,7 +183,7 @@ class GameControlSessionTest {
             assertFalse(session.gameControlEnabled.value)
             socket.sent.clear()
             session.feedGameControlInput(listOf(0f, -1f, 0f, 0f, 0f, 0f), emptySet())
-            await("agent update sent") { decodeSent(socket).first.isNotEmpty() }
+            await("agent update sent", timeoutMs = 30_000L) { decodeSent(socket).first.isNotEmpty() }
             Thread.sleep(1500)
             val (updates, gameControl) = decodeSent(socket)
             assertTrue(updates.last().controlFlags and AgentControl.AT_POS != 0L)
@@ -292,14 +192,14 @@ class GameControlSessionTest {
 
     @Test fun keyboardMovementMirrorsIntoGameControlData() =
         runSession(true) { session, socket ->
-            await("gate open") { session.gameControlEnabled.value }
+            await("gate open", timeoutMs = 30_000L) { session.gameControlEnabled.value }
             socket.sent.clear()
             // W, walking: half-deflection LEFTY in the canonical axes, +16383 ADVANCE.
             // (Keyboard forward is + on the canonical axis — setExternalInput writes
             // control-flag polarity directly — while stick-up forward is − in SDL
             // convention; the semantic fold-in agrees either way.)
             session.setMovement(1, 0, fast = false)
-            await("game control sent") { decodeSent(socket).second.isNotEmpty() }
+            await("game control sent", timeoutMs = 30_000L) { decodeSent(socket).second.isNotEmpty() }
             val seen = decodeSent(socket).second.last()
             assertEquals(listOf(0, 16383), seen.axes)
             assertEquals(listOf(0, 16383), seen.modeAxes)
@@ -312,24 +212,24 @@ class GameControlSessionTest {
 
     @Test fun sitAndStandRideOneAgentUpdateEach() =
         runSession(true) { session, socket ->
-            await("gate open") { session.gameControlEnabled.value }
+            await("gate open", timeoutMs = 30_000L) { session.gameControlEnabled.value }
             socket.sent.clear()
             session.sitOnGround()
-            await("sit update sent") {
+            await("sit update sent", timeoutMs = 30_000L) {
                 decodeSent(socket).first.any { it.controlFlags and AgentControl.SIT_ON_GROUND != 0L }
             }
             val sitCount = decodeSent(socket).first.count { it.controlFlags and AgentControl.SIT_ON_GROUND != 0L }
             assertEquals(1, sitCount)
             socket.sent.clear()
             session.standUp()
-            await("stand update sent") {
+            await("stand update sent", timeoutMs = 30_000L) {
                 decodeSent(socket).first.any { it.controlFlags and AgentControl.STAND_UP != 0L }
             }
             assertEquals(1, decodeSent(socket).first.count { it.controlFlags and AgentControl.STAND_UP != 0L })
             // Sitting on an object sends AgentRequestSit (High 6, reliable) with the target.
             socket.sent.clear()
             session.requestSitOnObject(target)
-            await("request sit sent") {
+            await("request sit sent", timeoutMs = 30_000L) {
                 socket.sent.any { PacketCodec.decode(it).messageId == Msg.AgentRequestSit }
             }
             val raw = socket.sent.first { PacketCodec.decode(it).messageId == Msg.AgentRequestSit }
@@ -343,12 +243,22 @@ class GameControlSessionTest {
 
     @Test fun modeChangeResendsWithNewActionMode() =
         runSession(true) { session, socket ->
-            await("gate open") { session.gameControlEnabled.value }
+            await("gate open", timeoutMs = 30_000L) { session.gameControlEnabled.value }
             session.feedGameControlInput(listOf(0f, -1f, 0f, 0f, 0f, 0f), emptySet())
-            await("avatar mode sent") { decodeSent(socket).second.any { it.mode == GameControlMode.AVATAR.wire } }
+            await("avatar mode sent", timeoutMs = 30_000L) {
+                decodeSent(socket).second.any {
+                    it.mode ==
+                        GameControlMode.AVATAR.wire
+                }
+            }
             socket.sent.clear()
             session.setGameControlMode(GameControlMode.MOUSELOOK)
-            await("mouselook mode sent") { decodeSent(socket).second.any { it.mode == GameControlMode.MOUSELOOK.wire } }
+            await("mouselook mode sent", timeoutMs = 30_000L) {
+                decodeSent(socket).second.any {
+                    it.mode ==
+                        GameControlMode.MOUSELOOK.wire
+                }
+            }
             val seen = decodeSent(socket).second.last { it.mode == GameControlMode.MOUSELOOK.wire }
             assertEquals(32767, seen.modeAxes[GameControlSemantic.ADVANCE])
         }

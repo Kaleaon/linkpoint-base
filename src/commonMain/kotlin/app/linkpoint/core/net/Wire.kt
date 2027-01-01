@@ -116,6 +116,14 @@ object Msg {
 
     /** Set an object's extra parameters (ObjectExtraParams, Low 99): one ObjectData block per object. */
     val ObjectExtraParams = low(99)
+
+    private const val OBJECT_BUY_ID = 102
+
+    /**
+     * Buy an in-world object (ObjectBuy, Low 102): AgentData (GroupID, CategoryID) +
+     * ObjectData (ObjectLocalID, SaleType, SalePrice).
+     */
+    val ObjectBuy = low(OBJECT_BUY_ID)
     val ObjectSelect = low(110)
     val ObjectDeselect = low(111)
 
