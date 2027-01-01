@@ -2,19 +2,12 @@ package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.llsd.Llsd
-import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.mock.ObjectPackets
 import app.linkpoint.core.mock.ObjectSpec
 import app.linkpoint.core.model.InventoryFolder
-import app.linkpoint.core.net.Circuit
-import app.linkpoint.core.net.Endpoint
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Msg
-import app.linkpoint.core.net.PacketCodec
-import app.linkpoint.core.net.PacketFlags
-import app.linkpoint.core.net.ReceivedDatagram
-import app.linkpoint.core.net.UdpSocket
 import app.linkpoint.core.net.WireReader
 import app.linkpoint.core.net.WireWriter
 import app.linkpoint.core.scene.AttachmentPoint
@@ -33,7 +26,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -52,127 +44,43 @@ class AttachmentSessionTest {
     private val itemId = Uuid.fromString("44444444-5555-6666-7777-888888888888")
     private val owner = Uuid.fromString("55555555-6666-7777-8888-999999999999")
 
-    private class ScriptedSocket : UdpSocket {
-        override val localPort = 54321
-        override val remoteHost = "127.0.0.1"
-        override val remotePort = 9000
-        val sent = CopyOnWriteArrayList<ByteArray>()
-        private val queue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
-
-        @Volatile private var closed = false
-
-        fun enqueue(bytes: ByteArray) = queue.add(bytes)
-
-        override fun connect(
-            host: String,
-            port: Int,
-        ) = Unit
-
-        override fun send(bytes: ByteArray): Boolean {
-            if (closed) return false
-            sent.add(bytes.copyOf())
-            return true
-        }
-
-        override fun receive(buffer: ByteArray): ReceivedDatagram? {
-            if (closed) return null
-            val next =
-                queue.poll() ?: run {
-                    Thread.sleep(2)
-                    return null
-                }
-            next.copyInto(buffer, endIndex = minOf(next.size, buffer.size))
-            return ReceivedDatagram(minOf(next.size, buffer.size), remoteHost, remotePort)
-        }
-
-        override fun close() {
-            closed = true
-        }
-    }
-
-    private fun await(
-        what: String,
-        cond: () -> Boolean,
-    ) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!cond()) {
-            assertTrue("timed out waiting for $what", System.currentTimeMillis() < deadline)
-            Thread.sleep(10)
-        }
-    }
-
-    private fun packet(
-        seq: Int,
-        id: Int,
-        body: ByteArray,
-    ) = PacketCodec.encode(seq, PacketFlags.RELIABLE, id, body)
-
     private fun skeleton() =
         listOf(
             InventoryFolder(root, null, "My Inventory", 8, 1),
         )
 
-    private fun newSession(
-        scope: CoroutineScope,
-        socket: ScriptedSocket,
-    ): ViewerSession {
+    private fun testHttp(): FakeHttp {
         val caps =
             mapOf<String, Any?>(
                 "FetchInventoryDescendents2" to "http://test/fetch",
                 "GetMesh" to "http://test/mesh",
             )
-        val http =
-            FakeHttp { url, _ ->
-                when {
-                    url == "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
-                    url == "http://test/fetch" ->
-                        HttpResponse(
-                            200,
-                            Llsd.toXml(mapOf("folders" to emptyList<Any>())).encodeToByteArray(),
-                        )
-                    url.startsWith("http://test/mesh") -> HttpResponse(404, ByteArray(0))
-                    else -> HttpResponse(200, ByteArray(0))
-                }
+        return FakeHttp { url, _ ->
+            when {
+                url == "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
+                url == "http://test/fetch" ->
+                    HttpResponse(
+                        200,
+                        Llsd.toXml(mapOf("folders" to emptyList<Any>())).encodeToByteArray(),
+                    )
+                url.startsWith("http://test/mesh") -> HttpResponse(404, ByteArray(0))
+                else -> HttpResponse(200, ByteArray(0))
             }
-        val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
-        return ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit })
+        }
     }
 
-    private suspend fun connect(
+    private suspend fun connectAndAwaitCaps(
         session: ViewerSession,
         socket: ScriptedSocket,
     ) {
-        socket.enqueue(
-            packet(
-                1,
-                Msg.AgentMovementComplete,
-                WireWriter()
-                    .uuid(agent)
-                    .uuid(sessionId)
-                    .vec3(128f, 128f, 30f)
-                    .vec3(0f, 1f, 0f)
-                    .u64(0L)
-                    .toByteArray(),
-            ),
-        )
-        session.connect(
-            LoginResult(
-                agentId = agent.toString(),
-                sessionId = sessionId.toString(),
-                secureSessionId = sessionId.toString(),
-                circuitCode = 4242,
-                simIp = "127.0.0.1",
-                simPort = 9000,
+        connect(
+            session,
+            socket,
+            agent,
+            sessionId,
+            ConnectOptions(
                 seedCapability = "http://test/seed",
-                firstName = "Linkpoint",
-                lastName = "Tester",
-                regionX = 0,
-                regionY = 0,
-                message = "",
-                buddies = emptyList(),
-                inventoryRootId = root.toString(),
-                mfaHash = null,
-                raw = emptyMap(),
+                inventoryRootId = root,
                 inventorySkeleton = skeleton(),
             ),
         )
@@ -182,18 +90,15 @@ class AttachmentSessionTest {
     private fun sentBodies(
         socket: ScriptedSocket,
         id: Int,
-    ) = socket.sent
-        .map { PacketCodec.decode(it) }
-        .filter { it.messageId == id }
-        .map { it.body }
+    ) = sentPackets(socket, id).map { it.body }
 
     @Test fun objectUpdateForAvatarChildLandsInAttachmentStore() =
         runBlocking {
             val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket)
+            val session = newSession(scope, socket, testHttp())
             try {
-                connect(session, socket)
+                connectAndAwaitCaps(session, socket)
                 // Our own avatar, then a mesh-sculpt prim parented to it on the right hand.
                 socket.enqueue(
                     packet(
@@ -245,9 +150,9 @@ class AttachmentSessionTest {
         runBlocking {
             val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket)
+            val session = newSession(scope, socket, testHttp())
             try {
-                connect(session, socket)
+                connectAndAwaitCaps(session, socket)
                 val body =
                     Messages
                         .avatarAppearance(
@@ -277,9 +182,9 @@ class AttachmentSessionTest {
         runBlocking {
             val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket)
+            val session = newSession(scope, socket, testHttp())
             try {
-                connect(session, socket)
+                connectAndAwaitCaps(session, socket)
                 session.rezAttachment(Messages.RezAttachment(itemId, owner, 6, name = "Hat"))
                 session.rezAttachments(
                     listOf(
@@ -359,9 +264,9 @@ class AttachmentSessionTest {
         runBlocking {
             val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket)
+            val session = newSession(scope, socket, testHttp())
             try {
-                connect(session, socket)
+                connectAndAwaitCaps(session, socket)
                 assertFalse(session.requestAttachmentRig(999)) // no such object
                 socket.enqueue(
                     packet(
@@ -388,9 +293,9 @@ class AttachmentSessionTest {
         runBlocking {
             val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket)
+            val session = newSession(scope, socket, testHttp())
             try {
-                connect(session, socket)
+                connectAndAwaitCaps(session, socket)
                 socket.enqueue(
                     packet(
                         2,
@@ -470,12 +375,12 @@ class AttachmentSessionTest {
         runBlocking {
             val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
             val socket = ScriptedSocket()
-            val session = newSession(scope, socket)
+            val session = newSession(scope, socket, testHttp())
             val obj1 = Uuid.fromString("10000000-0000-0000-0000-000000000001")
             val obj2 = Uuid.fromString("10000000-0000-0000-0000-000000000002")
             val obj3 = Uuid.fromString("10000000-0000-0000-0000-000000000003")
             try {
-                connect(session, socket)
+                connectAndAwaitCaps(session, socket)
                 enqueueAvatar(socket, seq = 2)
                 await("avatar in scene") { session.scene.get(1) != null }
 

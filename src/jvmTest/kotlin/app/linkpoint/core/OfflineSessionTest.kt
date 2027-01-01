@@ -4,18 +4,11 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.i18n.StringKeys
 import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.llsd.Llsd
-import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.model.ViewerNotice
-import app.linkpoint.core.net.Circuit
-import app.linkpoint.core.net.Endpoint
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.ImDialog
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Msg
-import app.linkpoint.core.net.PacketCodec
-import app.linkpoint.core.net.PacketFlags
-import app.linkpoint.core.net.ReceivedDatagram
-import app.linkpoint.core.net.UdpSocket
 import app.linkpoint.core.net.WireWriter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -50,67 +43,6 @@ class OfflineSessionTest {
     private val strangerPair = Messages.imSessionId(agent, stranger)
     private val sentAt = 1_700_000_000L
 
-    /** A scripted [UdpSocket]: datagrams are queued by the test, sends are recorded. */
-    private class ScriptedSocket : UdpSocket {
-        override val localPort = 54321
-        override val remoteHost = "127.0.0.1"
-        override val remotePort = 9000
-        val sent = CopyOnWriteArrayList<ByteArray>()
-        private val queue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
-
-        @Volatile private var closed = false
-
-        fun enqueue(bytes: ByteArray) = queue.add(bytes)
-
-        override fun connect(
-            host: String,
-            port: Int,
-        ) = Unit
-
-        override fun send(bytes: ByteArray): Boolean {
-            if (closed) return false
-            sent.add(bytes.copyOf())
-            return true
-        }
-
-        override fun receive(buffer: ByteArray): ReceivedDatagram? {
-            if (closed) return null
-            val next =
-                queue.poll() ?: run {
-                    Thread.sleep(2)
-                    return null
-                }
-            next.copyInto(buffer, endIndex = minOf(next.size, buffer.size))
-            return ReceivedDatagram(minOf(next.size, buffer.size), remoteHost, remotePort)
-        }
-
-        override fun close() {
-            closed = true
-        }
-    }
-
-    private fun await(
-        what: String,
-        cond: () -> Boolean,
-    ) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!cond()) {
-            assertTrue("timed out waiting for $what", System.currentTimeMillis() < deadline)
-            Thread.sleep(10)
-        }
-    }
-
-    private fun packet(
-        seq: Int,
-        id: Int,
-        body: ByteArray,
-    ) = PacketCodec.encode(seq, PacketFlags.RELIABLE, id, body)
-
-    private fun sentPackets(
-        socket: ScriptedSocket,
-        id: Int,
-    ) = socket.sent.map { PacketCodec.decode(it) }.filter { it.messageId == id }
-
     /** An inbound ImprovedInstantMessage in template order, with the offline byte and timestamp set. */
     @Suppress("LongParameterList")
     private fun imPacket(
@@ -142,65 +74,19 @@ class OfflineSessionTest {
             .toByteArray(),
     )
 
-    private suspend fun connect(
-        session: ViewerSession,
-        socket: ScriptedSocket,
-        seed: String = "",
-    ) {
-        socket.enqueue(
-            packet(
-                1,
-                Msg.AgentMovementComplete,
-                WireWriter()
-                    .uuid(agent)
-                    .uuid(sessionId)
-                    .vec3(128f, 128f, 30f)
-                    .vec3(0f, 1f, 0f)
-                    .u64(0L)
-                    .toByteArray(),
-            ),
-        )
-        socket.enqueue(
-            packet(2, Msg.UseCachedMuteList, WireWriter().uuid(agent).toByteArray()),
-        )
-        session.connect(
-            LoginResult(
-                agentId = agent.toString(),
-                sessionId = sessionId.toString(),
-                secureSessionId = sessionId.toString(),
-                circuitCode = 4242,
-                simIp = "127.0.0.1",
-                simPort = 9000,
-                seedCapability = seed,
-                firstName = "Linkpoint",
-                lastName = "Tester",
-                regionX = 0,
-                regionY = 0,
-                message = "",
-                buddies = emptyList(),
-                inventoryRootId = null,
-                mfaHash = null,
-                raw = emptyMap(),
-            ),
-        )
-    }
-
-    private fun newSession(
-        scope: CoroutineScope,
-        socket: ScriptedSocket,
-        http: FakeHttp,
-    ): ViewerSession {
-        val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
-        return ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit })
-    }
-
     @Test fun legacyRetrievalAndOfflineMarking() =
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, FakeHttp { _, _ -> HttpResponse(200, ByteArray(0)) })
-            connect(session, socket)
-            var seq = 2
+            var seq =
+                connect(
+                    session,
+                    socket,
+                    agent,
+                    sessionId,
+                    ConnectOptions(preConnectPackets = listOf(useCachedMuteListPacket(agent))),
+                )
 
             // No seed capability → the legacy request goes out, exactly once.
             await("legacy retrieval sent") { sentPackets(socket, Msg.RetrieveInstantMessages).isNotEmpty() }
@@ -290,7 +176,16 @@ class OfflineSessionTest {
                     ).encodeToByteArray()
             val http = capHttp(HttpResponse(200, backlog))
             val session = newSession(scope, socket, http)
-            connect(session, socket, seed = "http://seed")
+            connect(
+                session,
+                socket,
+                agent,
+                sessionId,
+                ConnectOptions(
+                    seedCapability = "http://seed",
+                    preConnectPackets = listOf(useCachedMuteListPacket(agent)),
+                ),
+            )
 
             await("cap backlog delivered") { session.chat.value.count { it.offline } == 2 }
             val one = session.chat.value.first { it.text == "cap one" }
@@ -311,7 +206,16 @@ class OfflineSessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket, capHttp(HttpResponse(500, ByteArray(0))))
-            connect(session, socket, seed = "http://seed")
+            connect(
+                session,
+                socket,
+                agent,
+                sessionId,
+                ConnectOptions(
+                    seedCapability = "http://seed",
+                    preConnectPackets = listOf(useCachedMuteListPacket(agent)),
+                ),
+            )
 
             await("legacy fallback sent") { sentPackets(socket, Msg.RetrieveInstantMessages).isNotEmpty() }
             assertTrue(session.chat.value.isEmpty())
@@ -342,7 +246,16 @@ class OfflineSessionTest {
             val session = newSession(scope, socket, http)
             val notices = CopyOnWriteArrayList<ViewerNotice>()
             scope.launch(start = CoroutineStart.UNDISPATCHED) { session.notices.collect { notices += it } }
-            connect(session, socket, seed = "http://seed")
+            connect(
+                session,
+                socket,
+                agent,
+                sessionId,
+                ConnectOptions(
+                    seedCapability = "http://seed",
+                    preConnectPackets = listOf(useCachedMuteListPacket(agent)),
+                ),
+            )
 
             await("three valid offline messages delivered") { session.chat.value.count { it.offline } == 3 }
             assertEquals(
@@ -372,7 +285,16 @@ class OfflineSessionTest {
             val session = newSession(scope, socket, http)
             val notices = CopyOnWriteArrayList<ViewerNotice>()
             scope.launch(start = CoroutineStart.UNDISPATCHED) { session.notices.collect { notices += it } }
-            connect(session, socket, seed = "http://seed")
+            connect(
+                session,
+                socket,
+                agent,
+                sessionId,
+                ConnectOptions(
+                    seedCapability = "http://seed",
+                    preConnectPackets = listOf(useCachedMuteListPacket(agent)),
+                ),
+            )
 
             await("undecodable notice emitted") { notices.filterIsInstance<ViewerNotice.Error>().isNotEmpty() }
             assertEquals(

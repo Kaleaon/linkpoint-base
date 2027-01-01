@@ -1130,6 +1130,27 @@ internal class SessionInventoryDelegate(
         }
     }
 
+    internal fun clearLocalFolderDescendants(folderId: Uuid) {
+        with(ctx) {
+            _inventory.update { st ->
+                val subtree = mutableSetOf(folderId)
+                var grew = true
+                while (grew) {
+                    grew = false
+                    for ((id, f) in st.folders) {
+                        if (f.parentId != null && f.parentId in subtree && subtree.add(id)) grew = true
+                    }
+                }
+                val descendants = subtree - folderId
+                st.copy(
+                    folders = st.folders - descendants,
+                    items = (st.items - descendants) + (folderId to emptyList()),
+                    loaded = st.loaded - descendants,
+                )
+            }
+        }
+    }
+
     suspend fun createInventoryFolder(
         parentId: Uuid,
         name: String,
@@ -1187,6 +1208,43 @@ internal class SessionInventoryDelegate(
                 throw e
             }
             removeLocalFolderTree(folderId)
+        }
+    }
+
+    /**
+     * Purge all descendants of [folderId] (AIS3 `DELETE /category/{id}/children`
+     * with UDP `PurgeInventoryDescendents` fallback). Protected system folders
+     * cannot be purged except Trash (`typeDefault == 14`) and Lost and Found
+     * (`typeDefault == 16`). The folder itself remains intact while all child
+     * folders and items are removed from the local inventory model.
+     */
+    suspend fun purgeInventoryFolder(folderId: Uuid) {
+        with(ctx) {
+            requireConnected()
+            val inv = _inventory.value
+            val folder = inv.folders[folderId]
+            val isProtectedSystemFolder =
+                folderId == inv.rootId ||
+                    (
+                        folder != null &&
+                            folder.typeDefault != -1 &&
+                            folder.typeDefault != TRASH_FOLDER_TYPE &&
+                            folder.typeDefault != LOST_AND_FOUND_FOLDER_TYPE
+                    )
+            require(!isProtectedSystemFolder) {
+                "Cannot purge protected system folder $folderId"
+            }
+            try {
+                inventoryRepository().purgeFolder(folderId)
+            } catch (e: AisAlreadyGoneException) {
+                clearLocalFolderDescendants(folderId)
+                refetchIfKnown(folderId)
+                return
+            } catch (e: AisHttpException) {
+                refetchIfKnown(folderId)
+                throw e
+            }
+            clearLocalFolderDescendants(folderId)
         }
     }
 
@@ -1403,4 +1461,9 @@ internal class SessionInventoryDelegate(
                 p.captionText,
             )
         }
+
+    private companion object {
+        const val TRASH_FOLDER_TYPE = 14
+        const val LOST_AND_FOUND_FOLDER_TYPE = 16
+    }
 }

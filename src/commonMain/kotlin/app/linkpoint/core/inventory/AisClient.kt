@@ -13,13 +13,13 @@ import kotlinx.serialization.json.jsonPrimitive
 open class AisHttpException(
     val statusCode: Int,
     message: String,
-    cause: Throwable? = null
+    cause: Throwable? = null,
 ) : Exception(message, cause)
 
 class AisCapabilityUnavailableException(
     statusCode: Int,
     message: String,
-    cause: Throwable? = null
+    cause: Throwable? = null,
 ) : AisHttpException(statusCode, message, cause)
 
 /**
@@ -33,7 +33,7 @@ class AisCapabilityUnavailableException(
  */
 class AisAlreadyGoneException(
     message: String,
-    cause: Throwable? = null
+    cause: Throwable? = null,
 ) : AisHttpException(410, message, cause)
 
 @Serializable
@@ -41,33 +41,33 @@ data class AisEmbeddedItem(
     val item_id: String? = null,
     val id: String? = null,
     val asset_id: String? = null,
-    val name: String? = null
+    val name: String? = null,
 )
 
 @Serializable
 data class AisEmbeddedLink(
     val item_id: String? = null,
     val id: String? = null,
-    val target_id: String? = null
+    val target_id: String? = null,
 )
 
 @Serializable
 data class AisEmbeddedPayload(
     val items: List<AisEmbeddedItem>? = null,
     val links: List<AisEmbeddedLink>? = null,
-    val categories: List<AisEmbeddedItem>? = null
+    val categories: List<AisEmbeddedItem>? = null,
 )
 
 @Serializable
 data class AisEmbeddedResponse(
     val _embedded: AisEmbeddedPayload? = null,
     val item_id: String? = null,
-    val id: String? = null
+    val id: String? = null,
 )
 
 @Serializable
 data class AisItemEmbeddedMap(
-    val _embedded: Map<String, JsonElement>? = null
+    val _embedded: Map<String, JsonElement>? = null,
 )
 
 /**
@@ -82,21 +82,49 @@ data class AisItemEmbeddedMap(
  * implements — was removed in U-22 rather than wired anywhere.
  */
 interface AisOperations {
-    suspend fun copyCategory(folderId: String, targetFolderId: String): String
-    suspend fun createFolder(parentId: String, name: String, folderType: Int = -1): String
+    suspend fun copyCategory(
+        folderId: String,
+        targetFolderId: String,
+    ): String
+
+    suspend fun createFolder(
+        parentId: String,
+        name: String,
+        folderType: Int = -1,
+    ): String
+
     suspend fun deleteFolder(folderId: String): Boolean
+
+    suspend fun purgeDescendents(folderId: String): Boolean
+
     suspend fun deleteItem(itemId: String): Boolean
 
     /** Create a link inside [destFolderId]; returns the new link's item id. */
-    suspend fun createLink(destFolderId: String, linkedId: String, type: Int, invType: Int, name: String, desc: String): String
+    suspend fun createLink(
+        destFolderId: String,
+        linkedId: String,
+        type: Int,
+        invType: Int,
+        name: String,
+        desc: String,
+    ): String
 
     /** PATCH an item with a partial-updates map (LLSD values); true on a 2xx answer. */
-    suspend fun updateItem(itemId: String, updates: Map<String, Any?>): Boolean
+    suspend fun updateItem(
+        itemId: String,
+        updates: Map<String, Any?>,
+    ): Boolean
 
     /** PATCH a category with a partial-updates map (LLSD values); true on a 2xx answer. */
-    suspend fun updateCategory(categoryId: String, updates: Map<String, Any?>): Boolean
+    suspend fun updateCategory(
+        categoryId: String,
+        updates: Map<String, Any?>,
+    ): Boolean
 
-    suspend fun postInventory(folderId: String, jsonPayload: String): String
+    suspend fun postInventory(
+        folderId: String,
+        jsonPayload: String,
+    ): String
 }
 
 interface AisTransport {
@@ -104,35 +132,40 @@ interface AisTransport {
         method: String,
         url: String,
         body: String? = null,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
     ): AisHttpResponse
 }
 
 data class AisHttpResponse(
     val statusCode: Int,
-    val body: String
+    val body: String,
 )
 
 class OkHttpAisTransport(
-    private val httpClient: (method: String, url: String, body: String?, headers: Map<String, String>) -> AisHttpResponse
+    private val httpClient: (
+        method: String,
+        url: String,
+        body: String?,
+        headers: Map<String, String>,
+    ) -> AisHttpResponse,
 ) : AisTransport {
     override suspend fun execute(
         method: String,
         url: String,
         body: String?,
-        headers: Map<String, String>
+        headers: Map<String, String>,
     ): AisHttpResponse {
         val response = httpClient(method, url, body, headers)
         if (response.statusCode == 405 || response.statusCode == 501) {
             throw AisCapabilityUnavailableException(
                 response.statusCode,
-                "WebDAV verb $method unavailable or blocked by grid endpoint: HTTP ${response.statusCode}"
+                "WebDAV verb $method unavailable or blocked by grid endpoint: HTTP ${response.statusCode}",
             )
         }
         if (response.statusCode !in 200..299) {
             throw AisHttpException(
                 response.statusCode,
-                "AIS HTTP $method request failed with status code ${response.statusCode}"
+                "AIS HTTP $method request failed with status code ${response.statusCode}",
             )
         }
         return response
@@ -151,39 +184,44 @@ class OkHttpAisTransport(
  * treats as "no AIS3 path here". The viewer's AIS timeout is
  * 180 s (llaisapi.cpp's HTTP_TIMEOUT); every call uses it.
  */
-class HttpAisTransport(private val http: app.linkpoint.core.net.Http) : AisTransport {
+class HttpAisTransport(
+    private val http: app.linkpoint.core.net.Http,
+) : AisTransport {
     override suspend fun execute(
         method: String,
         url: String,
         body: String?,
-        headers: Map<String, String>
+        headers: Map<String, String>,
     ): AisHttpResponse {
         val contentType = headers["Content-Type"]
         val sentHeaders = if (body != null && contentType != null) headers - "Content-Type" else headers
-        val response = try {
-            http.request(
-                method, url,
-                body?.encodeToByteArray(),
-                if (body != null) contentType ?: "application/llsd+xml" else null,
-                sentHeaders, 180_000
-            )
-        } catch (e: UnsupportedOperationException) {
-            throw AisCapabilityUnavailableException(
-                501,
-                "HTTP verb $method is unavailable on this platform: ${e.message}",
-                e
-            )
-        }
+        val response =
+            try {
+                http.request(
+                    method,
+                    url,
+                    body?.encodeToByteArray(),
+                    if (body != null) contentType ?: "application/llsd+xml" else null,
+                    sentHeaders,
+                    180_000,
+                )
+            } catch (e: UnsupportedOperationException) {
+                throw AisCapabilityUnavailableException(
+                    501,
+                    "HTTP verb $method is unavailable on this platform: ${e.message}",
+                    e,
+                )
+            }
         if (response.status == 405 || response.status == 501) {
             throw AisCapabilityUnavailableException(
                 response.status,
-                "WebDAV verb $method unavailable or blocked by grid endpoint: HTTP ${response.status}"
+                "WebDAV verb $method unavailable or blocked by grid endpoint: HTTP ${response.status}",
             )
         }
         if (response.status !in 200..299) {
             throw AisHttpException(
                 response.status,
-                "AIS HTTP $method request failed with status code ${response.status}"
+                "AIS HTTP $method request failed with status code ${response.status}",
             )
         }
         return AisHttpResponse(response.status, response.body.decodeToString())
@@ -192,13 +230,13 @@ class HttpAisTransport(private val http: app.linkpoint.core.net.Http) : AisTrans
 
 class AisClient(
     private val transport: AisTransport,
-    private val capabilityUrl: String
+    private val capabilityUrl: String,
 ) : AisOperations {
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
+    private val json =
+        Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+        }
 
     /**
      * COPY a category into [targetFolderId]. The Destination
@@ -207,14 +245,18 @@ class AisClient(
      * not a URL), and the request URL carries a fresh `?tid=`,
      * like every AIS3 create-shaped call.
      */
-    override suspend fun copyCategory(folderId: String, targetFolderId: String): String {
+    override suspend fun copyCategory(
+        folderId: String,
+        targetFolderId: String,
+    ): String {
         val validFolderId = Uuid.fromString(folderId).toString()
         val validTargetFolderId = Uuid.fromString(targetFolderId).toString()
-        val response = transport.execute(
-            method = "COPY",
-            url = "$capabilityUrl/category/$validFolderId?tid=${Uuid.random()}",
-            headers = mapOf("Destination" to validTargetFolderId)
-        )
+        val response =
+            transport.execute(
+                method = "COPY",
+                url = "$capabilityUrl/category/$validFolderId?tid=${Uuid.random()}",
+                headers = mapOf("Destination" to validTargetFolderId),
+            )
         return extractLlsdCreatedId(response.body, "_created_categories") ?: validFolderId
     }
 
@@ -226,26 +268,33 @@ class AisClient(
      * A 2xx answer without a created id is a failure, mirroring
      * the viewer's at-least-once null-id completion callback.
      */
-    override suspend fun createFolder(parentId: String, name: String, folderType: Int): String {
+    override suspend fun createFolder(
+        parentId: String,
+        name: String,
+        folderType: Int,
+    ): String {
         val validParentUuid = Uuid.fromString(parentId)
-        val body = Llsd.toXml(
-            mapOf(
-                "categories" to listOf(
-                    mapOf(
-                        "category_id" to Uuid.ZERO,
-                        "parent_id" to validParentUuid,
-                        "type_default" to folderType,
-                        "name" to name,
-                    )
-                )
+        val body =
+            Llsd.toXml(
+                mapOf(
+                    "categories" to
+                        listOf(
+                            mapOf(
+                                "category_id" to Uuid.ZERO,
+                                "parent_id" to validParentUuid,
+                                "type_default" to folderType,
+                                "name" to name,
+                            ),
+                        ),
+                ),
             )
-        )
-        val response = transport.execute(
-            method = "POST",
-            url = "$capabilityUrl/category/$validParentUuid?tid=${Uuid.random()}",
-            body = body,
-            headers = mapOf("Content-Type" to "application/llsd+xml", "Accept" to "application/llsd+xml")
-        )
+        val response =
+            transport.execute(
+                method = "POST",
+                url = "$capabilityUrl/category/$validParentUuid?tid=${Uuid.random()}",
+                body = body,
+                headers = mapOf("Content-Type" to "application/llsd+xml", "Accept" to "application/llsd+xml"),
+            )
         return extractLlsdCreatedId(response.body, "_created_categories")
             ?: throw AisHttpException(response.statusCode, "AIS3 folder creation returned no category id")
     }
@@ -253,13 +302,35 @@ class AisClient(
     override suspend fun deleteFolder(folderId: String): Boolean {
         val validFolderId = Uuid.fromString(folderId).toString()
         try {
-            val response = transport.execute(
-                method = "DELETE",
-                url = "$capabilityUrl/category/$validFolderId"
-            )
+            val response =
+                transport.execute(
+                    method = "DELETE",
+                    url = "$capabilityUrl/category/$validFolderId",
+                )
             return response.statusCode in 200..299
         } catch (e: AisHttpException) {
-            if (e.statusCode == 410) throw AisAlreadyGoneException("Category $validFolderId is already gone on the service", e)
+            if (e.statusCode ==
+                410
+            ) {
+                throw AisAlreadyGoneException("Category $validFolderId is already gone on the service", e)
+            }
+            throw e
+        }
+    }
+
+    override suspend fun purgeDescendents(folderId: String): Boolean {
+        val validFolderId = Uuid.fromString(folderId).toString()
+        try {
+            val response =
+                transport.execute(
+                    method = "DELETE",
+                    url = "$capabilityUrl/category/$validFolderId/children",
+                )
+            return response.statusCode in 200..299
+        } catch (e: AisHttpException) {
+            if (e.statusCode == 410) {
+                throw AisAlreadyGoneException("Category $validFolderId children are already gone on the service", e)
+            }
             throw e
         }
     }
@@ -267,13 +338,18 @@ class AisClient(
     override suspend fun deleteItem(itemId: String): Boolean {
         val validItemId = Uuid.fromString(itemId).toString()
         try {
-            val response = transport.execute(
-                method = "DELETE",
-                url = "$capabilityUrl/item/$validItemId"
-            )
+            val response =
+                transport.execute(
+                    method = "DELETE",
+                    url = "$capabilityUrl/item/$validItemId",
+                )
             return response.statusCode in 200..299
         } catch (e: AisHttpException) {
-            if (e.statusCode == 410) throw AisAlreadyGoneException("Item $validItemId is already gone on the service", e)
+            if (e.statusCode ==
+                410
+            ) {
+                throw AisAlreadyGoneException("Item $validItemId is already gone on the service", e)
+            }
             throw e
         }
     }
@@ -287,51 +363,69 @@ class AisClient(
      * viewer's completion rule); a 2xx answer with neither is a
      * failure, as with folder creation.
      */
-    override suspend fun createLink(destFolderId: String, linkedId: String, type: Int, invType: Int, name: String, desc: String): String {
+    override suspend fun createLink(
+        destFolderId: String,
+        linkedId: String,
+        type: Int,
+        invType: Int,
+        name: String,
+        desc: String,
+    ): String {
         val validDestFolderId = Uuid.fromString(destFolderId).toString()
         val validLinkedUuid = Uuid.fromString(linkedId)
-        val body = Llsd.toXml(
-            mapOf(
-                "links" to listOf(
-                    mapOf(
-                        "linked_id" to validLinkedUuid,
-                        "type" to type,
-                        "inv_type" to invType,
-                        "name" to name,
-                        "desc" to desc,
-                    )
-                )
+        val body =
+            Llsd.toXml(
+                mapOf(
+                    "links" to
+                        listOf(
+                            mapOf(
+                                "linked_id" to validLinkedUuid,
+                                "type" to type,
+                                "inv_type" to invType,
+                                "name" to name,
+                                "desc" to desc,
+                            ),
+                        ),
+                ),
             )
-        )
-        val response = transport.execute(
-            method = "POST",
-            url = "$capabilityUrl/category/$validDestFolderId?tid=${Uuid.random()}",
-            body = body,
-            headers = mapOf("Content-Type" to "application/llsd+xml", "Accept" to "application/llsd+xml")
-        )
+        val response =
+            transport.execute(
+                method = "POST",
+                url = "$capabilityUrl/category/$validDestFolderId?tid=${Uuid.random()}",
+                body = body,
+                headers = mapOf("Content-Type" to "application/llsd+xml", "Accept" to "application/llsd+xml"),
+            )
         return extractLlsdCreatedId(response.body, "_created_items")
             ?: throw AisHttpException(response.statusCode, "AIS3 link creation returned no item id")
     }
 
-    override suspend fun updateItem(itemId: String, updates: Map<String, Any?>): Boolean {
+    override suspend fun updateItem(
+        itemId: String,
+        updates: Map<String, Any?>,
+    ): Boolean {
         val validItemId = Uuid.fromString(itemId).toString()
-        val response = transport.execute(
-            method = "PATCH",
-            url = "$capabilityUrl/item/$validItemId",
-            body = Llsd.toXml(updates),
-            headers = mapOf("Content-Type" to "application/llsd+xml", "Accept" to "application/llsd+xml")
-        )
+        val response =
+            transport.execute(
+                method = "PATCH",
+                url = "$capabilityUrl/item/$validItemId",
+                body = Llsd.toXml(updates),
+                headers = mapOf("Content-Type" to "application/llsd+xml", "Accept" to "application/llsd+xml"),
+            )
         return response.statusCode in 200..299
     }
 
-    override suspend fun updateCategory(categoryId: String, updates: Map<String, Any?>): Boolean {
+    override suspend fun updateCategory(
+        categoryId: String,
+        updates: Map<String, Any?>,
+    ): Boolean {
         val validCategoryId = Uuid.fromString(categoryId).toString()
-        val response = transport.execute(
-            method = "PATCH",
-            url = "$capabilityUrl/category/$validCategoryId",
-            body = Llsd.toXml(updates),
-            headers = mapOf("Content-Type" to "application/llsd+xml", "Accept" to "application/llsd+xml")
-        )
+        val response =
+            transport.execute(
+                method = "PATCH",
+                url = "$capabilityUrl/category/$validCategoryId",
+                body = Llsd.toXml(updates),
+                headers = mapOf("Content-Type" to "application/llsd+xml", "Accept" to "application/llsd+xml"),
+            )
         return response.statusCode in 200..299
     }
 
@@ -342,18 +436,22 @@ class AisClient(
      * LibreMetaverse reads created objects from there). Null when
      * the body is not LLSD or carries no id.
      */
-    private fun extractLlsdCreatedId(responseBody: String, metaKey: String): String? {
+    private fun extractLlsdCreatedId(
+        responseBody: String,
+        metaKey: String,
+    ): String? {
         if (responseBody.isBlank()) return null
         val root = runCatching { Llsd.parseXml(responseBody) }.getOrNull().asLlsdMap() ?: return null
         root[metaKey].asLlsdList()?.firstOrNull()?.let { return it.toString() }
         val embedded = root["_embedded"].asLlsdMap() ?: return null
         for (key in listOf("items", "links", "categories")) {
             val entries = embedded[key]
-            val first = when (entries) {
-                is List<*> -> entries.firstOrNull()
-                is Map<*, *> -> entries.values.firstOrNull()
-                else -> null
-            }
+            val first =
+                when (entries) {
+                    is List<*> -> entries.firstOrNull()
+                    is Map<*, *> -> entries.values.firstOrNull()
+                    else -> null
+                }
             val m = first.asLlsdMap() ?: continue
             (m["item_id"] as? Uuid)?.let { return it.toString() }
             (m["category_id"] as? Uuid)?.let { return it.toString() }
@@ -361,14 +459,18 @@ class AisClient(
         return null
     }
 
-    override suspend fun postInventory(folderId: String, jsonPayload: String): String {
+    override suspend fun postInventory(
+        folderId: String,
+        jsonPayload: String,
+    ): String {
         val validFolderId = Uuid.fromString(folderId).toString()
-        val response = transport.execute(
-            method = "POST",
-            url = "$capabilityUrl/category/$validFolderId",
-            body = jsonPayload,
-            headers = mapOf("Content-Type" to "application/json")
-        )
+        val response =
+            transport.execute(
+                method = "POST",
+                url = "$capabilityUrl/category/$validFolderId",
+                body = jsonPayload,
+                headers = mapOf("Content-Type" to "application/json"),
+            )
         return extractIdFromResponse(response.body, validFolderId)
     }
 
@@ -381,7 +483,10 @@ class AisClient(
         }
     }
 
-    private fun extractIdFromResponse(responseBody: String, fallbackId: String): String {
+    private fun extractIdFromResponse(
+        responseBody: String,
+        fallbackId: String,
+    ): String {
         if (responseBody.isBlank()) return fallbackId
         val decoded = parseEmbeddedPayload(responseBody)
         decoded.item_id?.let { return it }
@@ -410,9 +515,10 @@ class AisClient(
                     if (element is kotlinx.serialization.json.JsonArray) {
                         for (item in element) {
                             val obj = item.jsonObject
-                            val idVal = obj["item_id"]?.jsonPrimitive?.content
-                                ?: obj["id"]?.jsonPrimitive?.content
-                                ?: obj["asset_id"]?.jsonPrimitive?.content
+                            val idVal =
+                                obj["item_id"]?.jsonPrimitive?.content
+                                    ?: obj["id"]?.jsonPrimitive?.content
+                                    ?: obj["asset_id"]?.jsonPrimitive?.content
                             if (idVal != null && idVal.isNotEmpty()) return idVal
                         }
                     }

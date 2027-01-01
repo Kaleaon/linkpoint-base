@@ -8,7 +8,6 @@ import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.im.ScriptPermission
 import app.linkpoint.core.im.toRawBytes
 import app.linkpoint.core.llsd.Llsd
-import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.GroupNoticeAttachment
 import app.linkpoint.core.model.InventoryFolder
@@ -16,14 +15,8 @@ import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteEntry
 import app.linkpoint.core.mute.MuteType
-import app.linkpoint.core.net.Circuit
-import app.linkpoint.core.net.Endpoint
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Msg
-import app.linkpoint.core.net.PacketCodec
-import app.linkpoint.core.net.PacketFlags
-import app.linkpoint.core.net.ReceivedDatagram
-import app.linkpoint.core.net.UdpSocket
 import app.linkpoint.core.net.WireReader
 import app.linkpoint.core.net.WireWriter
 import kotlinx.coroutines.CoroutineScope
@@ -59,61 +52,6 @@ class OfferSessionTest {
     private val item = Uuid(4000L, 1L)
     private val task = Uuid(5000L, 1L)
 
-    private class ScriptedSocket : UdpSocket {
-        override val localPort = 54321
-        override val remoteHost = "127.0.0.1"
-        override val remotePort = 9000
-        val sent = CopyOnWriteArrayList<ByteArray>()
-        private val queue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
-
-        @Volatile private var closed = false
-
-        fun enqueue(bytes: ByteArray) = queue.add(bytes)
-
-        override fun connect(
-            host: String,
-            port: Int,
-        ) = Unit
-
-        override fun send(bytes: ByteArray): Boolean {
-            if (closed) return false
-            sent.add(bytes.copyOf())
-            return true
-        }
-
-        override fun receive(buffer: ByteArray): ReceivedDatagram? {
-            if (closed) return null
-            val next =
-                queue.poll() ?: run {
-                    Thread.sleep(2)
-                    return null
-                }
-            next.copyInto(buffer, endIndex = minOf(next.size, buffer.size))
-            return ReceivedDatagram(minOf(next.size, buffer.size), remoteHost, remotePort)
-        }
-
-        override fun close() {
-            closed = true
-        }
-    }
-
-    private fun await(
-        what: String,
-        cond: () -> Boolean,
-    ) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!cond()) {
-            assertTrue("timed out waiting for $what", System.currentTimeMillis() < deadline)
-            Thread.sleep(10)
-        }
-    }
-
-    private fun packet(
-        seq: Int,
-        id: Int,
-        body: ByteArray,
-    ) = PacketCodec.encode(seq, PacketFlags.RELIABLE, id, body)
-
     private val callingCards = Uuid(1000L, 4L)
 
     private fun skeleton() =
@@ -126,74 +64,46 @@ class OfferSessionTest {
 
     private fun emptyFetchXml(): ByteArray = Llsd.toXml(mapOf("folders" to emptyList<Any>())).encodeToByteArray()
 
-    private fun newSession(
-        scope: CoroutineScope,
-        socket: ScriptedSocket,
+    private fun testHttp(
         extraCaps: Map<String, Any?> =
             mapOf(
                 "AcceptFriendship" to "http://test/accept-friend",
                 "DeclineFriendship" to "http://test/decline-friend",
             ),
         capHandler: ((String, String) -> HttpResponse)? = null,
-    ): Pair<ViewerSession, FakeHttp> {
+    ): FakeHttp {
         val caps =
             mapOf<String, Any?>(
                 "FetchInventoryDescendents2" to "http://test/fetch",
                 "AcceptGroupInvite" to "http://test/accept-group",
                 "DeclineGroupInvite" to "http://test/decline-group",
             ) + extraCaps
-        val http =
-            FakeHttp { url, body ->
-                when (url) {
-                    "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
-                    "http://test/fetch" -> HttpResponse(200, emptyFetchXml())
-                    "http://test/accept-group", "http://test/decline-group",
-                    "http://test/accept-friend", "http://test/decline-friend",
-                    ->
-                        capHandler?.invoke(url, body)
-                            ?: HttpResponse(200, Llsd.toXml(mapOf("success" to true)).encodeToByteArray())
-                    else -> HttpResponse(200, ByteArray(0))
-                }
+        return FakeHttp { url, body ->
+            when (url) {
+                "http://test/seed" -> HttpResponse(200, Llsd.toXml(caps).encodeToByteArray())
+                "http://test/fetch" -> HttpResponse(200, emptyFetchXml())
+                "http://test/accept-group", "http://test/decline-group",
+                "http://test/accept-friend", "http://test/decline-friend",
+                ->
+                    capHandler?.invoke(url, body)
+                        ?: HttpResponse(200, Llsd.toXml(mapOf("success" to true)).encodeToByteArray())
+                else -> HttpResponse(200, ByteArray(0))
             }
-        val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
-        return ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit }) to http
+        }
     }
 
-    private suspend fun connect(
+    private suspend fun connectAndAwaitCaps(
         session: ViewerSession,
         socket: ScriptedSocket,
     ) {
-        socket.enqueue(
-            packet(
-                1,
-                Msg.AgentMovementComplete,
-                WireWriter()
-                    .uuid(agent)
-                    .uuid(sessionId)
-                    .vec3(128f, 128f, 30f)
-                    .vec3(0f, 1f, 0f)
-                    .u64(0L)
-                    .toByteArray(),
-            ),
-        )
-        session.connect(
-            LoginResult(
-                agentId = agent.toString(),
-                sessionId = sessionId.toString(),
-                secureSessionId = sessionId.toString(),
-                circuitCode = 4242,
-                simIp = "127.0.0.1",
-                simPort = 9000,
+        connect(
+            session,
+            socket,
+            agent,
+            sessionId,
+            ConnectOptions(
                 seedCapability = "http://test/seed",
-                firstName = "Linkpoint",
-                lastName = "Tester",
-                regionX = 0,
-                regionY = 0,
-                message = "",
-                buddies = emptyList(),
-                inventoryRootId = root.toString(),
-                mfaHash = null,
-                raw = emptyMap(),
+                inventoryRootId = root,
                 inventorySkeleton = skeleton(),
             ),
         )
@@ -239,7 +149,7 @@ class OfferSessionTest {
 
     /** Every ImprovedInstantMessage the session has sent, decoded. */
     private fun sentIms(socket: ScriptedSocket): List<SentIm> =
-        socket.sent.map { PacketCodec.decode(it) }.filter { it.messageId == Msg.ImprovedInstantMessage }.map { p ->
+        sentPackets(socket, Msg.ImprovedInstantMessage).map { p ->
             val r = WireReader(p.body)
             r.uuid()
             r.uuid()
@@ -258,19 +168,15 @@ class OfferSessionTest {
             SentIm(to, dialog, transaction, fromName, text, bucket)
         }
 
-    private fun sentPackets(
-        socket: ScriptedSocket,
-        id: Int,
-    ) = socket.sent.map { PacketCodec.decode(it) }.filter { it.messageId == id }
-
     // ---- inventory offers -------------------------------------------------
 
     @Test fun agentInventoryOfferAcceptFilesIntoTypeFolderAndDeclineIsEmpty() =
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, http) = newSession(scope, socket)
-            connect(session, socket)
+            val http = testHttp()
+            val session = newSession(scope, socket, http)
+            connectAndAwaitCaps(session, socket)
             val transaction = Uuid(6000L, 1L)
 
             socket.enqueue(
@@ -339,8 +245,8 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) = newSession(scope, socket)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp())
+            connectAndAwaitCaps(session, socket)
             val transaction = Uuid(6000L, 3L)
 
             socket.enqueue(
@@ -375,8 +281,8 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) = newSession(scope, socket)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp())
+            connectAndAwaitCaps(session, socket)
 
             socket.enqueue(
                 packet(
@@ -398,8 +304,8 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) = newSession(scope, socket)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp())
+            connectAndAwaitCaps(session, socket)
             val transaction = Uuid(6000L, 5L)
             val role = Uuid(6000L, 6L)
             val bucket = byteArrayOf(0, 0, 0, 50) + role.toRawBytes()
@@ -461,8 +367,9 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, http) = newSession(scope, socket)
-            connect(session, socket)
+            val http = testHttp()
+            val session = newSession(scope, socket, http)
+            connectAndAwaitCaps(session, socket)
             val bucket = byteArrayOf(0, 0, 0, 0) + Uuid(6000L, 7L).toRawBytes()
 
             // Stored while offline: no transaction id, the Offline byte set.
@@ -519,8 +426,9 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, http) = newSession(scope, socket)
-            connect(session, socket)
+            val http = testHttp()
+            val session = newSession(scope, socket, http)
+            connectAndAwaitCaps(session, socket)
             val txAccept = Uuid(6100L, 1L)
             val txDecline = Uuid(6100L, 2L)
 
@@ -583,8 +491,9 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, http) = newSession(scope, socket)
-            connect(session, socket)
+            val http = testHttp()
+            val session = newSession(scope, socket, http)
+            connectAndAwaitCaps(session, socket)
             val senderOne = Uuid(6200L, 1L)
             val senderTwo = Uuid(6200L, 2L)
 
@@ -648,15 +557,15 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) =
+            val session =
                 newSession(
                     scope,
                     socket,
-                    extraCaps = mapOf("AcceptFriendship" to "http://test/accept-friend"),
+                    testHttp(extraCaps = mapOf("AcceptFriendship" to "http://test/accept-friend")),
                 )
             val notices = CopyOnWriteArrayList<ViewerNotice>()
             scope.launch(start = CoroutineStart.UNDISPATCHED) { session.notices.collect { notices += it } }
-            connect(session, socket)
+            connectAndAwaitCaps(session, socket)
             val senderOne = Uuid(6300L, 1L)
             val senderTwo = Uuid(6300L, 2L)
 
@@ -704,18 +613,22 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) =
-                newSession(scope, socket) { url, _ ->
-                    when (url) {
-                        "http://test/accept-friend" ->
-                            HttpResponse(200, Llsd.toXml(mapOf("success" to false)).encodeToByteArray())
-                        "http://test/decline-friend" -> error("network down")
-                        else -> HttpResponse(200, ByteArray(0))
-                    }
-                }
+            val session =
+                newSession(
+                    scope,
+                    socket,
+                    testHttp { url, _ ->
+                        when (url) {
+                            "http://test/accept-friend" ->
+                                HttpResponse(200, Llsd.toXml(mapOf("success" to false)).encodeToByteArray())
+                            "http://test/decline-friend" -> error("network down")
+                            else -> HttpResponse(200, ByteArray(0))
+                        }
+                    },
+                )
             val notices = CopyOnWriteArrayList<ViewerNotice>()
             scope.launch(start = CoroutineStart.UNDISPATCHED) { session.notices.collect { notices += it } }
-            connect(session, socket)
+            connectAndAwaitCaps(session, socket)
             val senderOne = Uuid(6300L, 3L)
             val senderTwo = Uuid(6300L, 4L)
 
@@ -769,8 +682,8 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) = newSession(scope, socket)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp())
+            connectAndAwaitCaps(session, socket)
             val objectId = Uuid(7000L, 1L)
             val owner = Uuid(7000L, 2L)
 
@@ -839,8 +752,8 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) = newSession(scope, socket)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp())
+            connectAndAwaitCaps(session, socket)
             val questions = ScriptPermission.TRIGGER_ANIMATION or ScriptPermission.TELEPORT
 
             fun questionPacket(seq: Int) =
@@ -906,8 +819,8 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) = newSession(scope, socket)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp())
+            connectAndAwaitCaps(session, socket)
             val objectId = Uuid(8000L, 1L)
 
             val body =
@@ -972,8 +885,8 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) = newSession(scope, socket)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp())
+            connectAndAwaitCaps(session, socket)
             val objectId = Uuid(8000L, 10L)
 
             fun loadUrlPacket(
@@ -1085,8 +998,8 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) = newSession(scope, socket)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp())
+            connectAndAwaitCaps(session, socket)
             val lureId = Uuid(9000L, 1L)
 
             socket.enqueue(
@@ -1118,8 +1031,8 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) = newSession(scope, socket)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp())
+            connectAndAwaitCaps(session, socket)
             val notice =
                 GroupNotice(
                     Uuid(9000L, 2L),
@@ -1153,8 +1066,8 @@ class OfferSessionTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
-            val (session, _) = newSession(scope, socket)
-            connect(session, socket)
+            val session = newSession(scope, socket, testHttp())
+            connectAndAwaitCaps(session, socket)
             session.muteStore.replaceAll(
                 listOf(
                     MuteEntry(MuteType.RESIDENT, offerer, "Giver Resident", 0),
