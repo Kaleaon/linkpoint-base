@@ -6,17 +6,10 @@ import app.linkpoint.core.im.directConversationId
 import app.linkpoint.core.input.GameControlGate
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdMap
-import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.net.Caps
-import app.linkpoint.core.net.Circuit
-import app.linkpoint.core.net.Endpoint
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Msg
-import app.linkpoint.core.net.PacketCodec
-import app.linkpoint.core.net.PacketFlags
-import app.linkpoint.core.net.ReceivedDatagram
-import app.linkpoint.core.net.UdpSocket
 import app.linkpoint.core.net.WireWriter
 import app.linkpoint.core.voice.VoiceAvailability
 import app.linkpoint.core.voice.VoiceController
@@ -31,7 +24,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -40,189 +32,70 @@ import java.util.concurrent.atomic.AtomicLong
  * Regression and concurrency tests for shared SimulatorFeatures resolution
  * and bounded-parallel startup HTTP loops in [ViewerSession].
  */
-private class ScriptedSocket : UdpSocket {
-    override val localPort = 54321
-    override val remoteHost = "127.0.0.1"
-    override val remotePort = 9000
-    val sent = CopyOnWriteArrayList<ByteArray>()
-    private val queue = ConcurrentLinkedQueue<ByteArray>()
-
-    @Volatile private var closed = false
-
-    fun enqueue(bytes: ByteArray) = queue.add(bytes)
-
-    override fun connect(
-        host: String,
-        port: Int,
-    ) = Unit
-
-    override fun send(bytes: ByteArray): Boolean {
-        if (closed) return false
-        sent.add(bytes.copyOf())
-        return true
-    }
-
-    override fun receive(buffer: ByteArray): ReceivedDatagram? {
-        val next = if (closed) null else queue.poll()
-        return if (next == null) {
-            if (!closed) Thread.sleep(2)
-            null
-        } else {
-            val len = minOf(next.size, buffer.size)
-            next.copyInto(buffer, endIndex = len)
-            ReceivedDatagram(len, remoteHost, remotePort)
-        }
-    }
-
-    override fun close() {
-        closed = true
-    }
-}
-
-private class SuspendingCountingHttp(
-    private val handler: suspend (method: String, url: String, body: String) -> HttpResponse,
-) : Http {
-    val getUrls = CopyOnWriteArrayList<String>()
-    val postUrls = CopyOnWriteArrayList<String>()
-
-    override suspend fun get(
-        url: String,
-        headers: Map<String, String>,
-        timeoutMs: Int,
-    ): HttpResponse {
-        getUrls += url
-        return handler("GET", url, "")
-    }
-
-    override suspend fun post(
-        url: String,
-        body: ByteArray,
-        contentType: String,
-        headers: Map<String, String>,
-        timeoutMs: Int,
-    ): HttpResponse {
-        postUrls += url
-        return handler("POST", url, body.decodeToString())
-    }
-}
-
-private fun await(
-    what: String,
-    timeoutMs: Long = 10_000,
-    cond: () -> Boolean,
-) {
-    val deadline = System.currentTimeMillis() + timeoutMs
-    while (!cond()) {
-        assertTrue("timed out waiting for $what", System.currentTimeMillis() < deadline)
-        Thread.sleep(10)
-    }
-}
-
-private fun packet(
-    seq: Int,
-    id: Int,
-    body: ByteArray,
-) = PacketCodec.encode(seq, PacketFlags.RELIABLE, id, body)
-
-private fun sentPackets(
-    socket: ScriptedSocket,
-    id: Int,
-) = socket.sent.map { PacketCodec.decode(it) }.filter { it.messageId == id }
-
-private fun newSession(
-    scope: CoroutineScope,
-    socket: ScriptedSocket,
-    http: Http,
-    clock: () -> Long = { System.currentTimeMillis() },
-): ViewerSession {
-    val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
-    return ViewerSession(http, scope, circuitFactory = { _, _, _ -> circuit }, clock = clock)
-}
-
-private fun displayNamesXml(ids: List<Uuid>): ByteArray {
-    val agents =
-        ids.joinToString("") { id ->
-            """
-            <map>
-            <key>username</key><string>user.${id.leastSignificantBits}</string>
-            <key>display_name</key><string>Display ${id.leastSignificantBits}</string>
-            <key>legacy_first_name</key><string>First${id.leastSignificantBits}</string>
-            <key>legacy_last_name</key><string>Last</string>
-            <key>id</key><uuid>$id</uuid>
-            <key>is_display_name_default</key><boolean>false</boolean>
-            </map>
-            """.trimIndent()
-        }
-    return "<llsd><map><key>agents</key><array>$agents</array></map></llsd>".encodeToByteArray()
-}
-
-private fun idsFromUrl(url: String): List<Uuid> =
-    url
-        .substringAfter("?", "")
-        .split("&")
-        .filter { it.startsWith("ids=") }
-        .map { Uuid.parse(it.removePrefix("ids="))!! }
-
-private fun updateMax(
-    maxRef: AtomicInteger,
-    current: Int,
-) {
-    while (true) {
-        val prev = maxRef.get()
-        if (current <= prev) return
-        if (maxRef.compareAndSet(prev, current)) return
-    }
-}
-
 class StartupParallelismSessionTest {
     private val agent = Uuid(11L, 22L)
     private val sessionId = Uuid(33L, 44L)
 
-    private suspend fun connect(
-        session: ViewerSession,
-        socket: ScriptedSocket,
-        seed: String,
-        muteLoaded: Boolean = false,
-    ) {
-        var seq = 0
-        socket.enqueue(
-            packet(
-                ++seq,
-                Msg.AgentMovementComplete,
-                WireWriter()
-                    .uuid(agent)
-                    .uuid(sessionId)
-                    .vec3(128f, 128f, 30f)
-                    .vec3(0f, 1f, 0f)
-                    .u64(0L)
-                    .toByteArray(),
-            ),
-        )
-        if (muteLoaded) {
-            socket.enqueue(
-                packet(++seq, Msg.UseCachedMuteList, WireWriter().uuid(agent).toByteArray()),
-            )
+    private class SuspendingCountingHttp(
+        private val handler: suspend (method: String, url: String, body: String) -> HttpResponse,
+    ) : Http {
+        val getUrls = CopyOnWriteArrayList<String>()
+        val postUrls = CopyOnWriteArrayList<String>()
+
+        override suspend fun get(
+            url: String,
+            headers: Map<String, String>,
+            timeoutMs: Int,
+        ): HttpResponse {
+            getUrls += url
+            return handler("GET", url, "")
         }
-        session.connect(
-            LoginResult(
-                agentId = agent.toString(),
-                sessionId = sessionId.toString(),
-                secureSessionId = sessionId.toString(),
-                circuitCode = 4242,
-                simIp = "127.0.0.1",
-                simPort = 9000,
-                seedCapability = seed,
-                firstName = "Linkpoint",
-                lastName = "Tester",
-                regionX = 0,
-                regionY = 0,
-                message = "",
-                buddies = emptyList(),
-                inventoryRootId = null,
-                mfaHash = null,
-                raw = emptyMap(),
-            ),
-        )
+
+        override suspend fun post(
+            url: String,
+            body: ByteArray,
+            contentType: String,
+            headers: Map<String, String>,
+            timeoutMs: Int,
+        ): HttpResponse {
+            postUrls += url
+            return handler("POST", url, body.decodeToString())
+        }
+    }
+
+    private fun displayNamesXml(ids: List<Uuid>): ByteArray {
+        val agents =
+            ids.joinToString("") { id ->
+                """
+                <map>
+                <key>username</key><string>user.${id.leastSignificantBits}</string>
+                <key>display_name</key><string>Display ${id.leastSignificantBits}</string>
+                <key>legacy_first_name</key><string>First${id.leastSignificantBits}</string>
+                <key>legacy_last_name</key><string>Last</string>
+                <key>id</key><uuid>$id</uuid>
+                <key>is_display_name_default</key><boolean>false</boolean>
+                </map>
+                """.trimIndent()
+            }
+        return "<llsd><map><key>agents</key><array>$agents</array></map></llsd>".encodeToByteArray()
+    }
+
+    private fun idsFromUrl(url: String): List<Uuid> =
+        url
+            .substringAfter("?", "")
+            .split("&")
+            .filter { it.startsWith("ids=") }
+            .map { Uuid.parse(it.removePrefix("ids="))!! }
+
+    private fun updateMax(
+        maxRef: AtomicInteger,
+        current: Int,
+    ) {
+        while (true) {
+            val prev = maxRef.get()
+            if (current <= prev) return
+            if (maxRef.compareAndSet(prev, current)) return
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -266,7 +139,7 @@ class StartupParallelismSessionTest {
                     }
                 }
             val session = newSession(scope, socket, http)
-            connect(session, socket, seed = "http://seed")
+            connect(session, socket, agent, sessionId, ConnectOptions(seedCapability = "http://seed"))
 
             await("voice and game control gates settled") {
                 session.voice.availability.value == VoiceAvailability.WebRtc &&
@@ -312,7 +185,7 @@ class StartupParallelismSessionTest {
                     }
                 }
             val session = newSession(scope, socket, http)
-            connect(session, socket, seed = "http://seed")
+            connect(session, socket, agent, sessionId, ConnectOptions(seedCapability = "http://seed"))
 
             await("inline simulator features settled") {
                 session.voice.availability.value == VoiceAvailability.WebRtc &&
@@ -346,7 +219,7 @@ class StartupParallelismSessionTest {
                     }
                 }
             val session = newSession(scope, socket, http)
-            connect(session, socket, seed = "http://seed")
+            connect(session, socket, agent, sessionId, ConnectOptions(seedCapability = "http://seed"))
 
             await("caps arrived") { session.capabilities.value["EventQueueGet"] == "http://eq" }
             delay(150)
@@ -395,38 +268,6 @@ class StartupParallelismSessionTest {
     // 2. Bounded parallel fetchDisplayNames benchmark & partial failure
     // -------------------------------------------------------------------------
 
-    private fun boundedNamesHttp(
-        inFlight: AtomicInteger,
-        maxInFlight: AtomicInteger,
-        delayMs: Long,
-    ): SuspendingCountingHttp =
-        SuspendingCountingHttp { method, url, _ ->
-            when {
-                method == "POST" && url == "http://seed" ->
-                    HttpResponse(
-                        200,
-                        Llsd
-                            .toXml(mapOf("EventQueueGet" to "http://eq", "GetDisplayNames" to "http://names"))
-                            .encodeToByteArray(),
-                    )
-                url == "http://eq" -> {
-                    delay(50)
-                    HttpResponse(499, ByteArray(0))
-                }
-                url.startsWith("http://names") -> {
-                    val cur = inFlight.incrementAndGet()
-                    updateMax(maxInFlight, cur)
-                    try {
-                        delay(delayMs)
-                        HttpResponse(200, displayNamesXml(idsFromUrl(url)))
-                    } finally {
-                        inFlight.decrementAndGet()
-                    }
-                }
-                else -> HttpResponse(404, ByteArray(0))
-            }
-        }
-
     @Test fun fetchDisplayNamesRunsConcurrentlyBoundedAtFour() =
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -434,9 +275,39 @@ class StartupParallelismSessionTest {
             val inFlight = AtomicInteger(0)
             val maxInFlight = AtomicInteger(0)
             val delayMs = 150L
-            val http = boundedNamesHttp(inFlight, maxInFlight, delayMs)
+            val http =
+                SuspendingCountingHttp { method, url, _ ->
+                    when {
+                        method == "POST" && url == "http://seed" ->
+                            HttpResponse(
+                                200,
+                                Llsd
+                                    .toXml(
+                                        mapOf(
+                                            "EventQueueGet" to "http://eq",
+                                            "GetDisplayNames" to "http://names",
+                                        ),
+                                    ).encodeToByteArray(),
+                            )
+                        url == "http://eq" -> {
+                            delay(50)
+                            HttpResponse(499, ByteArray(0))
+                        }
+                        url.startsWith("http://names") -> {
+                            val cur = inFlight.incrementAndGet()
+                            updateMax(maxInFlight, cur)
+                            try {
+                                delay(delayMs)
+                                HttpResponse(200, displayNamesXml(idsFromUrl(url)))
+                            } finally {
+                                inFlight.decrementAndGet()
+                            }
+                        }
+                        else -> HttpResponse(404, ByteArray(0))
+                    }
+                }
             val session = newSession(scope, socket, http)
-            connect(session, socket, seed = "http://seed")
+            connect(session, socket, agent, sessionId, ConnectOptions(seedCapability = "http://seed"))
             await("GetDisplayNames cap arrived") { session.capabilities.value["GetDisplayNames"] == "http://names" }
 
             // 4 chunks (360 UUIDs) -> should finish in ~1 round-trip budget (150ms) instead of 4 * 150ms = 600ms.
@@ -453,8 +324,8 @@ class StartupParallelismSessionTest {
             )
             assertTrue(sentPackets(socket, Msg.UUIDNameRequest).isEmpty())
 
-            // 6 additional chunks (540 UUIDs): must never exceed 4 in-flight
-            // and must finish faster than sequential (900ms).
+            // 6 additional chunks (540 UUIDs) -> must never exceed 4 in-flight
+            // and finish faster than sequential (900ms).
             maxInFlight.set(0)
             val sixChunks = (1L..540L).map { Uuid(2000L, it) }
             val start6 = System.currentTimeMillis()
@@ -507,7 +378,7 @@ class StartupParallelismSessionTest {
                     }
                 }
             val session = newSession(scope, socket, http)
-            connect(session, socket, seed = "http://seed")
+            connect(session, socket, agent, sessionId, ConnectOptions(seedCapability = "http://seed"))
             await("GetDisplayNames cap arrived") { session.capabilities.value["GetDisplayNames"] == "http://names" }
 
             val resolved = session.resolveNames(ids)
@@ -556,7 +427,7 @@ class StartupParallelismSessionTest {
                 }
             val socket2 = ScriptedSocket()
             val session2 = newSession(scope, socket2, httpXml)
-            connect(session2, socket2, seed = "http://seed")
+            connect(session2, socket2, agent, sessionId, ConnectOptions(seedCapability = "http://seed"))
             await("GetDisplayNames cap arrived (2)") {
                 session2.capabilities.value["GetDisplayNames"] == "http://names"
             }
@@ -702,12 +573,22 @@ class StartupParallelismSessionTest {
                 }
 
             // Advancing clock skips 2.1s pacing sleep so concurrency is directly exercised.
-            val session = newSession(scope, socket, http, clock = { fakeClock.addAndGet(5_000L) })
-            connect(session, socket, seed = "http://seed", muteLoaded = true)
+            val session = newSession(scope, socket, http, SessionOptions(clock = { fakeClock.addAndGet(5_000L) }))
+            connect(
+                session,
+                socket,
+                agent,
+                sessionId,
+                ConnectOptions(
+                    seedCapability = "http://seed",
+                    preConnectPackets = listOf(useCachedMuteListPacket(agent)),
+                ),
+            )
 
             await("all 6 residents synced") {
                 residents.all {
-                    !session.chatHistoryStore.needsSync(it) && session.chatHistoryStore.rowsFor(it).size == 2
+                    !session.chatHistoryStore.needsSync(it) &&
+                        session.chatHistoryStore.rowsFor(it).size == 2
                 }
             }
 
@@ -780,8 +661,17 @@ class StartupParallelismSessionTest {
                     }
                 }
 
-            val session = newSession(scope, socket, http, clock = { fakeClock.addAndGet(5_000L) })
-            connect(session, socket, seed = "http://seed", muteLoaded = true)
+            val session = newSession(scope, socket, http, SessionOptions(clock = { fakeClock.addAndGet(5_000L) }))
+            connect(
+                session,
+                socket,
+                agent,
+                sessionId,
+                ConnectOptions(
+                    seedCapability = "http://seed",
+                    preConnectPackets = listOf(useCachedMuteListPacket(agent)),
+                ),
+            )
 
             await("4 residents in flight") { inFlight.get() == 4 }
             // Enqueue LogoutReply so logout() tears down immediately without waiting 5s.

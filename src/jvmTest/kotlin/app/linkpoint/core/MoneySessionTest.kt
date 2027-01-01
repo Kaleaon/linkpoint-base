@@ -1,16 +1,8 @@
 package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
-import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.money.MoneyTransactionType
-import app.linkpoint.core.net.Circuit
-import app.linkpoint.core.net.Endpoint
-import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Msg
-import app.linkpoint.core.net.PacketCodec
-import app.linkpoint.core.net.PacketFlags
-import app.linkpoint.core.net.ReceivedDatagram
-import app.linkpoint.core.net.UdpSocket
 import app.linkpoint.core.net.WireReader
 import app.linkpoint.core.net.WireWriter
 import kotlinx.coroutines.CoroutineScope
@@ -43,127 +35,6 @@ class MoneySessionTest {
     private val group = Uuid(77L, 88L)
     private val obj = Uuid(99L, 111L)
     private val tid = Uuid(123L, 456L)
-
-    /** A scripted [UdpSocket]: datagrams are queued by the test, sends are recorded. */
-    private class ScriptedSocket : UdpSocket {
-        override val localPort = 54321
-        override val remoteHost = "127.0.0.1"
-        override val remotePort = 9000
-        val sent = CopyOnWriteArrayList<ByteArray>()
-        private val queue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
-
-        @Volatile private var closed = false
-
-        fun enqueue(bytes: ByteArray) = queue.add(bytes)
-
-        override fun connect(
-            host: String,
-            port: Int,
-        ) = Unit
-
-        override fun send(bytes: ByteArray): Boolean {
-            if (closed) return false
-            sent.add(bytes.copyOf())
-            return true
-        }
-
-        override fun receive(buffer: ByteArray): ReceivedDatagram? {
-            if (closed) return null
-            val next =
-                queue.poll() ?: run {
-                    Thread.sleep(2)
-                    return null
-                }
-            next.copyInto(buffer, endIndex = minOf(next.size, buffer.size))
-            return ReceivedDatagram(minOf(next.size, buffer.size), remoteHost, remotePort)
-        }
-
-        override fun close() {
-            closed = true
-        }
-    }
-
-    private fun await(
-        what: String,
-        cond: () -> Boolean,
-    ) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!cond()) {
-            assertTrue("timed out waiting for $what", System.currentTimeMillis() < deadline)
-            Thread.sleep(10)
-        }
-    }
-
-    private fun packet(
-        seq: Int,
-        id: Int,
-        body: ByteArray,
-    ) = PacketCodec.encode(seq, PacketFlags.RELIABLE, id, body)
-
-    private fun sentPackets(
-        socket: ScriptedSocket,
-        id: Int,
-    ) = socket.sent.map { PacketCodec.decode(it) }.filter { it.messageId == id }
-
-    private suspend fun connect(
-        session: ViewerSession,
-        socket: ScriptedSocket,
-    ) {
-        socket.enqueue(
-            packet(
-                1,
-                Msg.AgentMovementComplete,
-                WireWriter()
-                    .uuid(agent)
-                    .uuid(sessionId)
-                    .vec3(128f, 128f, 30f)
-                    .vec3(0f, 1f, 0f)
-                    .u64(0L)
-                    .toByteArray(),
-            ),
-        )
-        session.connect(
-            LoginResult(
-                agentId = agent.toString(),
-                sessionId = sessionId.toString(),
-                secureSessionId = sessionId.toString(),
-                circuitCode = 4242,
-                simIp = "127.0.0.1",
-                simPort = 9000,
-                seedCapability = "",
-                firstName = "Linkpoint",
-                lastName = "Tester",
-                regionX = 0,
-                regionY = 0,
-                message = "",
-                buddies = emptyList(),
-                inventoryRootId = null,
-                mfaHash = null,
-                raw = emptyMap(),
-            ),
-        )
-        // The session asks for its balance on entering the region;
-        // that send is the "we are connected" signal for these tests.
-        await("connect-time balance request") { sentPackets(socket, Msg.MoneyBalanceRequest).isNotEmpty() }
-        socket.sent.clear()
-    }
-
-    private fun newSession(
-        scope: CoroutineScope,
-        socket: ScriptedSocket,
-    ): ViewerSession {
-        val circuit = Circuit(scope, Endpoint("127.0.0.1", 9000), socket)
-        return ViewerSession(
-            FakeHttp {
-                _,
-                _,
-                ->
-                HttpResponse(200, ByteArray(0))
-            },
-            scope,
-            circuitFactory = { _, _, _ -> circuit },
-        )
-    }
 
     /** The MoneyData fields of a sent transfer, read back in template order. */
     private data class SentTransfer(
@@ -229,7 +100,11 @@ class MoneySessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket)
-            connect(session, socket)
+            connect(session, socket, agent, sessionId)
+            // The session asks for its balance on entering the region;
+            // that send is the "we are connected" signal for these tests.
+            await("connect-time balance request") { sentPackets(socket, Msg.MoneyBalanceRequest).isNotEmpty() }
+            socket.sent.clear()
 
             session.payResident(friend, 250, "thanks")
             await("transfer sent") { sentPackets(socket, Msg.MoneyTransferRequest).isNotEmpty() }
@@ -250,7 +125,11 @@ class MoneySessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket)
-            connect(session, socket)
+            connect(session, socket, agent, sessionId)
+            // The session asks for its balance on entering the region;
+            // that send is the "we are connected" signal for these tests.
+            await("connect-time balance request") { sentPackets(socket, Msg.MoneyBalanceRequest).isNotEmpty() }
+            socket.sent.clear()
 
             assertThrows(IllegalArgumentException::class.java) { session.payResident(friend, 0) }
             assertThrows(IllegalArgumentException::class.java) { session.payResident(friend, -5) }
@@ -266,7 +145,11 @@ class MoneySessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket)
-            connect(session, socket)
+            connect(session, socket, agent, sessionId)
+            // The session asks for its balance on entering the region;
+            // that send is the "we are connected" signal for these tests.
+            await("connect-time balance request") { sentPackets(socket, Msg.MoneyBalanceRequest).isNotEmpty() }
+            socket.sent.clear()
 
             session.payObject(obj, 40, "Vendor")
             session.payGroup(group, 60)
@@ -287,7 +170,11 @@ class MoneySessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket)
-            connect(session, socket)
+            connect(session, socket, agent, sessionId)
+            // The session asks for its balance on entering the region;
+            // that send is the "we are connected" signal for these tests.
+            await("connect-time balance request") { sentPackets(socket, Msg.MoneyBalanceRequest).isNotEmpty() }
+            socket.sent.clear()
             var seq = 1
             val emissions = CopyOnWriteArrayList<app.linkpoint.core.money.MoneyTransaction>()
             val collector =
@@ -327,7 +214,11 @@ class MoneySessionTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val socket = ScriptedSocket()
             val session = newSession(scope, socket)
-            connect(session, socket)
+            connect(session, socket, agent, sessionId)
+            // The session asks for its balance on entering the region;
+            // that send is the "we are connected" signal for these tests.
+            await("connect-time balance request") { sentPackets(socket, Msg.MoneyBalanceRequest).isNotEmpty() }
+            socket.sent.clear()
             var seq = 1
             val emissions = CopyOnWriteArrayList<app.linkpoint.core.money.MoneyTransaction>()
             val collector =
