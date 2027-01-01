@@ -231,6 +231,7 @@ open class NSURLSessionHttp : BaseHttp() {
                         captureResponseHeaders(state, httpResponse)
                         val contentLength =
                             HttpResponseBuffer.parseContentLength(headerValue(httpResponse, "Content-Length"))
+                                ?: didReceiveResponse.expectedContentLength.takeIf { it >= 0L }
                         if (state.method != "HEAD" &&
                             contentLength != null &&
                             !state.buffer.applyContentLength(contentLength)
