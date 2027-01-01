@@ -28,7 +28,7 @@
     <ID>ConstructorParameterNaming:AisClient.kt$AisEmbeddedResponse$val _embedded: AisEmbeddedPayload? = null</ID>
     <ID>ConstructorParameterNaming:AisClient.kt$AisEmbeddedResponse$val item_id: String? = null</ID>
     <ID>ConstructorParameterNaming:AisClient.kt$AisItemEmbeddedMap$val _embedded: Map&lt;String, JsonElement&gt;? = null</ID>
-    <ID>CyclomaticComplexMethod:AisClient.kt$AisClient$private fun extractIdFromResponse(responseBody: String, fallbackId: String): String</ID>
+    <ID>CyclomaticComplexMethod:AisClient.kt$AisClient$private fun extractIdFromResponse( responseBody: String, fallbackId: String, ): String</ID>
     <ID>CyclomaticComplexMethod:AnimationOverride.kt$AoEngine$fun cycle(mode: CycleMode): List&lt;AoToggle&gt;</ID>
     <ID>CyclomaticComplexMethod:AnimationOverride.kt$AoEngine$fun enable(): List&lt;AoToggle&gt;</ID>
     <ID>CyclomaticComplexMethod:AnimationOverride.kt$AoEngine$fun tick(now: Double = clock()): List&lt;AoToggle&gt;</ID>
@@ -203,7 +203,7 @@
     <ID>LongMethod:ToolsCommonTest.kt$ToolsCommonTest$@Test fun storedContactsAreSanitised()</ID>
     <ID>LongMethod:TransactionHistorySessionTest.kt$TransactionHistorySessionTest$@Test fun observedTransactionsLandInTheLedgerFromOurSide()</ID>
     <ID>LongMethod:UdpSocketWinSock.kt$WinSockUdpSocket$override fun connect(host: String, port: Int)</ID>
-    <ID>LongParameterList:AisClient.kt$AisOperations$(destFolderId: String, linkedId: String, type: Int, invType: Int, name: String, desc: String)</ID>
+    <ID>LongParameterList:AisClient.kt$AisOperations$( destFolderId: String, linkedId: String, type: Int, invType: Int, name: String, desc: String, )</ID>
     <ID>LongParameterList:AnimationFetcher.kt$AnimationFetcher$( http: Http, scope: CoroutineScope, capability: () -&gt; String?, enabled: () -&gt; Boolean = { true }, maxConcurrent: Int = 4, maxIoConcurrent: Int = maxConcurrent, maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
     <ID>LongParameterList:AnimationOverrideTest.kt$AnimationOverrideTest$( state: AoState, steps: List&lt;AoStep&gt; = emptyList(), cycle: Boolean = false, random: Boolean = false, cycleTime: Float = 0f, tracks: List&lt;AoTrack&gt; = emptyList(), )</ID>
     <ID>LongParameterList:AreaSearch.kt$( objects: List&lt;SimObject&gt;, properties: ObjectPropertiesStore, selfPosition: Vec3?, query: AreaQuery, worldPositionOf: (SimObject) -&gt; Vec3? = { it.position }, ownerNameOf: (Uuid) -&gt; String? = { null }, isAttachment: (SimObject) -&gt; Boolean = { false }, )</ID>
@@ -241,7 +241,7 @@
     <ID>LongParameterList:Http.kt$Http$( method: String, url: String, body: ByteArray? = null, contentType: String? = null, headers: Map&lt;String, String&gt; = emptyMap(), timeoutMs: Int = 30_000, maxResponseBytes: Int, )</ID>
     <ID>LongParameterList:Http.kt$Http$( url: String, body: ByteArray, contentType: String, headers: Map&lt;String, String&gt; = emptyMap(), timeoutMs: Int = 30_000, maxResponseBytes: Int, )</ID>
     <ID>LongParameterList:HttpCFNetwork.kt$CFNetworkHttp$( url: String, method: String, body: ByteArray?, contentType: String?, headers: Map&lt;String, String&gt;, maxResponseBytes: Int, )</ID>
-    <ID>LongParameterList:InventoryRepository.kt$InventoryRepository$( destFolderId: Uuid, targetId: Uuid, type: Int, invType: Int, name: String, desc: String )</ID>
+    <ID>LongParameterList:InventoryRepository.kt$InventoryRepository$( destFolderId: Uuid, targetId: Uuid, type: Int, invType: Int, name: String, desc: String, )</ID>
     <ID>LongParameterList:InventoryRepository.kt$InventoryRepository$( folderId: Uuid, name: String, description: String, assetType: Int, invType: Int, nextOwnerMask: Int, wearableType: Int = 0, )</ID>
     <ID>LongParameterList:J2kDecoder.kt$Cod$( val precincts: Boolean, val sop: Boolean, val eph: Boolean, val progression: Int, val layers: Int, val mct: Int, val levels: Int, val xcb: Int, val ycb: Int, val style: Int, val reversible: Boolean, val ppx: IntArray, val ppy: IntArray, )</ID>
     <ID>LongParameterList:J2kDecoder.kt$Codestream$( a: FloatArray, w: Int, h: Int, u0: Int, v0: Int, reversible: Boolean, )</ID>
@@ -278,8 +278,8 @@
     <ID>LongParameterList:TextureData.kt$TextureFetcher$( http: Http, scope: CoroutineScope, capability: () -&gt; String?, enabled: () -&gt; Boolean = { true }, private val maxDimension: Int = 512, maxConcurrent: Int = 2, maxIoConcurrent: Int = maxOf(maxConcurrent, 6), maxDecodeConcurrent: Int = maxConcurrent, decodeDispatcher: CoroutineDispatcher = Dispatchers.Default, )</ID>
     <ID>LongParameterList:TransactionHistorySessionTest.kt$TransactionHistorySessionTest$( seq: Int, success: Boolean, balance: Int, description: String = "", txnType: Int = -1, src: Uuid = Uuid.ZERO, dst: Uuid = Uuid.ZERO, amount: Int = 0, item: String = "", )</ID>
     <ID>LongParameterList:TransactionHistoryStoreTest.kt$TransactionHistoryStoreTest$( type: Int, src: Uuid, srcGroup: Boolean = false, dst: Uuid, dstGroup: Boolean = false, amount: Int, item: String = "", success: Boolean = true, )</ID>
+    <ID>LongParameterList:UdpInventoryDataSource.kt$UdpInventoryDataSource$( destFolderId: Uuid, targetId: Uuid, type: Int, invType: Int, name: String, desc: String, )</ID>
     <ID>LongParameterList:UdpInventoryDataSource.kt$UdpInventoryDataSource$( folderId: Uuid, name: String, description: String, assetType: Int, invType: Int, nextOwnerMask: Int, wearableType: Int = 0, )</ID>
-    <ID>LongParameterList:UdpInventoryDataSource.kt$UdpInventoryDataSource$(destFolderId: Uuid, targetId: Uuid, type: Int, invType: Int, name: String, desc: String)</ID>
     <ID>LongParameterList:VoiceModerationTest.kt$VoiceModerationTest$( webRtc: Boolean = true, spatial: Boolean = true, connected: Boolean = true, parcel: VoiceModeration.ParcelView? = estateParcel(), godlike: Boolean = false, estateManager: Boolean = false, owner: Uuid? = regionOwner, powers: (Uuid, Long) -&gt; Boolean = { _, _ -&gt; false }, )</ID>
     <ID>LongParameterList:Windlight.kt$Windlight.Preset$( val ambient: DoubleArray, val sunlight: DoubleArray, val blueDensity: DoubleArray, val blueHorizon: DoubleArray, val hazeDensity: Double, val hazeHorizon: Double, val cloudColor: DoubleArray, val starBrightness: Double, val sunAngle: Double, val eastAngle: Double, )</ID>
     <ID>LoopWithTooManyJumpStatements:AnimationOverride.kt$AoEngine$for</ID>
@@ -3770,13 +3770,7 @@
     <ID>MatchingDeclarationName:UdpSocketJvm.kt$JvmUdpSocket : UdpSocket</ID>
     <ID>MatchingDeclarationName:UdpSocketPosix.kt$PosixUdpSocket : UdpSocket</ID>
     <ID>MatchingDeclarationName:Xfer.kt$XferDownloader</ID>
-    <ID>MaxLineLength:AisClient.kt$AisClient$if (e.statusCode == 410) throw AisAlreadyGoneException("Category $validFolderId is already gone on the service", e)</ID>
-    <ID>MaxLineLength:AisClient.kt$AisClient$if (e.statusCode == 410) throw AisAlreadyGoneException("Item $validItemId is already gone on the service", e)</ID>
-    <ID>MaxLineLength:AisClient.kt$AisClient$override suspend</ID>
-    <ID>MaxLineLength:AisClient.kt$AisOperations$suspend</ID>
-    <ID>MaxLineLength:AisClient.kt$OkHttpAisTransport$private val httpClient: (method: String, url: String, body: String?, headers: Map&lt;String, String&gt;) -&gt; AisHttpResponse</ID>
     <ID>MaxLineLength:AisClientTest.kt$AisClientTest$"""&lt;llsd&gt;&lt;map&gt;&lt;key&gt;_embedded&lt;/key&gt;&lt;map&gt;&lt;key&gt;links&lt;/key&gt;&lt;array&gt;&lt;map&gt;&lt;key&gt;item_id&lt;/key&gt;&lt;uuid&gt;$linkId&lt;/uuid&gt;&lt;/map&gt;&lt;/array&gt;&lt;/map&gt;&lt;/map&gt;&lt;/llsd&gt;"""</ID>
-    <ID>MaxLineLength:AisClientTest.kt$AisClientTest.RecordingTransport$override suspend</ID>
     <ID>MaxLineLength:AnimationFetcher.kt$AnimationFetcher$/** Start (or join) the download + decode. Cheap to call repeatedly; it is a no-op once started. Null while disabled (D60.4) or while no capability is known yet. */</ID>
     <ID>MaxLineLength:AnimationOverride.kt$AoEngine$/** A track's timer fired (Firestorm's `trackTimeout`, aoengine.cpp:520-579): advance the track; if the animation did not change, nothing happens; otherwise start the new one, stop the old one, and re-arm the repeating timer. */</ID>
     <ID>MaxLineLength:AnimationOverride.kt$AoEngine$/** Cycle the Always step (Firestorm's `cycleAlwaysStep`, aoengine.cpp:466-477): advance the step, swap the animations (shared ones are not restarted), and re-arm the step timer. */</ID>
@@ -4298,8 +4292,6 @@
     <ID>MaxLineLength:Ics.kt$Ics$text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\\n").replace("\r", "\\n").replace("\n", "\\n")</ID>
     <ID>MaxLineLength:InventoryMessagesTest.kt$InventoryMessagesTest$assertEquals(Uuid.ZERO, r.uuid())</ID>
     <ID>MaxLineLength:InventoryMessagesTest.kt$InventoryMessagesTest$val out = Messages.updateInventoryFolder(agent, session, listOf(InvFolderRecord(folderA, folderB, -1, "Renamed")))</ID>
-    <ID>MaxLineLength:InventoryRepository.kt$InventoryRepository$501</ID>
-    <ID>MaxLineLength:InventoryRepositoryTest.kt$InventoryRepositoryTest.FakeAis$override suspend</ID>
     <ID>MaxLineLength:InventorySessionTest.kt$InventorySessionTest$// Skip to the name: folder, callback, creator, owner, group, 5 masks, group-owned, txn id, type, inv type, flags, sale type, sale price.</ID>
     <ID>MaxLineLength:InventoryVerbsTest.kt$InventoryVerbsTest$val parsedUpdate = Messages.parse(Msg.UpdateCreateInventoryItem, updateBody) as Incoming.UpdateCreateInventoryItem</ID>
     <ID>MaxLineLength:J2kEntropy.kt$BlockDecoder$if (st[i].toInt() and (SIG or VISITED) != 0 || zcContext(i, y0 + k) != 0) { allClear = false; break }</ID>
@@ -4958,8 +4950,6 @@
     <ID>MaxLineLength:SessionTest.kt$SessionTest$eventually { sim.received.firstOrNull { it == Msg.RegionHandshakeReply } }</ID>
     <ID>MaxLineLength:SessionTest.kt$SessionTest$regionX = 256000</ID>
     <ID>MaxLineLength:SessionTest.kt$SessionTest$simIp = "127.0.0.1"</ID>
-    <ID>MaxLineLength:SettingsBackupV2Codec.kt$SettingsBackupV2Codec$detail = "Unsupported schemaVersion $schemaVersion (expected ${SettingsBackupV2Envelope.SCHEMA_VERSION})"</ID>
-    <ID>MaxLineLength:SettingsBackupV2CodecTest.kt$SettingsBackupV2CodecTest$SettingsBackupV2Codec.decode("""{"formatIdentifier":"app.linkpoint.settings-backup","schemaVersion":2}""", maxBytes = 10L)</ID>
     <ID>MaxLineLength:SocialTest.kt$RadarTest$*</ID>
     <ID>MaxLineLength:SocialTest.kt$RadarTest$regionX = 256000</ID>
     <ID>MaxLineLength:SocialTest.kt$RadarTest$s</ID>
@@ -5096,7 +5086,6 @@
     <ID>MaxLineLength:TransactionHistoryStoreTest.kt$TransactionHistoryStoreTest$store.record(txn(MoneyTransactionType.UPLOAD_CHARGE.code, agent, dst = Uuid.ZERO, amount = 10), agent, null, 400)</ID>
     <ID>MaxLineLength:TrustRank.kt$TrustRank.Companion$/** Days of account age at which an avatar may be trusted (with a friend or a shared group — see [forAvatar]). */</ID>
     <ID>MaxLineLength:TypingCodecTest.kt$TypingCodecTest$val out = Messages.instantMessage(agent, session, "Linkpoint Tester", other, "typing", dialog = ImDialog.START_TYPING)</ID>
-    <ID>MaxLineLength:UdpInventoryDataSource.kt$UdpInventoryDataSource$Messages.linkInventoryItem(agentId(), sessionId(), destFolderId, Uuid.random(), targetId, type, invType, name, desc)</ID>
     <ID>MaxLineLength:UrlConnectionHttpKeepAliveTest.kt$UrlConnectionHttpKeepAliveTest.KeepAliveLoopbackServer$val headers = "HTTP/1.1 $statusLine\r\nContent-Length: ${respBody.size}\r\nConnection: $connHeader\r\n\r\n"</ID>
     <ID>MaxLineLength:UrlConnectionHttpKeepAliveTest.kt$UrlConnectionHttpKeepAliveTest.TrackingHttpURLConnection$override fun setInstanceFollowRedirects(followRedirects: Boolean)</ID>
     <ID>MaxLineLength:UrlConnectionHttpTest.kt$UrlConnectionHttpTest$"Expected client to abort well before reading all 8 MiB, but server wrote ${chunkedBytesWritten.get()} bytes"</ID>
@@ -5145,7 +5134,7 @@
     <ID>MaxLineLength:ZlibInflaterTest.kt$ZlibInflaterTest.Companion$const</ID>
     <ID>MaxLineLength:ZlibInflaterTest.kt$ZlibInflaterTest.Companion$const val PARTIAL_A = "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4gVGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4gVGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4gVGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4gVGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4gVGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4gVGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4gVGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZy4gAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/21lc2g="</ID>
     <ID>MaxLineLength:ZlibInflaterTest.kt$ZlibInflaterTest.Companion$const val STREAM_A = "eJwLyUhVKCzNTM5WSCrKL89TSMuvUMgqzS0oVsgvSy1SKAFK5yRWVSqk5KfrKYSMKiZXMQMjEzMLKxs7BycXNw8vH7+AoJCwiKiYuISklLSMrJy8gqKSsoqqmrqGppa2jq6evoGhkbGJqZm5haWVtY2tnb2Do5Ozi6ubu4enl7ePr59/QGBQcEhoWHhEZFR0TGxcfEJiUnJKalp6RmZWdk5uXn5BYVFxSWlZeUVlVXVNbV19Q2NTc0trW3tHZ1d3T29f/4SJkyZPmTpt+oyZs2bPmTtv/oKFixYvWbps+YqVq1avWbtu/YaNmzZv2bpt+46du3bv2btv/4GDhw4fOXrs+ImTp06fOXvu/IWLly5fuXrt+o2bt27fuXvv/oOHjx4/efrs+YuXr16/efvu/YePnz5/+frt+4+fv37/+fvvf25qccYoHjwYANKdqFw="</ID>
-    <ID>NestedBlockDepth:AisClient.kt$AisClient$private fun extractIdFromResponse(responseBody: String, fallbackId: String): String</ID>
+    <ID>NestedBlockDepth:AisClient.kt$AisClient$private fun extractIdFromResponse( responseBody: String, fallbackId: String, ): String</ID>
     <ID>NestedBlockDepth:AnimationOverride.kt$AoEngine$fun onSignaled(signaled: List&lt;AoSignaled&gt;): List&lt;AoToggle&gt;</ID>
     <ID>NestedBlockDepth:ChatHistory.kt$ChatHistoryCsv$public fun parseCsvRecords(text: String): CsvParseResult</ID>
     <ID>NestedBlockDepth:ChatHistory.kt$private fun matchLocalOccurrences( locals: List&lt;LiveOccurrence&gt;, serviceRows: List&lt;ServiceChatRow&gt;, serviceIndices: List&lt;Int&gt;, ): List&lt;Int&gt;</ID>
@@ -5177,8 +5166,8 @@
     <ID>NestedBlockDepth:UrlConnectionHttpKeepAliveTest.kt$UrlConnectionHttpKeepAliveTest.KeepAliveLoopbackServer$private fun serve(socket: Socket)</ID>
     <ID>NestedBlockDepth:ZlibDifferentialTest.kt$ZlibDifferentialTest$@Test fun differentialOnLongHuffmanCodesAndMeshLikePayload()</ID>
     <ID>NestedBlockDepth:ZlibInflater.kt$ZlibInflater$private fun dynamicHead()</ID>
-    <ID>ReturnCount:AisClient.kt$AisClient$private fun extractIdFromResponse(responseBody: String, fallbackId: String): String</ID>
-    <ID>ReturnCount:AisClient.kt$AisClient$private fun extractLlsdCreatedId(responseBody: String, metaKey: String): String?</ID>
+    <ID>ReturnCount:AisClient.kt$AisClient$private fun extractIdFromResponse( responseBody: String, fallbackId: String, ): String</ID>
+    <ID>ReturnCount:AisClient.kt$AisClient$private fun extractLlsdCreatedId( responseBody: String, metaKey: String, ): String?</ID>
     <ID>ReturnCount:AnimationOverride.kt$AoEngine$fun checkSitCancel(): List&lt;AoToggle&gt;</ID>
     <ID>ReturnCount:AnimationOverride.kt$AoEngine$fun cycle(mode: CycleMode): List&lt;AoToggle&gt;</ID>
     <ID>ReturnCount:AnimationOverride.kt$AoEngine$fun disable(): List&lt;AoToggle&gt;</ID>
@@ -5506,7 +5495,6 @@
     <ID>VariableNaming:MockGrid.kt$MockGrid$private val FRIEND = Uuid.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")</ID>
     <ID>VariableNaming:MockGrid.kt$MockGrid$private val ORBITER = 20L</ID>
     <ID>VariableNaming:MockGrid.kt$MockGrid$private val OTHER_AVATAR = Uuid.fromString("99999999-8888-7777-6666-555555555555")</ID>
-    <ID>WildcardImport:AisClientTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:AnimeshTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:AssetFetchPipelineTest.kt$import org.junit.Assert.*</ID>
     <ID>WildcardImport:AttachmentCodecTest.kt$import org.junit.Assert.*</ID>

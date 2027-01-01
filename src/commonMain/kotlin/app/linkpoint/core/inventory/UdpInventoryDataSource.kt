@@ -36,7 +36,10 @@ class UdpInventoryDataSource(
     /** The mutations sent through this source, in order. */
     val operationLog = mutableListOf<String>()
 
-    private fun dispatch(outgoing: Outgoing, logLine: String) {
+    private fun dispatch(
+        outgoing: Outgoing,
+        logLine: String,
+    ) {
         operationLog.add(logLine)
         send(outgoing)
     }
@@ -46,11 +49,15 @@ class UdpInventoryDataSource(
      * contract (AIS3 assigns the id server-side instead).
      * Returns the new folder's id.
      */
-    fun createFolder(parentId: Uuid, name: String, folderType: Int = -1): Uuid {
+    fun createFolder(
+        parentId: Uuid,
+        name: String,
+        folderType: Int = -1,
+    ): Uuid {
         val id = Uuid.random()
         dispatch(
             Messages.createInventoryFolder(agentId(), sessionId(), id, parentId, folderType, name),
-            "UDP:CreateInventoryFolder(folderId=$id, parentId=$parentId, name=$name, type=$folderType)"
+            "UDP:CreateInventoryFolder(folderId=$id, parentId=$parentId, name=$name, type=$folderType)",
         )
         return id
     }
@@ -58,7 +65,15 @@ class UdpInventoryDataSource(
     fun deleteFolder(folderId: Uuid): Boolean {
         dispatch(
             Messages.removeInventoryFolder(agentId(), sessionId(), listOf(folderId)),
-            "UDP:RemoveInventoryFolder(folderId=$folderId)"
+            "UDP:RemoveInventoryFolder(folderId=$folderId)",
+        )
+        return true
+    }
+
+    fun purgeFolder(folderId: Uuid): Boolean {
+        dispatch(
+            Messages.purgeInventoryDescendents(agentId(), sessionId(), folderId),
+            "UDP:PurgeInventoryDescendents(folderId=$folderId)",
         )
         return true
     }
@@ -66,32 +81,43 @@ class UdpInventoryDataSource(
     fun deleteItem(itemId: Uuid): Boolean {
         dispatch(
             Messages.removeInventoryItem(agentId(), sessionId(), listOf(itemId)),
-            "UDP:RemoveInventoryItem(itemId=$itemId)"
+            "UDP:RemoveInventoryItem(itemId=$itemId)",
         )
         return true
     }
 
-    fun moveFolder(folderId: Uuid, targetFolderId: Uuid): Uuid {
+    fun moveFolder(
+        folderId: Uuid,
+        targetFolderId: Uuid,
+    ): Uuid {
         dispatch(
             Messages.moveInventoryFolder(agentId(), sessionId(), listOf(folderId to targetFolderId)),
-            "UDP:MoveInventoryFolder(folderId=$folderId, targetFolderId=$targetFolderId)"
+            "UDP:MoveInventoryFolder(folderId=$folderId, targetFolderId=$targetFolderId)",
         )
         return folderId
     }
 
-    fun moveItem(itemId: Uuid, targetFolderId: Uuid, newName: String = ""): Uuid {
+    fun moveItem(
+        itemId: Uuid,
+        targetFolderId: Uuid,
+        newName: String = "",
+    ): Uuid {
         dispatch(
             Messages.moveInventoryItem(agentId(), sessionId(), listOf(InvItemMove(itemId, targetFolderId, newName))),
-            "UDP:MoveInventoryItem(itemId=$itemId, targetFolderId=$targetFolderId)"
+            "UDP:MoveInventoryItem(itemId=$itemId, targetFolderId=$targetFolderId)",
         )
         return itemId
     }
 
     /** Copy an item into another folder (CopyInventoryItem); the copy itself arrives with the folder's next fetch. */
-    fun copyItem(itemId: Uuid, targetFolderId: Uuid, newName: String = "") {
+    fun copyItem(
+        itemId: Uuid,
+        targetFolderId: Uuid,
+        newName: String = "",
+    ) {
         dispatch(
             Messages.copyInventoryItem(agentId(), sessionId(), agentId(), itemId, targetFolderId, newName),
-            "UDP:CopyInventoryItem(itemId=$itemId, targetFolderId=$targetFolderId)"
+            "UDP:CopyInventoryItem(itemId=$itemId, targetFolderId=$targetFolderId)",
         )
     }
 
@@ -104,16 +130,29 @@ class UdpInventoryDataSource(
      * item id is invented here.
      */
     fun createItem(
-        folderId: Uuid, name: String, description: String,
-        assetType: Int, invType: Int, nextOwnerMask: Int, wearableType: Int = 0,
+        folderId: Uuid,
+        name: String,
+        description: String,
+        assetType: Int,
+        invType: Int,
+        nextOwnerMask: Int,
+        wearableType: Int = 0,
     ): Uuid {
         val transactionId = Uuid.random()
         dispatch(
             Messages.createInventoryItem(
-                agentId(), sessionId(), folderId, transactionId,
-                nextOwnerMask, assetType, invType, wearableType, name, description
+                agentId(),
+                sessionId(),
+                folderId,
+                transactionId,
+                nextOwnerMask,
+                assetType,
+                invType,
+                wearableType,
+                name,
+                description,
             ),
-            "UDP:CreateInventoryItem(folderId=$folderId, name=$name, transactionId=$transactionId)"
+            "UDP:CreateInventoryItem(folderId=$folderId, name=$name, transactionId=$transactionId)",
         )
         return transactionId
     }
@@ -122,7 +161,7 @@ class UdpInventoryDataSource(
     fun updateItem(item: InventoryItem): Boolean {
         dispatch(
             Messages.updateInventoryItem(agentId(), sessionId(), listOf(item)),
-            "UDP:UpdateInventoryItem(itemId=${item.id})"
+            "UDP:UpdateInventoryItem(itemId=${item.id})",
         )
         return true
     }
@@ -131,19 +170,37 @@ class UdpInventoryDataSource(
     fun updateFolder(folder: InventoryFolder): Boolean {
         dispatch(
             Messages.updateInventoryFolder(
-                agentId(), sessionId(),
-                listOf(InvFolderRecord(folder.id, folder.parentId ?: Uuid.ZERO, folder.typeDefault, folder.name))
+                agentId(),
+                sessionId(),
+                listOf(InvFolderRecord(folder.id, folder.parentId ?: Uuid.ZERO, folder.typeDefault, folder.name)),
             ),
-            "UDP:UpdateInventoryFolder(folderId=${folder.id})"
+            "UDP:UpdateInventoryFolder(folderId=${folder.id})",
         )
         return true
     }
 
     /** Create a link (LinkInventoryItem) — the UDP form of link creation. */
-    fun createLink(destFolderId: Uuid, targetId: Uuid, type: Int, invType: Int, name: String, desc: String): Boolean {
+    fun createLink(
+        destFolderId: Uuid,
+        targetId: Uuid,
+        type: Int,
+        invType: Int,
+        name: String,
+        desc: String,
+    ): Boolean {
         dispatch(
-            Messages.linkInventoryItem(agentId(), sessionId(), destFolderId, Uuid.random(), targetId, type, invType, name, desc),
-            "UDP:LinkInventoryItem(destFolderId=$destFolderId, targetId=$targetId)"
+            Messages.linkInventoryItem(
+                agentId(),
+                sessionId(),
+                destFolderId,
+                Uuid.random(),
+                targetId,
+                type,
+                invType,
+                name,
+                desc,
+            ),
+            "UDP:LinkInventoryItem(destFolderId=$destFolderId, targetId=$targetId)",
         )
         return true
     }
