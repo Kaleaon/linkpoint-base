@@ -347,6 +347,7 @@ tasks.withType<AbstractTestTask>().configureEach {
         showExceptions = true
         showCauses = true
         showStackTraces = true
+        showStandardStreams = false
     }
 }
 
