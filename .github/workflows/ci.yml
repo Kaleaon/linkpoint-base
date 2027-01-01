@@ -49,7 +49,7 @@ jobs:
           echo "Changed files:"
           echo "$changed_files"
 
-          if echo "$changed_files" | grep -qE '^(src/appleMain/|src/mingwMain/|src/posixMain/|src/nativeMain/|build\.gradle\.kts$|gradle\.properties$)'; then
+          if echo "$changed_files" | grep -qE '^(src/(apple|ios|iosArm64|iosSimulatorArm64|macos|macosArm64|macosX64|mingw|mingwX64|posix|native|linux|linuxX64|linuxArm64)(Main|Test)/|build\.gradle\.kts$|gradle\.properties$|\.github/workflows/ci\.yml$)'; then
             echo "run_native=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_native=false" >> "$GITHUB_OUTPUT"
@@ -90,6 +90,16 @@ jobs:
             echo "Skipping :compileKotlinLinuxArm64 (ARM64 libcurl cross-headers not installed)"
           fi
 
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-ubuntu-latest
+          path: |
+            build/reports/tests/
+            build/test-results/
+          if-no-files-found: ignore
+
   cross-os:
     name: ${{ matrix.name }}
     needs: [changes]
@@ -121,12 +131,22 @@ jobs:
 
       - name: Link Apple frameworks and run macOS tests
         if: runner.os == 'macOS'
-        run: ./gradlew :linkReleaseFrameworkIosSimulatorArm64 :linkDebugFrameworkIosArm64 :linkDebugFrameworkMacosArm64 :linkDebugFrameworkMacosX64 :macosArm64Test :macosX64Test
+        run: ./gradlew :linkReleaseFrameworkIosSimulatorArm64 :linkDebugFrameworkIosArm64 :linkDebugFrameworkMacosArm64 :linkDebugFrameworkMacosX64 :macosArm64Test :compileTestKotlinMacosX64
 
       - name: Compile and test Windows MinGW target
         if: runner.os == 'Windows'
         shell: pwsh
         run: .\gradlew.bat :compileKotlinMingwX64 :mingwX64Test
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ matrix.os }}
+          path: |
+            build/reports/tests/
+            build/test-results/
+          if-no-files-found: ignore
 
   ci-gate:
     name: CI Gate
