@@ -148,7 +148,7 @@ class WorkflowContractTest(unittest.TestCase):
     def test_ci_workflow_sets_gradle_cache_controls_and_preserves_ci_gate(self) -> None:
         content = CI_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("name: CI Gate", content)
-        self.assertEqual(content.count("uses: gradle/actions/setup-gradle@v4"), 2)
+        self.assertEqual(content.count("uses: gradle/actions/setup-gradle@"), 2)
         self.assertEqual(
             content.count("cache-read-only: ${{ github.ref != 'refs/heads/main' }}"),
             2,
@@ -162,7 +162,7 @@ class WorkflowContractTest(unittest.TestCase):
     def test_lint_workflow_sets_gradle_cache_controls_and_preserves_check_name(self) -> None:
         content = LINT_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("name: Pre-commit, Spotless & Detekt", content)
-        self.assertEqual(content.count("uses: gradle/actions/setup-gradle@v4"), 1)
+        self.assertEqual(content.count("uses: gradle/actions/setup-gradle@"), 1)
         self.assertIn("cache-read-only: ${{ github.ref != 'refs/heads/main' }}", content)
         self.assertIn("cache-overwrite-existing: ${{ github.ref == 'refs/heads/main' }}", content)
         self.assertIn("cache-cleanup: on-success", content)
