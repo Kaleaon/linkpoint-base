@@ -219,7 +219,10 @@ class NameSessionTest {
                                     .toXml(mapOf("EventQueueGet" to "http://eq", "GetDisplayNames" to "http://names"))
                                     .encodeToByteArray(),
                             )
-                        url == "http://eq" -> HttpResponse(404, ByteArray(0))
+                        url == "http://eq" -> {
+                            Thread.sleep(25)
+                            HttpResponse(499, ByteArray(0))
+                        }
                         url.startsWith("http://names") -> HttpResponse(200, namesXml.encodeToByteArray())
                         else -> HttpResponse(200, ByteArray(0))
                     }

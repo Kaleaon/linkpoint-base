@@ -1,7 +1,11 @@
 package app.linkpoint.core.net
 
+import app.linkpoint.base.Uuid
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -10,9 +14,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import app.linkpoint.base.Uuid
-import kotlinx.atomicfu.locks.SynchronizedObject
-import kotlinx.atomicfu.locks.synchronized
 import kotlin.time.Clock
 
 // Seam #7 (docs/DATETIME-SEAM-DESIGN.md §4 rules 2 + 7): timestamps are
@@ -78,14 +79,27 @@ class ErrorRecoveryManager(
     private val retryLock = SynchronizedObject()
 
     companion object {
-        private val SENSITIVE_KEYS = setOf(
-            "password", "pass", "token", "mfatoken", "mfahash", "auth",
-            "authorization", "cookie", "secret", "credential", "credentials", "email", "ssn"
-        )
+        private val SENSITIVE_KEYS =
+            setOf(
+                "password",
+                "pass",
+                "token",
+                "mfatoken",
+                "mfahash",
+                "auth",
+                "authorization",
+                "cookie",
+                "secret",
+                "credential",
+                "credentials",
+                "email",
+                "ssn",
+            )
 
-        private val SENSITIVE_KV_REGEX = Regex(
-            """(?i)\b(password|passwd|pass|token|mfa_?token|mfa_?hash|authorization|auth|cookie|secret|credentials?|session_?id|secure_?session_?id|api_?key)\s*([=:])\s*(?:Bearer\s+)?([^\s&;,)"']+)"""
-        )
+        private val SENSITIVE_KV_REGEX =
+            Regex(
+                """(?i)\b(password|passwd|pass|token|mfa_?token|mfa_?hash|authorization|auth|cookie|secret|credentials?|session_?id|secure_?session_?id|api_?key)\s*([=:])\s*(?:Bearer\s+)?([^\s&;,)"']+)""",
+            )
 
         private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[^\s&;,)"']+""")
 
@@ -94,7 +108,11 @@ class ErrorRecoveryManager(
             val sanitized = mutableMapOf<String, String>()
             for ((key, value) in data) {
                 val lowerKey = key.lowercase()
-                if (SENSITIVE_KEYS.contains(lowerKey) || lowerKey.contains("pass") || lowerKey.contains("token") || lowerKey.contains("secret")) {
+                if (SENSITIVE_KEYS.contains(lowerKey) ||
+                    lowerKey.contains("pass") ||
+                    lowerKey.contains("token") ||
+                    lowerKey.contains("secret")
+                ) {
                     sanitized[key] = "[REDACTED]"
                 } else {
                     sanitized[key] = value?.toString()?.let { sanitizeMessage(it) } ?: "null"
@@ -105,9 +123,10 @@ class ErrorRecoveryManager(
 
         fun sanitizeMessage(raw: String?): String {
             if (raw.isNullOrBlank()) return "Unknown error"
-            var result = SENSITIVE_KV_REGEX.replace(raw) { match ->
-                "${match.groupValues[1]}${match.groupValues[2]}[REDACTED]"
-            }
+            var result =
+                SENSITIVE_KV_REGEX.replace(raw) { match ->
+                    "${match.groupValues[1]}${match.groupValues[2]}[REDACTED]"
+                }
             result = BEARER_REGEX.replace(result, "Bearer [REDACTED]")
             return result
         }
@@ -142,13 +161,19 @@ class ErrorRecoveryManager(
         }
     }
 
-    fun logTelemetry(category: String, code: String, message: String, details: Map<String, Any?>? = null): TelemetryEntry {
-        val entry = TelemetryEntry(
-            category = category,
-            code = code,
-            message = sanitizeMessage(message),
-            details = sanitizeMap(details),
-        )
+    fun logTelemetry(
+        category: String,
+        code: String,
+        message: String,
+        details: Map<String, Any?>? = null,
+    ): TelemetryEntry {
+        val entry =
+            TelemetryEntry(
+                category = category,
+                code = code,
+                message = sanitizeMessage(message),
+                details = sanitizeMap(details),
+            )
         val current = _telemetryLogs.value.toMutableList()
         current.add(0, entry)
         if (current.size > 100) current.removeAt(current.size - 1)
@@ -167,16 +192,17 @@ class ErrorRecoveryManager(
         action: suspend () -> Unit,
     ) {
         val effectiveMax = maxRetries.coerceAtLeast(1)
-        val task = RetryTask(
-            category = category,
-            code = code,
-            description = description,
-            maxRetries = effectiveMax,
-            action = action,
-            onAttempt = onAttempt,
-            onSuccess = onSuccess,
-            onExhausted = onExhausted,
-        )
+        val task =
+            RetryTask(
+                category = category,
+                code = code,
+                description = description,
+                maxRetries = effectiveMax,
+                action = action,
+                onAttempt = onAttempt,
+                onSuccess = onSuccess,
+                onExhausted = onExhausted,
+            )
 
         synchronized(retryLock) {
             retryQueue.add(task)
@@ -196,9 +222,8 @@ class ErrorRecoveryManager(
         onExhausted: (suspend (DiagnosticError) -> Unit)? = null,
         action: suspend () -> Unit,
     ): Job {
-        lateinit var job: Job
-        job = scope.launch {
-            try {
+        val job =
+            scope.launch(start = CoroutineStart.LAZY) {
                 enqueueRetry(
                     category = category,
                     code = code,
@@ -209,11 +234,12 @@ class ErrorRecoveryManager(
                     onExhausted = onExhausted,
                     action = action,
                 )
-            } finally {
-                synchronized(retryLock) { activeJobs.remove(job) }
             }
-        }
         synchronized(retryLock) { activeJobs.add(job) }
+        job.invokeOnCompletion {
+            synchronized(retryLock) { activeJobs.remove(job) }
+        }
+        job.start()
         return job
     }
 
@@ -224,14 +250,15 @@ class ErrorRecoveryManager(
             return
         }
 
-        val acquired = synchronized(retryLock) {
-            if (!retryQueue.contains(task) || runningTaskIds.contains(task.id)) {
-                false
-            } else {
-                runningTaskIds.add(task.id)
-                true
+        val acquired =
+            synchronized(retryLock) {
+                if (!retryQueue.contains(task) || runningTaskIds.contains(task.id)) {
+                    false
+                } else {
+                    runningTaskIds.add(task.id)
+                    true
+                }
             }
-        }
         if (!acquired) return
 
         _isRetrying.value = true
@@ -255,7 +282,7 @@ class ErrorRecoveryManager(
                     task.category,
                     "${task.code}_ATTEMPT",
                     "Executing ${task.description} (attempt ${task.attempts}/${task.maxRetries})",
-                    mapOf("attempt" to task.attempts, "backoffMs" to backoffMs)
+                    mapOf("attempt" to task.attempts, "backoffMs" to backoffMs),
                 )
 
                 try {
@@ -277,7 +304,7 @@ class ErrorRecoveryManager(
                         task.category,
                         "${task.code}_FAILURE",
                         "Attempt ${task.attempts} failed for ${task.description}: $sanitizedError",
-                        mapOf("error" to sanitizedError)
+                        mapOf("error" to sanitizedError),
                     )
 
                     if (task.attempts < task.maxRetries) {
@@ -290,32 +317,34 @@ class ErrorRecoveryManager(
                 }
             }
 
-            val wasQueued = synchronized(retryLock) {
-                val removed = retryQueue.remove(task)
-                if (removed) {
-                    exhaustedQueue.removeAll { it.id == task.id }
-                    exhaustedQueue.add(task)
-                    _exhaustedTasks.value = exhaustedQueue.toList()
+            val wasQueued =
+                synchronized(retryLock) {
+                    val removed = retryQueue.remove(task)
+                    if (removed) {
+                        exhaustedQueue.removeAll { it.id == task.id }
+                        exhaustedQueue.add(task)
+                        _exhaustedTasks.value = exhaustedQueue.toList()
+                    }
+                    removed
                 }
-                removed
-            }
             if (!wasQueued) return
 
             val cause = task.lastErrorMessage ?: "Unknown error"
-            val error = DiagnosticError(
-                code = task.code,
-                category = task.category,
-                message = "Operation failed after ${task.maxRetries} retries: $cause",
-                attempts = task.attempts,
-                details = sanitizeMap(mapOf("description" to task.description, "cause" to cause))
-            )
+            val error =
+                DiagnosticError(
+                    code = task.code,
+                    category = task.category,
+                    message = "Operation failed after ${task.maxRetries} retries: $cause",
+                    attempts = task.attempts,
+                    details = sanitizeMap(mapOf("description" to task.description, "cause" to cause)),
+                )
 
             _activeError.value = error
             logTelemetry(
                 task.category,
                 "${task.code}_EXHAUSTED",
                 "Max retries reached for ${task.description}: $cause",
-                mapOf("cause" to cause)
+                mapOf("cause" to cause),
             )
             task.onExhausted?.invoke(error)
         } finally {
@@ -340,15 +369,16 @@ class ErrorRecoveryManager(
 
     /** Explicitly retries a single exhausted dead-letter task by [taskId]. */
     suspend fun retryExhaustedTask(taskId: String): Boolean {
-        val task = synchronized(retryLock) {
-            val found = exhaustedQueue.firstOrNull { it.id == taskId } ?: return@synchronized null
-            exhaustedQueue.remove(found)
-            _exhaustedTasks.value = exhaustedQueue.toList()
-            found.attempts = 0
-            found.lastErrorMessage = null
-            retryQueue.add(found)
-            found
-        } ?: return false
+        val task =
+            synchronized(retryLock) {
+                val found = exhaustedQueue.firstOrNull { it.id == taskId } ?: return@synchronized null
+                exhaustedQueue.remove(found)
+                _exhaustedTasks.value = exhaustedQueue.toList()
+                found.attempts = 0
+                found.lastErrorMessage = null
+                retryQueue.add(found)
+                found
+            } ?: return false
 
         logTelemetry(task.category, "${task.code}_MANUAL_RETRY", "Manually retrying ${task.description}")
         executeTask(task)
@@ -357,18 +387,19 @@ class ErrorRecoveryManager(
 
     /** Explicitly retries all exhausted dead-letter tasks. Returns the number of tasks re-queued. */
     suspend fun retryAllExhausted(): Int {
-        val tasks = synchronized(retryLock) {
-            if (exhaustedQueue.isEmpty()) return@synchronized emptyList<RetryTask>()
-            val copy = exhaustedQueue.toList()
-            exhaustedQueue.clear()
-            _exhaustedTasks.value = emptyList()
-            for (t in copy) {
-                t.attempts = 0
-                t.lastErrorMessage = null
-                retryQueue.add(t)
+        val tasks =
+            synchronized(retryLock) {
+                if (exhaustedQueue.isEmpty()) return@synchronized emptyList<RetryTask>()
+                val copy = exhaustedQueue.toList()
+                exhaustedQueue.clear()
+                _exhaustedTasks.value = emptyList()
+                for (t in copy) {
+                    t.attempts = 0
+                    t.lastErrorMessage = null
+                    retryQueue.add(t)
+                }
+                copy
             }
-            copy
-        }
         if (tasks.isEmpty()) return 0
         for (task in tasks) {
             logTelemetry(task.category, "${task.code}_MANUAL_RETRY", "Manually retrying ${task.description}")
@@ -378,19 +409,23 @@ class ErrorRecoveryManager(
     }
 
     /** Cancels all in-flight recovery jobs and clears queued retries (e.g. during logout/teardown). */
-    fun cancelPendingTasks(clearExhausted: Boolean = false, excludeJob: Job? = null) {
-        val jobsToCancel = synchronized(retryLock) {
-            retryQueue.clear()
-            runningTaskIds.clear()
-            if (clearExhausted) {
-                exhaustedQueue.clear()
-                _exhaustedTasks.value = emptyList()
+    fun cancelPendingTasks(
+        clearExhausted: Boolean = false,
+        excludeJob: Job? = null,
+    ) {
+        val jobsToCancel =
+            synchronized(retryLock) {
+                retryQueue.clear()
+                runningTaskIds.clear()
+                if (clearExhausted) {
+                    exhaustedQueue.clear()
+                    _exhaustedTasks.value = emptyList()
+                }
+                _isRetrying.value = false
+                val jobs = activeJobs.filter { it != excludeJob }
+                activeJobs.removeAll(jobs.toSet())
+                jobs
             }
-            _isRetrying.value = false
-            val jobs = activeJobs.filter { it != excludeJob }
-            activeJobs.removeAll(jobs.toSet())
-            jobs
-        }
         jobsToCancel.forEach { it.cancel() }
     }
 
