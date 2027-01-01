@@ -3,7 +3,12 @@
 package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.directory.ClassifiedHit
+import app.linkpoint.core.directory.DirectoryEventInfo
+import app.linkpoint.core.directory.DirectoryParcelInfo
 import app.linkpoint.core.directory.EventHit
+import app.linkpoint.core.directory.GroupHit
+import app.linkpoint.core.directory.LandHit
 import app.linkpoint.core.directory.PlaceHit
 import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.names.PeopleHit
@@ -14,6 +19,8 @@ internal object CoreMessageCodec {
     private const val UUID_BYTE_SIZE = 16
     private const val TERRAIN_TEXTURE_COUNT = 4
     private const val KICK_USER_HEADER_BYTES = 6
+    private const val PAY_PRICE_BUTTON_BYTES = 4
+    private const val PAY_PRICE_DEFAULT = -2
 
     fun parseOrNull(
         id: Int,
@@ -45,6 +52,7 @@ internal object CoreMessageCodec {
             Msg.ScriptDialog -> parseScriptDialog(r)
             Msg.ScriptQuestion -> parseScriptQuestion(r)
             Msg.LoadURL -> Incoming.LoadUrl(r.str1(), r.uuid(), r.uuid(), r.bool(), r.str1(), r.str1())
+            Msg.PayPriceReply -> parsePayPriceReply(r)
             Msg.GenericMessage -> {
                 r.uuid()
                 r.uuid()
@@ -131,6 +139,7 @@ internal object CoreMessageCodec {
                     },
                 )
             }
+            Msg.EstateCovenantReply -> ParcelMessageCodec.decodeEstateCovenantReply(r)
             else -> null
         }
 
@@ -168,6 +177,11 @@ internal object CoreMessageCodec {
             }
             Msg.DirPlacesReply -> parseDirPlacesReply(r)
             Msg.DirEventsReply -> parseDirEventsReply(r)
+            Msg.DirGroupsReply -> parseDirGroupsReply(r)
+            Msg.DirClassifiedReply -> parseDirClassifiedReply(r)
+            Msg.DirLandReply -> parseDirLandReply(r)
+            Msg.ParcelInfoReply -> parseParcelInfoReply(r)
+            Msg.EventInfoReply -> parseEventInfoReply(r)
             else -> null
         }
 
@@ -276,6 +290,17 @@ internal object CoreMessageCodec {
         return Incoming.ScriptQuestion(taskId, itemId, objectName, objectOwner, questions, experienceId)
     }
 
+    private fun parsePayPriceReply(r: WireReader): Incoming.PayPriceReply {
+        val objectId = r.uuid()
+        val defaultPayPrice = r.s32()
+        val buttonCount = if (r.remaining > 0) r.u8() else 0
+        val buttons =
+            List(buttonCount) {
+                if (r.remaining >= PAY_PRICE_BUTTON_BYTES) r.s32() else PAY_PRICE_DEFAULT
+            }
+        return Incoming.PayPriceReply(objectId, defaultPayPrice, buttons)
+    }
+
     private fun parseRegionHandshake(r: WireReader): Incoming.RegionHandshake {
         val flags = r.u32()
         val access = r.u8()
@@ -326,6 +351,113 @@ internal object CoreMessageCodec {
             }
         val status = if (r.remaining >= 1 && r.u8() > 0) r.s32() else 0
         return Incoming.EventsSearchResults(queryId, hits, status)
+    }
+
+    private fun parseDirGroupsReply(r: WireReader): Incoming.GroupsSearchResults {
+        r.uuid()
+        val queryId = r.uuid()
+        val n = r.u8()
+        val hits = List(n) { GroupHit(r.uuid(), r.str1(), r.s32(), r.f32()) }
+        return Incoming.GroupsSearchResults(queryId, hits)
+    }
+
+    private fun parseDirClassifiedReply(r: WireReader): Incoming.ClassifiedsSearchResults {
+        r.uuid()
+        val queryId = r.uuid()
+        val n = r.u8()
+        val hits =
+            List(n) {
+                ClassifiedHit(r.uuid(), r.str1(), r.u8(), r.u32(), r.u32(), r.s32())
+            }
+        val status = if (r.remaining >= 1 && r.u8() > 0) r.s32() else 0
+        return Incoming.ClassifiedsSearchResults(queryId, hits, status)
+    }
+
+    private fun parseDirLandReply(r: WireReader): Incoming.LandSearchResults {
+        r.uuid()
+        val queryId = r.uuid()
+        val n = r.u8()
+        val hits =
+            List(n) {
+                LandHit(r.uuid(), r.str1(), r.bool(), r.bool(), r.s32(), r.s32())
+            }
+        return Incoming.LandSearchResults(queryId, hits)
+    }
+
+    private fun parseParcelInfoReply(r: WireReader): Incoming.ParcelInfoReply {
+        r.uuid()
+        val parcelId = r.uuid()
+        val ownerId = r.uuid()
+        val name = r.str1()
+        val desc = r.str1()
+        val actualArea = r.s32()
+        val billableArea = r.s32()
+        val flags = r.u8()
+        val globalX = r.f32()
+        val globalY = r.f32()
+        val globalZ = r.f32()
+        val simName = r.str1()
+        val snapshotId = r.uuid()
+        val dwell = r.f32()
+        val salePrice = if (r.remaining >= Int.SIZE_BYTES) r.s32() else 0
+        val auctionId = if (r.remaining >= Int.SIZE_BYTES) r.s32() else 0
+        return Incoming.ParcelInfoReply(
+            DirectoryParcelInfo(
+                parcelId = parcelId,
+                ownerId = ownerId,
+                name = name,
+                desc = desc,
+                actualArea = actualArea,
+                billableArea = billableArea,
+                flags = flags,
+                globalX = globalX,
+                globalY = globalY,
+                globalZ = globalZ,
+                simName = simName,
+                snapshotId = snapshotId,
+                dwell = dwell,
+                salePrice = salePrice,
+                auctionId = auctionId,
+            ),
+        )
+    }
+
+    private fun parseEventInfoReply(r: WireReader): Incoming.EventInfoReply {
+        r.uuid()
+        val eventId = r.u32()
+        val creator = r.str1()
+        val name = r.str1()
+        val category = r.str1()
+        val desc = r.str2()
+        val date = r.str1()
+        val dateUtc = r.u32()
+        val duration = r.u32().toInt()
+        val cover = r.u32().toInt()
+        val amount = r.u32().toInt()
+        val simName = r.str1()
+        val globalX = r.f64()
+        val globalY = r.f64()
+        val globalZ = r.f64()
+        val eventFlags = r.u32().toInt()
+        return Incoming.EventInfoReply(
+            DirectoryEventInfo(
+                eventId = eventId,
+                creator = creator,
+                name = name,
+                category = category,
+                desc = desc,
+                date = date,
+                dateUtc = dateUtc,
+                duration = duration,
+                cover = cover,
+                amount = amount,
+                simName = simName,
+                globalX = globalX,
+                globalY = globalY,
+                globalZ = globalZ,
+                eventFlags = eventFlags,
+            ),
+        )
     }
 
     private fun parseMoneyBalance(r: WireReader): Incoming.MoneyBalance {

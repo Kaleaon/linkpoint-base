@@ -221,9 +221,13 @@ class RenderModeSessionTest {
     @Test
     fun capsWantedListsAvatarRenderInfo() {
         assertTrue(Caps.WANTED.contains("AvatarRenderInfo"))
+        assertTrue(Caps.WANTED.contains("DeclineFriendship"))
+        assertTrue(Caps.WANTED.contains("UpdateGestureAgentInventory"))
         // U-62 added SpatialVoiceModerationRequest to the wanted caps.
         // U-63 adds UpdateAgentLanguage to the wanted caps.
         // s1352 added UpdateNotecardAgentInventory to the wanted caps.
-        assertEquals(30, Caps.WANTED.size)
+        // Offline friendship capability support adds DeclineFriendship.
+        // Gesture upload support adds UpdateGestureAgentInventory.
+        assertEquals(32, Caps.WANTED.size)
     }
 }

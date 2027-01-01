@@ -1,3 +1,6 @@
+import org.gradle.api.tasks.testing.AbstractTestTask
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.api.tasks.testing.logging.TestLogEvent
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
@@ -223,9 +226,20 @@ kotlin {
             // `api` dependency of the Android core module).
             api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
         }
-        commonTest.dependencies {
-            implementation(kotlin("test"))
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+        val commonTest by getting {
+            dependencies {
+                implementation(kotlin("test"))
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+            }
+        }
+        val macosTest by creating {
+            dependsOn(commonTest)
+        }
+        val macosArm64Test by getting {
+            dependsOn(macosTest)
+        }
+        val macosX64Test by getting {
+            dependsOn(macosTest)
         }
         jvmTest.dependencies {
             // The migrated core test suite is JUnit 4, as it was in
@@ -326,6 +340,17 @@ tasks.named<Test>("jvmTest") {
     maxHeapSize = "4g"
 }
 
+tasks.withType<AbstractTestTask>().configureEach {
+    testLogging {
+        events(TestLogEvent.FAILED)
+        exceptionFormat = TestExceptionFormat.FULL
+        showExceptions = true
+        showCauses = true
+        showStackTraces = true
+        showStandardStreams = false
+    }
+}
+
 spotless {
     ratchetFrom("4ff6978b2f7da90b791f98a0a2d1f98d33e697bd")
     kotlin {
@@ -355,6 +380,7 @@ detekt {
             "src/jvmTest/kotlin",
             "src/linuxMain/kotlin",
             "src/linuxX64Test/kotlin",
+            "src/macosTest/kotlin",
             "src/mingwMain/kotlin",
             "src/nativeMain/kotlin",
             "src/posixMain/kotlin",

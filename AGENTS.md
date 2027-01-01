@@ -51,13 +51,18 @@ Run these formatting, static analysis, and hygiene checks locally before opening
 # Auto-format modified Kotlin and Gradle Kotlin script files
 ./gradlew spotlessApply
 
-# Verify formatting against .editorconfig (strict, ratcheted from adoption commit)
-./gradlew spotlessCheck
+# Verify formatting against .editorconfig (ratcheted) and run Detekt across all 12 KMP source sets
+./gradlew spotlessCheck detekt
 
-# Run Detekt static analysis across all 12 Kotlin Multiplatform source sets
-./gradlew detekt
+# Run CI guardrail unit tests
+PYTHONPATH=tools/ci python3 -m unittest discover -s tools/ci
 
-# Run all pre-commit hygiene and Kotlin guardrail hooks
+# Check Kotlin production file-size ceiling (add --base-ref origin/main to verify PR ratchet)
+python3 tools/ci/check_kotlin_file_size.py
+python3 tools/ci/check_kotlin_file_size.py --base-ref origin/main
+
+# Run all pre-commit hygiene and local Kotlin guardrail hooks
+# (CI sets SKIP=spotless-check,detekt,kotlin-file-size here and runs those checks once in dedicated steps)
 pre-commit run --all-files
 ```
 
@@ -122,6 +127,27 @@ On non-Windows hosts, you can still cross-compile `commonMain`, `nativeMain`, an
 ./gradlew :compileKotlinMingwX64
 ```
 
+### Gradle Wrapper & Dependency Verification
+
+This repository cryptographically verifies both the Gradle wrapper distribution and all third-party plugins and dependencies:
+
+- **Wrapper distribution checksum (`gradle/wrapper/gradle-wrapper.properties`)**: `distributionSha256Sum` pins the official SHA-256 digest of the Gradle distribution archive. When upgrading Gradle, fetch the official checksum from `https://services.gradle.org/distributions/gradle-<version>-bin.zip.sha256` and update the wrapper while preserving `networkTimeout=120000`:
+  ```bash
+  ./gradlew wrapper \
+    --gradle-version <version> \
+    --gradle-distribution-sha256-sum <sha256> \
+    --network-timeout 120000
+  ```
+- **Dependency verification (`gradle/verification-metadata.xml` and `gradle/verification-keyring.keys`)**: Gradle enforces PGP signature and SHA-256 verification (`pgp,sha256`) for all plugins and libraries resolved from `google()`, `mavenCentral()`, and `gradlePluginPortal()`. When adding or bumping a plugin or dependency in `build.gradle.kts`, refresh the verification metadata and ASCII-armored keyring:
+  ```bash
+  ./gradlew --write-verification-metadata pgp,sha256 --export-keys \
+    verifyCommonTestImports compileCommonMainKotlinMetadata compileKotlinJvm jvmTest \
+    spotlessCheck detekt compileDebugKotlinAndroid assembleDebug \
+    compileKotlinMingwX64 compileKotlinLinuxX64 dependencies
+  rm -f gradle/verification-keyring.gpg
+  ```
+  Review the resulting diff in `gradle/verification-metadata.xml` (checking any newly added `<trusted-key>`, `<ignored-key>`, or `<sha256>` entries) and commit both `gradle/verification-metadata.xml` and `gradle/verification-keyring.keys` (do not commit the binary `gradle/verification-keyring.gpg`). Then re-run `./gradlew verifyCommonTestImports compileCommonMainKotlinMetadata jvmTest` without `--write-verification-metadata` to confirm verification passes.
+
 ## Style & Static Analysis Guardrails
 
 - **Code style**: `.editorconfig` codifies `kotlin.code.style=official` (`ktlint_official`) with 4-space indentation, LF line endings, final newlines, trimmed trailing whitespace, and a 120-character line limit for `.kt` and `.kts` files.
@@ -131,11 +157,29 @@ On non-Windows hosts, you can still cross-compile `commonMain`, `nativeMain`, an
 
 ## CI Tiers & Pull Requests
 
+- **`main` is pull-request-only**: Direct pushes, force pushes, and branch deletion on `main` are blocked by the versioned GitHub branch protection ruleset in `.github/rulesets/main-protection.json`. All changes must land via a pull request targeting `main` with resolved review threads and up-to-date passing status checks.
+- **Required status checks on `main`** (both enforced by `.github/rulesets/main-protection.json` with `strict_required_status_checks_policy: true`):
+  - **`CI Gate`** (`.github/workflows/ci.yml`, job `ci-gate`): Always-running aggregator job (`needs: [changes, ubuntu, cross-os]`, `if: always()`) that requires **Detect Native & Build Changes** (`changes`) and **Ubuntu (JVM, Android, Linux)** (`ubuntu`) to succeed, requires **macOS (Apple Frameworks & Tests)** and **Windows (MinGW)** (`cross-os`) to succeed whenever `run_native == 'true'`, and allows `cross-os` to be skipped only when `run_native != 'true'`.
+  - **`Pre-commit, Spotless & Detekt`** (`.github/workflows/lint.yml`, job `lint`): Always-running pre-commit hygiene hooks, CI guardrail unit tests, Kotlin file-size ceiling check, Spotless, and Detekt checks.
 - Every pull request to `main` runs the **Ubuntu** job (`:jvmTest`, `:compileDebugKotlinAndroid`, `:assembleDebug`, `:compileKotlinLinuxX64`, `:linuxX64Test`, plus `:compileKotlinLinuxArm64` when ARM64 cross-headers are present).
 - **macOS** and **Windows** jobs run automatically on:
   - Pushes to `main`, daily scheduled runs, and manual `workflow_dispatch` runs.
   - Pull requests that modify `src/appleMain/`, `src/mingwMain/`, `src/posixMain/`, `src/nativeMain/`, `build.gradle.kts`, or `gradle.properties`.
   - Pull requests labeled with `run-all-os`.
+- **Applying or syncing the `main` branch ruleset** (repository admin action):
+  ```bash
+  # Create the ruleset on GitHub from the versioned manifest
+  gh api --method POST repos/Kaleaon/linkpoint-base/rulesets \
+    --input .github/rulesets/main-protection.json
+
+  # Or update an existing ruleset (replace <ruleset-id> from `gh api repos/Kaleaon/linkpoint-base/rulesets`)
+  gh api --method PUT repos/Kaleaon/linkpoint-base/rulesets/<ruleset-id> \
+    --input .github/rulesets/main-protection.json
+
+  # Verify the active ruleset and branch protection status
+  gh api repos/Kaleaon/linkpoint-base/rulesets --jq '.[] | {id, name, enforcement}'
+  gh api repos/Kaleaon/linkpoint-base/branches/main --jq '.protected'
+  ```
 
 ## Local Release Artifact Build Commands
 

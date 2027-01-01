@@ -26,10 +26,14 @@ import app.linkpoint.core.macro.MacroSource
 import app.linkpoint.core.mode.TextModeSettings
 import app.linkpoint.core.mode.ViewerMode
 import app.linkpoint.core.model.AvatarProfile
+import app.linkpoint.core.model.BuyObjectResult
 import app.linkpoint.core.model.ChatEntry
+import app.linkpoint.core.model.EstateCovenantInfo
 import app.linkpoint.core.model.GroupChatInvite
 import app.linkpoint.core.model.GroupNotice
+import app.linkpoint.core.model.GroupProfile
 import app.linkpoint.core.model.InventoryItem
+import app.linkpoint.core.model.ObjectPayPriceInfo
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.TaskInventoryItem
 import app.linkpoint.core.model.TeleportPhase
@@ -104,6 +108,7 @@ class ViewerSession(
     private val inventoryDelegate = SessionInventoryDelegate(ctx)
     private val economyRender = SessionEconomyRenderDelegate(ctx)
     private val automation = SessionAutomationDelegate(ctx)
+    private val teleportCoordinator = TeleportCoordinator(ctx)
 
     init {
         ctx.connection = connection
@@ -115,6 +120,7 @@ class ViewerSession(
         ctx.inventoryDelegate = inventoryDelegate
         ctx.economyRender = economyRender
         ctx.automation = automation
+        ctx.teleport = teleportCoordinator
     }
 
     val state get() = ctx.state
@@ -122,6 +128,8 @@ class ViewerSession(
     val chat get() = ctx.chat
     val friends get() = ctx.friends
     val nearby get() = ctx.nearby
+
+    val radarPresenceEvents get() = ctx.radarPresenceEvents
     val region get() = ctx.region
     val balance get() = ctx.balance
     val moneyTransactions get() = ctx.moneyTransactions
@@ -153,12 +161,29 @@ class ViewerSession(
     val conversationStore get() = ctx.conversationStore
     val chatHistoryStore get() = ctx.chatHistoryStore
     val activeConversation get() = ctx.activeConversation
+    val presenceStatus get() = ctx.presenceStatus
+    val presenceAutoResponseConfig get() = ctx.presenceAutoResponseConfig
     val centralBake get() = ctx.centralBake
     val ownAppearance get() = ctx.ownAppearance
+
+    /**
+     * Force an avatar texture rebake for the current COF version: asks the
+     * simulator to re-push our avatar textures (`avatartexturesrequest`)
+     * and requests a forced server bake that bypasses the COF watermark
+     * guards while preserving in-flight serialization.
+     */
+    suspend fun rebakeAvatarTextures(cofVersion: Int? = null): app.linkpoint.core.scene.BakeOutcome {
+        val resolvedCof = cofVersion ?: maxOf(ownAppearance.cofVersion, appearances.selfCofVersion ?: -1)
+        ownAppearance.sendAvatarTexturesRequest()
+        return centralBake.requestBake(resolvedCof, force = true)
+    }
+
     val animationAssets get() = ctx.animationAssets
     val materialFetcher get() = ctx.materialFetcher
     val meshFetcher get() = ctx.meshFetcher
     val gestureFetcher get() = ctx.gestureFetcher
+    val activeGestureIds get() = ctx.activeGestureIds
+    val activeGestureTriggers get() = ctx.activeGestureTriggers
     val materialWriter get() = ctx.materialWriter
     val materialUpdatesPending get() = ctx.materialUpdatesPending
     val materialFlushNeeded get() = ctx.materialFlushNeeded
@@ -215,22 +240,23 @@ class ViewerSession(
 
     suspend fun connect(result: LoginResult) = connection.connect(result)
 
-    fun startTeleportSession(destination: String): TeleportSessionState = connection.startTeleportSession(destination)
+    fun startTeleportSession(destination: String): TeleportSessionState =
+        teleportCoordinator.startTeleportSession(destination)
 
     fun updateTeleportProgress(
         phase: TeleportPhase,
         stepPercent: Int,
         statusText: String,
         regionName: String? = null,
-    ) = connection.updateTeleportProgress(phase, stepPercent, statusText, regionName)
+    ) = teleportCoordinator.updateTeleportProgress(phase, stepPercent, statusText, regionName)
 
-    fun failTeleportSession(reason: String) = connection.failTeleportSession(reason)
+    fun failTeleportSession(reason: String) = teleportCoordinator.failTeleportSession(reason)
 
-    fun completeTeleportSession(regionName: String? = null) = connection.completeTeleportSession(regionName)
+    fun completeTeleportSession(regionName: String? = null) = teleportCoordinator.completeTeleportSession(regionName)
 
-    fun cancelTeleportSession() = connection.cancelTeleportSession()
+    fun cancelTeleportSession() = teleportCoordinator.cancelTeleportSession()
 
-    fun retryTeleport() = connection.retryTeleport()
+    fun retryTeleport() = teleportCoordinator.retryTeleport()
 
     suspend fun retryRecovery(): Int = connection.retryRecovery()
 
@@ -276,6 +302,41 @@ class ViewerSession(
                 app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
     ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.EventHit>? =
         social.searchEvents(text, queryStart, day, category, flags)
+
+    suspend fun searchGroups(
+        text: String,
+        queryStart: Int = 0,
+        flags: Int =
+            app.linkpoint.core.names.DirFindFlags.GROUPS or
+                app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.GroupHit>? =
+        social.searchGroups(text, queryStart, flags)
+
+    suspend fun searchClassifieds(
+        text: String,
+        queryStart: Int = 0,
+        category: Int = app.linkpoint.core.directory.ClassifiedCategory.ANY,
+        flags: Int = app.linkpoint.core.directory.ClassifiedQueryFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.ClassifiedHit>? =
+        social.searchClassifieds(text, queryStart, category, flags)
+
+    suspend fun searchLand(
+        queryStart: Int = 0,
+        searchType: Int = app.linkpoint.core.directory.LandSearchType.ALL,
+        price: Int = 0,
+        area: Int = 0,
+        flags: Int =
+            app.linkpoint.core.names.DirFindFlags.PRICES_SORT or
+                app.linkpoint.core.names.DirFindFlags.SORT_ASC or
+                app.linkpoint.core.names.DirFindFlags.INCLUDE_ALL_MATURITIES,
+    ): app.linkpoint.core.directory.DirectoryPage<app.linkpoint.core.directory.LandHit>? =
+        social.searchLand(queryStart, searchType, price, area, flags)
+
+    suspend fun requestParcelInfo(parcelId: Uuid): app.linkpoint.core.directory.DirectoryParcelInfo? =
+        social.requestParcelInfo(parcelId)
+
+    suspend fun requestEventInfo(eventId: Long): app.linkpoint.core.directory.DirectoryEventInfo? =
+        social.requestEventInfo(eventId)
 
     suspend fun requestObjectProperties(
         ids: Collection<Uuid>,
@@ -438,7 +499,7 @@ class ViewerSession(
 
     fun landmarks(): List<InventoryItem> = areaSearch.landmarks()
 
-    fun teleportToLandmark(landmarkId: Uuid) = areaSearch.teleportToLandmark(landmarkId)
+    fun teleportToLandmark(landmarkId: Uuid) = teleportCoordinator.teleportToLandmark(landmarkId)
 
     fun startAnimation(animId: Uuid) = areaSearch.startAnimation(animId)
 
@@ -449,6 +510,21 @@ class ViewerSession(
     fun playGesture(itemId: Uuid): Boolean = areaSearch.playGesture(itemId)
 
     fun playGestureAsset(assetId: Uuid): Boolean = areaSearch.playGestureAsset(assetId)
+
+    fun setGestureActive(
+        itemId: Uuid,
+        active: Boolean,
+    ): Boolean = areaSearch.setGestureActive(itemId, active)
+
+    fun refreshActiveGestureTriggers() = areaSearch.refreshActiveGestureTriggers()
+
+    fun sendSoundTrigger(
+        soundId: Uuid,
+        gain: Float = 1f,
+        position: FloatArray? = null,
+        objectId: Uuid? = null,
+        parentId: Uuid = Uuid.ZERO,
+    ): Boolean = areaSearch.sendSoundTrigger(soundId, gain, position, objectId, parentId)
 
     fun posedPose(
         subjectId: Uuid,
@@ -557,6 +633,11 @@ class ViewerSession(
         toId: Uuid,
         message: String = "Join me",
     ) = social.offerTeleport(toId, message)
+
+    fun requestTeleport(
+        toId: Uuid,
+        message: String = "Please teleport me",
+    ) = social.requestTeleport(toId, message)
 
     fun sendChat(
         text: String,
@@ -685,6 +766,11 @@ class ViewerSession(
 
     fun requestGroupProfile(groupId: Uuid) = group.requestGroupProfile(groupId)
 
+    suspend fun requestGroupProfileAsync(
+        groupId: Uuid,
+        timeoutMs: Long = 8_000L,
+    ): GroupProfile? = group.requestGroupProfileAsync(groupId, timeoutMs)
+
     fun requestGroupRoles(groupId: Uuid) = group.requestGroupRoles(groupId)
 
     fun requestGroupTitles(groupId: Uuid) = group.requestGroupTitles(groupId)
@@ -712,6 +798,11 @@ class ViewerSession(
     )
 
     fun joinGroup(groupId: Uuid) = group.joinGroup(groupId)
+
+    suspend fun joinGroupAsync(
+        groupId: Uuid,
+        timeoutMs: Long = 8_000L,
+    ): Boolean? = group.joinGroupAsync(groupId, timeoutMs)
 
     fun leaveGroup(groupId: Uuid) = group.leaveGroup(groupId)
 
@@ -815,6 +906,25 @@ class ViewerSession(
         description: String = "",
     ): InventoryItem = inventoryDelegate.createNotecardAsync(folderId, name, bodyText, description)
 
+    suspend fun saveGesture(
+        itemId: Uuid,
+        gesture: app.linkpoint.core.scene.Gesture,
+    ): Uuid = inventoryDelegate.saveGesture(itemId, gesture)
+
+    suspend fun saveGestureData(
+        itemId: Uuid,
+        encoded: ByteArray,
+    ): Uuid = inventoryDelegate.saveGestureData(itemId, encoded)
+
+    suspend fun createGestureAsync(
+        folderId: Uuid,
+        name: String,
+        gesture: app.linkpoint.core.scene.Gesture =
+            app.linkpoint.core.scene
+                .Gesture(0, 0L, "", "", emptyList()),
+        description: String = "",
+    ): InventoryItem = inventoryDelegate.createGestureAsync(folderId, name, gesture, description)
+
     fun giveInventoryItem(
         itemId: Uuid,
         recipientId: Uuid,
@@ -829,6 +939,8 @@ class ViewerSession(
     suspend fun deleteInventoryItem(itemId: Uuid) = inventoryDelegate.deleteInventoryItem(itemId)
 
     suspend fun deleteInventoryFolder(folderId: Uuid) = inventoryDelegate.deleteInventoryFolder(folderId)
+
+    suspend fun purgeInventoryFolder(folderId: Uuid) = inventoryDelegate.purgeInventoryFolder(folderId)
 
     suspend fun renameInventoryItem(
         itemId: Uuid,
@@ -940,6 +1052,26 @@ class ViewerSession(
 
     fun refreshBalance() = economyRender.refreshBalance()
 
+    /** Returns the most recently received PayPriceReply for [objectId], if cached. */
+    fun cachedObjectPayPrice(objectId: Uuid): ObjectPayPriceInfo? = economyRender.cachedObjectPayPrice(objectId)
+
+    /** Fires a non-blocking RequestPayPrice (Low 161) to populate [cachedObjectPayPrice]. */
+    fun requestObjectPayPriceAsync(objectId: Uuid): Boolean = economyRender.requestObjectPayPriceAsync(objectId)
+
+    /** Sends RequestPayPrice (Low 161) and awaits PayPriceReply (Low 162) up to [timeoutMs]. */
+    suspend fun requestObjectPayPrice(
+        objectId: Uuid,
+        timeoutMs: Long = 5_000L,
+    ): ObjectPayPriceInfo? = economyRender.requestObjectPayPrice(objectId, timeoutMs)
+
+    /** Sends a single-shot ObjectBuy (Low 102) purchase request and refreshes L$ balance. */
+    suspend fun buyObjectAsync(
+        localId: Long,
+        saleType: Int,
+        salePrice: Int,
+        categoryId: Uuid? = null,
+    ): BuyObjectResult = economyRender.buyObjectAsync(localId, saleType, salePrice, categoryId)
+
     fun payResident(
         residentId: Uuid,
         amount: Int,
@@ -966,14 +1098,80 @@ class ViewerSession(
         description: String,
     ) = economyRender.transferMoney(destId, amount, transactionType, flags, description)
 
+    /**
+     * Send `ParcelBuy` (Low 213) for [localId] for personal or group ownership.
+     * Exported Objective-C selector:
+     * `buyParcelLocalId:forGroup:groupId:removeContribution:parcelArea:parcelPrice:`.
+     */
+    fun buyParcel(
+        localId: Int,
+        forGroup: Boolean,
+        groupId: Uuid?,
+        removeContribution: Boolean,
+        parcelArea: Int,
+        parcelPrice: Int,
+    ): Boolean =
+        economyRender.buyParcel(
+            localId = localId,
+            forGroup = forGroup,
+            groupId = groupId,
+            removeContribution = removeContribution,
+            parcelArea = parcelArea,
+            parcelPrice = parcelPrice,
+        )
+
+    /**
+     * Validate local L$ balance and pass eligibility and send `ParcelBuyPass` (Low 206) for [localId].
+     * Exported Objective-C selector: `buyParcelPassLocalId:`.
+     */
+    fun buyParcelPass(localId: Int): Boolean = economyRender.buyParcelPass(localId)
+
+    /**
+     * Send `ParcelDeedToGroup` (Low 207) to deed [localId] to [groupId].
+     * Exported Objective-C selector: `deedParcelToGroupLocalId:groupId:contributeWithDeed:`.
+     */
+    fun deedParcelToGroup(
+        localId: Int,
+        groupId: Uuid,
+        contributeWithDeed: Boolean,
+    ): Boolean = economyRender.deedParcelToGroup(localId, groupId, contributeWithDeed)
+
+    /**
+     * Send `ParcelRelease` (Low 212) to abandon [localId] back to the estate.
+     * Exported Objective-C selector: `abandonParcelLocalId:`.
+     */
+    fun abandonParcel(localId: Int): Boolean = economyRender.abandonParcel(localId)
+
+    /**
+     * Request the active region's estate covenant via `EstateCovenantRequest` (Low 203)
+     * and await `EstateCovenantReply` (Low 204) up to [timeoutMs].
+     * Exported Objective-C selector: `requestEstateCovenantTimeoutMs:completionHandler:`.
+     */
+    suspend fun requestEstateCovenant(timeoutMs: Long = 8_000L): EstateCovenantInfo? =
+        economyRender.requestEstateCovenant(timeoutMs)
+
+    /** Resolve the active grid's LindeX / Buy L$ web portal URL. */
+    fun buyCurrencyUrl(
+        gridLoginUrl: String? = null,
+        gridKey: String? = null,
+        configuredUrl: String? = null,
+    ): String? = economyRender.buyCurrencyUrl(gridLoginUrl, gridKey, configuredUrl)
+
+    /** Resolve the active grid's web transaction history URL. */
+    fun transactionHistoryUrl(
+        gridLoginUrl: String? = null,
+        gridKey: String? = null,
+        configuredUrl: String? = null,
+    ): String? = economyRender.transactionHistoryUrl(gridLoginUrl, gridKey, configuredUrl)
+
     suspend fun teleport(
         regionName: String,
         x: Float = 128f,
         y: Float = 128f,
         z: Float = 30f,
-    ) = connection.teleport(regionName, x, y, z)
+    ) = teleportCoordinator.teleport(regionName, x, y, z)
 
-    fun teleportHome() = connection.teleportHome()
+    fun teleportHome() = teleportCoordinator.teleportHome()
 
     suspend fun logout() = connection.logout()
 
@@ -1119,4 +1317,14 @@ class ViewerSession(
         targetId: Uuid,
         offset: FloatArray? = null,
     ) = connection.requestSitOnObject(targetId, offset)
+
+    fun setPresenceStatus(status: app.linkpoint.core.im.PresenceStatus) = connection.setPresenceStatus(status)
+
+    fun updatePresenceAutoResponseConfig(config: app.linkpoint.core.im.PresenceAutoResponseConfig) =
+        connection.updatePresenceAutoResponseConfig(config)
+
+    fun sendBusyAutoResponse(
+        toId: Uuid,
+        text: String,
+    ) = social.sendBusyAutoResponse(toId, text)
 }

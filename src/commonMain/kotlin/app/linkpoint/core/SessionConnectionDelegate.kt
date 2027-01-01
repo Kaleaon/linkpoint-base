@@ -20,6 +20,7 @@
 package app.linkpoint.core
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.concurrent.SynchronizedMap
 import app.linkpoint.core.env.RegionEnvironment
 import app.linkpoint.core.i18n.LocalizedMessage
 import app.linkpoint.core.i18n.StringKeys
@@ -38,42 +39,45 @@ import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.model.MediaPlayback
 import app.linkpoint.core.model.RecoveryPhase
 import app.linkpoint.core.model.SessionRecoveryState
-import app.linkpoint.core.model.TeleportPhase
-import app.linkpoint.core.model.TeleportSessionState
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.net.AgentControl
 import app.linkpoint.core.net.Caps
+import app.linkpoint.core.net.Circuit
 import app.linkpoint.core.net.DiagnosticError
 import app.linkpoint.core.net.ErrorRecoveryManager
 import app.linkpoint.core.net.EventQueue
 import app.linkpoint.core.net.EventQueueExit
 import app.linkpoint.core.net.HttpException
-import app.linkpoint.core.net.MapBlockInfo
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Msg
-import app.linkpoint.core.net.Outgoing
+import app.linkpoint.core.net.Received
 import app.linkpoint.core.render.AvatarRenderInfoClient
 import app.linkpoint.core.render.AvatarRenderInfoLoop
 import app.linkpoint.core.render.RenderInfoRegionReport
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal const val MAX_HANDSHAKE_BUFFER_PACKETS = 512
 
 internal class SessionConnectionDelegate(
     private val ctx: SessionContext,
@@ -86,99 +90,26 @@ internal class SessionConnectionDelegate(
             errorRecoveryManager.clearActiveError()
             _recoveryState.value = SessionRecoveryState(isOnline = networkMonitor.isOnline.value)
             _state.value = ConnectionState.CONNECTING
-            _chat.value = emptyList()
-            _filterLog.value = emptyList()
-            drawDistanceOverrideMeters = null
-            bandwidthKbps =
-                defaultBandwidthKbps()
-            _region.value = null
-            _balance.value = null
-            scene.clear()
-            particleScene.clear()
-            grassScene.clear()
-            heightmap.clear()
-            appearances.clear()
-            attachments.clear()
-            animesh.clear()
-            macros.clear()
-            animationPlayer.clear()
-            poser.clear()
-            legacyPoseAnimation =
-                null
-            animationAssets.clear()
-            materialFetcher.clear()
-            meshFetcher.clear()
-            gestureFetcher.clear()
-            ownAnimations.clear()
-            materialWriter.clear()
-            _materialUpdatesPending.value =
-                0
-            _materialFlushNeeded.value = false
-            unknownStreamingMethodsSeen = 0
-            ownAppearance.onDisconnected()
-            gameControl.clear()
-            _gameControlEnabled.value =
-                false
-            _gameControlActions.value = GameControlActions()
-            _cameraState.value =
-                app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE
-            directorMachine.reset()
-            _directorTrack.value =
-                null
-            _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE
             directorTicker?.cancel()
-            directorTicker =
-                null
+            directorTicker = null
             economyRender.cancelComplexityWorker()
-            _avatarComplexity.value = emptyMap()
-            _controlAvatarComplexity.value = emptyMap()
-            _reportedComplexity.value =
-                emptyMap()
-            _renderInfoRegion.value = null
-            avatarRenderTimes.clear()
-            _groups.value = emptyList()
-            groupStore.clear()
-            muteStore.clear()
-            nameStore.clear()
-            directoryStore.clear()
-            conversationStore.clear()
-            chatHistoryStore.clear()
             chatHistoryRefreshJobs.values.forEach { it.cancel() }
             chatHistoryRefreshJobs.clear()
-            transactionHistory.clear()
-            profileStore.clear()
-            propertiesStore.clear()
-            derenderStore.clear()
-            _activeConversation.value =
-                null
-            requestedNames.clear()
-            requestedProperties.clear()
-            xfer.clear()
-            _parcel.value = null
-            _offers.value =
-                emptyList()
-            capsSettled = CompletableDeferred()
-            offlineMessagesRequested = false
-            chatHistoryRequested = false
-            orphanRecoveryDone =
-                false
-            _taskInventories.value = emptyMap()
-            _objectProperties.value = emptyMap()
-            for ((txId, _) in createItemWaiters.entriesSnapshot()) {
-                createItemWaiters.remove(txId)?.cancel()
-            }
-            _orphanedItems.value = emptyList()
-            _orphanedFolders.value = emptyList()
-            _parcelMedia.value = null
-            _mediaPlayback.value = MediaPlayback()
+            dispatch.resetMuteListRetryState()
+            cancelDirectoryAndInspectorWaiters()
+            cancelWaiters(createItemWaiters)
+            cancelWaiters(estateCovenantWaits)
+            clearSessionState()
             try {
                 login = result
-                agentId = Uuid.fromString(result.agentId)
-                sessionId = Uuid.fromString(result.sessionId)
+                val parsedAgentId = Uuid.fromString(result.agentId)
+                val parsedSessionId = Uuid.fromString(result.sessionId)
+                _agentId = parsedAgentId
+                _sessionId = parsedSessionId
                 // U-62: the voice session needs our id to recognise a
                 // moderator-mute aimed at us, and the current
                 // voice-processing settings to hand the engine at join.
-                voice.localAgentId = agentId
+                voice.localAgentId = parsedAgentId
                 voice.voiceProcessingSettings = { _voiceProcessingSettings.value }
                 nameStore.put(
                     app.linkpoint.core.names
@@ -239,142 +170,6 @@ internal class SessionConnectionDelegate(
             } catch (e: Throwable) {
                 teardown()
                 throw e
-            }
-        }
-    }
-
-    internal fun sendTeleportRequest(msg: Outgoing) {
-        with(ctx) {
-            setMovement(0, 0, 0, fly = false)
-            lastTeleportRequest = msg
-            teleportRetriesLeft = 1
-            teleportAskedAt = clock()
-            circuit?.send(msg)
-        }
-    }
-
-    fun startTeleportSession(destination: String): TeleportSessionState {
-        return with(ctx) {
-            // U-66 (D66.1): a teleport ends Director playback — positions are
-            // global, and the camera returns to its pre-play view.
-            directorPoser.endDirectorPlayback()
-            val state =
-                TeleportSessionState(
-                    active = true,
-                    destination = destination,
-                    phase = TeleportPhase.INITIATING,
-                    stepPercent = 15,
-                    statusText = t(StringKeys.SESSION_TELEPORT_RESOLVING, mapOf("destination" to destination)),
-                    startedAt = clock(),
-                )
-            _teleportSession.value = state
-            return state
-        }
-    }
-
-    fun updateTeleportProgress(
-        phase: TeleportPhase,
-        stepPercent: Int,
-        statusText: String,
-        regionName: String? = null,
-    ) {
-        with(ctx) {
-            val cur = _teleportSession.value
-            val validPercent = stepPercent.coerceIn(0, 100)
-            _teleportSession.value =
-                if (cur == null) {
-                    TeleportSessionState(
-                        active = true,
-                        destination = regionName ?: t(StringKeys.SESSION_TELEPORT_DESTINATION),
-                        regionName = regionName,
-                        phase = phase,
-                        stepPercent = validPercent,
-                        statusText = statusText,
-                        startedAt = clock(),
-                    )
-                } else {
-                    cur.copy(
-                        phase = phase,
-                        stepPercent = validPercent,
-                        statusText = statusText.ifBlank { cur.statusText },
-                        regionName = regionName ?: cur.regionName,
-                    )
-                }
-        }
-    }
-
-    fun failTeleportSession(reason: String) {
-        with(ctx) {
-            val cur = _teleportSession.value
-            _teleportSession.value =
-                if (cur == null) {
-                    TeleportSessionState(
-                        active = true,
-                        destination = t(StringKeys.SESSION_TELEPORT_DESTINATION),
-                        phase = TeleportPhase.FAILED,
-                        stepPercent = 0,
-                        statusText = t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to reason)),
-                        error = reason,
-                        startedAt = clock(),
-                    )
-                } else {
-                    cur.copy(
-                        phase = TeleportPhase.FAILED,
-                        statusText = t(StringKeys.SESSION_TELEPORT_FAILED, mapOf("reason" to reason)),
-                        error = reason,
-                    )
-                }
-        }
-    }
-
-    fun completeTeleportSession(regionName: String? = null) {
-        with(ctx) {
-            val cur = _teleportSession.value ?: return
-            _teleportSession.value =
-                cur.copy(
-                    phase = TeleportPhase.COMPLETED,
-                    stepPercent = 100,
-                    statusText = t(StringKeys.SESSION_TELEPORT_ARRIVED),
-                    regionName = regionName ?: cur.regionName,
-                    completedAt = clock(),
-                )
-            scope.launch {
-                delay(500)
-                _teleportSession.value = null
-            }
-        }
-    }
-
-    fun cancelTeleportSession() {
-        with(ctx) {
-            teleportAskedAt = 0
-            lastTeleportRequest = null
-            awaitingRetryStart = false
-            _teleportSession.value = null
-        }
-    }
-
-    fun retryTeleport() {
-        with(ctx) {
-            val current = _teleportSession.value
-            val dest = current?.destination ?: return
-            startTeleportSession(dest)
-            val lastReq = lastTeleportRequest
-            if (dest.equals("home", ignoreCase = true)) {
-                teleportHome()
-            } else if (lastReq != null) {
-                scope.launch {
-                    settleChildren()
-                    sendTeleportRequest(lastReq)
-                }
-            } else {
-                scope.launch {
-                    try {
-                        teleport(dest)
-                    } catch (e: Exception) {
-                        failTeleportSession(e.message ?: "Teleport failed")
-                    }
-                }
             }
         }
     }
@@ -459,6 +254,34 @@ internal class SessionConnectionDelegate(
         }
     }
 
+    private fun attachLostListener(target: Circuit): Job =
+        with(ctx) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                target.lost.collect {
+                    if (it == Msg.UseCircuitCode && !teleport.hasPendingAutoRetry) {
+                        _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CIRCUIT_NO_ANSWER)))
+                    }
+                }
+            }
+        }
+
+    private fun clearRegionWorldState() {
+        with(ctx) {
+            economyRender.cancelComplexityWorker()
+            scene.clear()
+            particleScene.clear()
+            grassScene.clear()
+            heightmap.clear()
+            social.resetNearbyPresence()
+            _parcel.value = null
+            _parcelMedia.value = null
+            _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
+            clearPayPriceState()
+            estateCovenantWaits.valuesSnapshot().forEach { it.cancel() }
+            estateCovenantWaits.clear()
+        }
+    }
+
     internal suspend fun enterSimulator(
         ip: String,
         port: Int,
@@ -471,69 +294,93 @@ internal class SessionConnectionDelegate(
             val code = circuitCode
             val previous = circuit
             val previousJobs = circuitJobs
-            // Stop listening to the old simulator and forget its region *before* the new circuit starts: the new
-            // simulator begins streaming terrain and objects as soon as it accepts us, and those must not be wiped.
+            val previousRegion = _region.value
+            // Stop listening to the old simulator during the handshake attempt, but keep its
+            // world state intact until AgentMovementComplete succeeds so a timeout rolls back cleanly.
             previousJobs.forEach { it.cancel() }
-            economyRender.cancelComplexityWorker()
-            scene.clear()
-            particleScene.clear()
-            grassScene.clear()
-            heightmap.clear()
-            _nearby.value = emptyList()
-            _parcel.value = null
-            _parcelMedia.value = null
-            _mediaPlayback.value = MediaPlayback() // the old parcel's stream must not follow us
-
-            if (initialPosition != null) {
-                _region.update { it?.copy(position = initialPosition) }
-            }
 
             // A neighbour we already hold a circuit to is promoted: it has seen UseCircuitCode, so only the movement completes.
             val promoted = children.remove("$ip:$port")
             promoted?.job?.cancel()
             val fresh = promoted?.circuit ?: circuitFactory(scope, ip, port)
-            val done = CompletableDeferred<Unit>()
-            movementDone = done
+            val handshakeReady = CompletableDeferred<Unit>()
+            val stagingLock = SynchronizedObject()
+            val bufferedPackets = ArrayDeque<Received>()
+            var handshakeComplete = false
+            movementDone = null
             circuitJobs = mutableListOf()
             circuit = fresh
             // UNDISPATCHED: the flows do not replay, so we must be subscribed before the first packet can arrive.
-            // The subscription therefore has to be registered BEFORE start():
-            // the receive loop runs on its own dispatcher and can process a
-            // queued datagram (a fast local simulator's movement completion)
-            // in the gap, emitting it to nobody.
-            circuitJobs +=
-                scope.launch(start = CoroutineStart.UNDISPATCHED) { fresh.messages.collect { dispatch.onMessage(it) } }
-            if (promoted == null) fresh.start()
+            // Process RegionHandshake and AgentMovementComplete immediately; buffer all other packets
+            // until AgentMovementComplete clears the previous region's state and replays them.
             circuitJobs +=
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    fresh.lost.collect {
-                        if (it == Msg.UseCircuitCode &&
-                            !(lastTeleportRequest != null && teleportRetriesLeft > 0)
-                        ) {
-                            _notices.tryEmit(ViewerNotice.Error(t(StringKeys.SESSION_CIRCUIT_NO_ANSWER)))
+                    fresh.messages.collect { rx ->
+                        if (!handshakeComplete) {
+                            when (rx.id) {
+                                Msg.RegionHandshake -> dispatch.onMessage(rx)
+                                Msg.AgentMovementComplete -> {
+                                    clearRegionWorldState()
+                                    if (initialPosition != null) {
+                                        _region.update { it?.copy(position = initialPosition) }
+                                    }
+                                    val toReplay =
+                                        synchronized(stagingLock) {
+                                            handshakeComplete = true
+                                            val snapshot = bufferedPackets.toList()
+                                            bufferedPackets.clear()
+                                            snapshot
+                                        }
+                                    dispatch.onMessage(rx)
+                                    for (buffered in toReplay) {
+                                        dispatch.onMessage(buffered)
+                                    }
+                                    handshakeReady.complete(Unit)
+                                }
+                                else -> {
+                                    val wasBuffered =
+                                        synchronized(stagingLock) {
+                                            if (handshakeComplete) {
+                                                false
+                                            } else {
+                                                if (bufferedPackets.size >= MAX_HANDSHAKE_BUFFER_PACKETS) {
+                                                    bufferedPackets.removeFirst()
+                                                }
+                                                bufferedPackets.addLast(rx)
+                                                true
+                                            }
+                                        }
+                                    if (!wasBuffered) dispatch.onMessage(rx)
+                                }
+                            }
+                        } else {
+                            dispatch.onMessage(rx)
                         }
                     }
                 }
+            if (promoted == null) fresh.start()
+            circuitJobs += attachLostListener(fresh)
             // The region handshake may already have arrived while this simulator was only a neighbour: process it now.
             promoted?.handshake?.let { dispatch.onMessage(it) }
             if (promoted == null) fresh.send(Messages.useCircuitCode(code, sessionId, agentId))
             fresh.send(Messages.completeAgentMovement(agentId, sessionId, code))
             sendAgentUpdate()
             try {
-                withTimeout(timeoutMs) { done.await() }
+                withTimeout(timeoutMs) { handshakeReady.await() }
             } catch (e: TimeoutCancellationException) {
                 fresh.close()
                 circuitJobs.forEach { it.cancel() }
+                synchronized(stagingLock) { bufferedPackets.clear() }
+                _region.value = previousRegion
                 // Go back to listening to the old simulator, if there was one.
                 circuit = previous
                 circuitJobs =
-                    if (previous !=
-                        null
-                    ) {
+                    if (previous != null) {
                         mutableListOf(
                             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                 previous.messages.collect { dispatch.onMessage(it) }
                             },
+                            attachLostListener(previous),
                         )
                     } else {
                         mutableListOf()
@@ -548,7 +395,7 @@ internal class SessionConnectionDelegate(
             currentCircuitCode = code
             currentSeedCapability = seedCapability
             consecutiveEventQueueRecoveries = 0
-            teleportAskedAt = 0
+            teleport.onSimulatorEntered()
             arrivedAt = clock()
             // Teleport / region change (llagent.cpp:5719): re-assert the Always animations in full.
             areaSearch.reassertAlwaysAnimations()
@@ -766,7 +613,15 @@ internal class SessionConnectionDelegate(
         }
     }
 
-    internal fun scheduleCapsRecovery(seed: String) {
+    private fun <T> scheduleRecovery(
+        category: String,
+        code: String,
+        description: String,
+        maxRetries: Int,
+        disconnectReason: (DiagnosticError) -> String,
+        recover: suspend () -> T,
+        onRecovered: (T) -> Unit = {},
+    ) {
         with(ctx) {
             if (intentionalLogout ||
                 _state.value == ConnectionState.LOGGING_OUT ||
@@ -780,22 +635,20 @@ internal class SessionConnectionDelegate(
                 SessionRecoveryState(
                     phase = RecoveryPhase.DETECTING,
                     attempts = 0,
-                    maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+                    maxRetries = maxRetries,
                     isOnline = online,
                     message =
                         if (online) {
-                            t(
-                                StringKeys.SESSION_RECONNECTING,
-                            )
+                            t(StringKeys.SESSION_RECONNECTING)
                         } else {
                             t(StringKeys.SESSION_RECOVERY_WAITING_NETWORK)
                         },
                 )
             errorRecoveryManager.enqueueRetryAsync(
-                category = "caps",
-                code = "EVENT_QUEUE_RECOVERY",
-                description = "Refetch simulator capabilities and restart event queue",
-                maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+                category = category,
+                code = code,
+                description = description,
+                maxRetries = maxRetries,
                 onAttempt = { attempt, max ->
                     if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
                         _recoveryState.value =
@@ -819,16 +672,13 @@ internal class SessionConnectionDelegate(
                     if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
                         failSessionRecovery(
                             error,
-                            disconnectReason = t(StringKeys.SESSION_RECOVERY_FAILED, mapOf("reason" to error.message)),
+                            disconnectReason = disconnectReason(error),
                         )
                     }
                 },
             ) {
                 if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
-                val freshSeedResult = Caps.fetchWithFeatures(http, seed)
-                if (freshSeedResult.caps["EventQueueGet"].isNullOrBlank()) {
-                    throw HttpException("Seed capability did not return EventQueueGet", 404)
-                }
+                val result = recover()
                 if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
                 _state.value = ConnectionState.CONNECTED
                 _recoveryState.value =
@@ -837,8 +687,32 @@ internal class SessionConnectionDelegate(
                         isOnline = networkMonitor.isOnline.value,
                         message = t(StringKeys.SESSION_RECOVERED),
                     )
-                restartCapsWithFetched(seed, freshSeedResult)
+                onRecovered(result)
             }
+        }
+    }
+
+    internal fun scheduleCapsRecovery(seed: String) {
+        with(ctx) {
+            scheduleRecovery(
+                category = "caps",
+                code = "EVENT_QUEUE_RECOVERY",
+                description = "Refetch simulator capabilities and restart event queue",
+                maxRetries = CAPS_RECOVERY_MAX_RETRIES,
+                disconnectReason = { error ->
+                    t(StringKeys.SESSION_RECOVERY_FAILED, mapOf("reason" to error.message))
+                },
+                recover = {
+                    val freshSeedResult = Caps.fetchWithFeatures(http, seed)
+                    if (freshSeedResult.caps["EventQueueGet"].isNullOrBlank()) {
+                        throw HttpException("Seed capability did not return EventQueueGet", 404)
+                    }
+                    freshSeedResult
+                },
+                onRecovered = { freshSeedResult ->
+                    restartCapsWithFetched(seed, freshSeedResult)
+                },
+            )
         }
     }
 
@@ -861,68 +735,19 @@ internal class SessionConnectionDelegate(
                 }
                 return
             }
-            _state.value = ConnectionState.RECOVERING
-            val online = networkMonitor.isOnline.value
-            _recoveryState.value =
-                SessionRecoveryState(
-                    phase = RecoveryPhase.DETECTING,
-                    attempts = 0,
-                    maxRetries = CIRCUIT_RECOVERY_MAX_RETRIES,
-                    isOnline = online,
-                    message =
-                        if (online) {
-                            t(
-                                StringKeys.SESSION_RECONNECTING,
-                            )
-                        } else {
-                            t(StringKeys.SESSION_RECOVERY_WAITING_NETWORK)
-                        },
-                )
             val recoveryTimeoutMs = minOf(handshakeTimeoutMs, maxOf(silenceTimeoutMs, 500L))
-            errorRecoveryManager.enqueueRetryAsync(
+            scheduleRecovery(
                 category = "circuit",
                 code = "CIRCUIT_RECOVERY",
                 description = "Re-establish simulator circuit to $ip:$port",
                 maxRetries = CIRCUIT_RECOVERY_MAX_RETRIES,
-                onAttempt = { attempt, max ->
-                    if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
-                        _recoveryState.value =
-                            SessionRecoveryState(
-                                phase = RecoveryPhase.RECONNECTING,
-                                attempts = attempt,
-                                maxRetries = max,
-                                isOnline = networkMonitor.isOnline.value,
-                                message =
-                                    t(
-                                        StringKeys.SESSION_RECONNECTING_ATTEMPT,
-                                        mapOf(
-                                            "attempt" to attempt.toString(),
-                                            "max" to max.toString(),
-                                        ),
-                                    ),
-                            )
-                    }
+                disconnectReason = { error ->
+                    "${t(StringKeys.SESSION_DISCONNECTED_NO_RESPONSE)}: ${error.message}"
                 },
-                onExhausted = { error ->
-                    if (!intentionalLogout && _state.value != ConnectionState.LOGGING_OUT) {
-                        failSessionRecovery(
-                            error,
-                            disconnectReason = "${t(StringKeys.SESSION_DISCONNECTED_NO_RESPONSE)}: ${error.message}",
-                        )
-                    }
+                recover = {
+                    enterSimulator(ip, port, seed, timeoutMs = recoveryTimeoutMs, circuitCode = code)
                 },
-            ) {
-                if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
-                enterSimulator(ip, port, seed, timeoutMs = recoveryTimeoutMs, circuitCode = code)
-                if (intentionalLogout || _state.value == ConnectionState.LOGGING_OUT) return@enqueueRetryAsync
-                _state.value = ConnectionState.CONNECTED
-                _recoveryState.value =
-                    SessionRecoveryState(
-                        phase = RecoveryPhase.RECOVERED,
-                        isOnline = networkMonitor.isOnline.value,
-                        message = t(StringKeys.SESSION_RECOVERED),
-                    )
-            }
+            )
         }
     }
 
@@ -963,48 +788,6 @@ internal class SessionConnectionDelegate(
         }
     }
 
-    suspend fun teleport(
-        regionName: String,
-        x: Float = 128f,
-        y: Float = 128f,
-        z: Float = 30f,
-    ) {
-        with(ctx) {
-            requireConnected()
-            startTeleportSession(regionName.trim())
-            val wait = CompletableDeferred<List<MapBlockInfo>>().also { mapReply = it }
-            circuit!!.send(Messages.mapNameRequest(agentId, sessionId, regionName.trim()))
-            val blocks =
-                try {
-                    withTimeoutOrNull(15_000) { wait.await() }
-                        ?: throw HttpException("The grid did not answer the region lookup")
-                } catch (e: Exception) {
-                    failTeleportSession(e.message ?: "The grid did not answer the region lookup")
-                    throw e
-                }
-            val block = blocks.firstOrNull { it.name.equals(regionName.trim(), true) }
-            if (block == null) {
-                val err = IllegalArgumentException("No region named \"$regionName\"")
-                failTeleportSession(err.message ?: "No region named \"$regionName\"")
-                throw err
-            }
-            val handle = ((block.x * 256L) shl 32) or (block.y * 256L)
-            settleChildren()
-            sendTeleportRequest(Messages.teleportLocationRequest(agentId, sessionId, handle, x, y, z))
-        }
-    }
-
-    fun teleportHome() {
-        with(ctx) {
-            requireConnected()
-            startTeleportSession("Home")
-            scope.launch {
-                settleChildren()
-                sendTeleportRequest(Messages.teleportHome(agentId, sessionId))
-            }
-        }
-    }
-
     suspend fun logout() {
         with(ctx) {
             if (_state.value == ConnectionState.DISCONNECTED) return
@@ -1013,70 +796,210 @@ internal class SessionConnectionDelegate(
             _state.value = ConnectionState.LOGGING_OUT
             errorRecoveryManager.cancelPendingTasks(clearExhausted = true)
             val done = CompletableDeferred<Unit>().also { logoutDone = it }
-            circuit?.send(Messages.logoutRequest(agentId, sessionId))
-            if (!wasRecovering && circuit != null) {
-                withTimeoutOrNull(5_000) { done.await() }
+            val currentAgentId = _agentId
+            val currentSessionId = _sessionId
+            if (currentAgentId != null && currentSessionId != null) {
+                circuit?.send(Messages.logoutRequest(currentAgentId, currentSessionId))
+            }
+            if (!wasRecovering && circuit != null && currentAgentId != null && currentSessionId != null) {
+                try {
+                    withTimeoutOrNull(5_000) { done.await() }
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                }
             }
             teardown()
         }
     }
 
-    internal suspend fun teardown(preserveRecoveryFailure: Boolean = false) {
+    private fun <K, T> cancelWaiters(map: SynchronizedMap<K, CompletableDeferred<T>>) {
+        for ((key, _) in map.entriesSnapshot()) {
+            map.remove(key)?.cancel()
+        }
+    }
+
+    private fun clearSessionState() {
         with(ctx) {
-            val currentJob = currentCoroutineContext()[Job]
-            errorRecoveryManager.cancelPendingTasks(
-                clearExhausted = !preserveRecoveryFailure,
-                excludeJob = if (preserveRecoveryFailure) currentJob else null,
-            )
-            if (!preserveRecoveryFailure) {
-                errorRecoveryManager.clearActiveError()
-                _recoveryState.value = SessionRecoveryState(isOnline = networkMonitor.isOnline.value)
-            }
-            appearances.clear()
+            // Private resident flows
+            _chat.value = emptyList()
+            _friends.value = emptyList()
+            _inventory.value = InventoryState()
+            _balance.value = null
+            _groups.value = emptyList()
+            _offers.value = emptyList()
+            _region.value = null
+            _parcel.value = null
+            _parcelMedia.value = null
+            _mediaPlayback.value = MediaPlayback()
+            _orphanedItems.value = emptyList()
+            _orphanedFolders.value = emptyList()
+            _activeConversation.value = null
+            _capabilities.value = emptyMap()
+            social.resetNearbyPresence()
+            _teleportSession.value = null
+            _taskInventories.value = emptyMap()
+            _objectProperties.value = emptyMap()
+            _materialUpdatesPending.value = 0
+            _materialFlushNeeded.value = false
+            _gameControlEnabled.value = false
+            _gameControlActions.value = GameControlActions()
+            _directorTrack.value = null
+            _directorState.value = app.linkpoint.core.scene.DirectorPlaybackState.IDLE
+            _avatarComplexity.value = emptyMap()
+            _controlAvatarComplexity.value = emptyMap()
+            _reportedComplexity.value = emptyMap()
+            _renderInfoRegion.value = null
+            _loginFirstLogin.value = null // U-56: per-login; the mode state itself survives (per-account preference).
+
+            // Private resident stores
+            transactionHistory.clear()
+            conversationStore.clear()
+            chatHistoryStore.clear()
+            muteStore.clear()
+            profileStore.clear()
             groupStore.clear()
             nameStore.clear()
             directoryStore.clear()
-            requestedNames.clear()
+
+            // Per-login scene, fetcher, and override state
+            scene.clear()
+            particleScene.clear()
+            grassScene.clear()
+            heightmap.clear()
+            appearances.clear()
+            attachments.clear()
+            animesh.clear()
+            macros.clear()
             animationPlayer.clear()
+            poser.clear()
+            legacyPoseAnimation = null
             animationAssets.clear()
-            centralBake.onDisconnected()
+            materialFetcher.clear()
+            meshFetcher.clear()
+            gestureFetcher.clear()
+            _activeGestureIds.value = emptySet()
+            _activeGestureTriggers.value = emptyList()
+            ownAnimations.clear()
+            materialWriter.clear()
+            propertiesStore.clear()
+            derenderStore.clear()
+            xfer.clear()
+            _environment.value = RegionEnvironment.FALLBACK
+            _filterLog.value = emptyList()
+            drawDistanceOverrideMeters = null
+            bandwidthKbps = defaultBandwidthKbps()
+            _cameraState.value = app.linkpoint.core.scene.CameraPresetSettings.DEFAULT_STATE
+            unknownStreamingMethodsSeen = 0
             ownAppearance.onDisconnected()
-            voice.onDisconnected()
+            clearPayPriceState()
             gameControl.clear()
-            _gameControlEnabled.value = false
-            _gameControlActions.value = GameControlActions()
-            renderInfoLoop?.stop()
-            renderInfoLoop = null
-            economyRender.cancelComplexityWorker()
-            _avatarComplexity.value = emptyMap()
-            _controlAvatarComplexity.value = emptyMap()
-            _reportedComplexity.value =
-                emptyMap()
-            _renderInfoRegion.value = null
-            avatarRenderTimes.clear()
-            _loginFirstLogin.value = null // U-56: per-login; the mode state itself survives (per-account preference).
-            jobs.forEach { it.cancel() }
-            jobs.clear()
-            directorTicker?.cancel()
-            directorTicker = null
             directorMachine.reset()
-            _directorTrack.value = null
-            _directorState.value =
-                app.linkpoint.core.scene.DirectorPlaybackState.IDLE
-            chatHistoryRefreshJobs.values.forEach { it.cancel() }
-            chatHistoryRefreshJobs.clear()
-            capsJob?.cancel()
-            eventQueueJob?.cancel()
-            circuitJobs.forEach { it.cancel() }
-            circuitJobs.clear()
-            economyRender.cancelComplexityWorker()
-            circuit?.close()
-            circuit = null
-            closeChildren()
-            _nearby.value = emptyList()
-            _teleportSession.value = null
-            lastTeleportRequest = null
-            _state.value = ConnectionState.DISCONNECTED
+            avatarRenderTimes.clear()
+            requestedNames.clear()
+            requestedProperties.clear()
+            coarse = null
+            teleport.resetOnTeardown()
+            arrivedAt = 0L
+            consecutiveEventQueueRecoveries = 0
+            controlFlags = 0L
+            keyboardControlFlags = 0L
+            keyboardRunning = false
+            controllerControlFlags = 0L
+            bodyYaw = 0f
+            _presenceStatus.value = app.linkpoint.core.im.PresenceStatus.ONLINE
+            presenceAutoResponsePolicy.clearHistory()
+            recomputeControlFlags()
+
+            // Per-login identity fields
+            login = null
+            _agentId = null
+            _sessionId = null
+            voice.localAgentId = null
+
+            // Per-login flags
+            offlineMessagesRequested = false
+            chatHistoryRequested = false
+            orphanRecoveryDone = false
+            capsSettled = CompletableDeferred()
+        }
+    }
+
+    internal suspend fun teardown(preserveRecoveryFailure: Boolean = false) {
+        val currentJob = currentCoroutineContext()[Job]
+        withContext(NonCancellable) {
+            ctx.teardownLock.withLock {
+                with(ctx) {
+                    if (_state.value == ConnectionState.DISCONNECTED &&
+                        circuit == null &&
+                        login == null &&
+                        _agentId == null
+                    ) {
+                        return@withLock
+                    }
+                    errorRecoveryManager.cancelPendingTasks(
+                        clearExhausted = !preserveRecoveryFailure,
+                        excludeJob = if (preserveRecoveryFailure) currentJob else null,
+                    )
+                    if (!preserveRecoveryFailure) {
+                        errorRecoveryManager.clearActiveError()
+                        _recoveryState.value = SessionRecoveryState(isOnline = networkMonitor.isOnline.value)
+                    }
+
+                    // Cancel active coroutines and close circuits before clearing stores
+                    // so late simulator packets cannot repopulate flows after disconnect.
+                    renderInfoLoop?.stop()
+                    renderInfoLoop = null
+                    val activeJobs = jobs
+                    jobs = mutableListOf()
+                    for (i in activeJobs.indices) {
+                        activeJobs.getOrNull(i)?.cancel()
+                    }
+                    directorTicker?.cancel()
+                    directorTicker = null
+                    val activeRefreshJobs = chatHistoryRefreshJobs.values.toList()
+                    chatHistoryRefreshJobs.clear()
+                    activeRefreshJobs.forEach { it.cancel() }
+                    dispatch.resetMuteListRetryState()
+                    capsJob?.cancel()
+                    capsJob = null
+                    eventQueueJob?.cancel()
+                    eventQueueJob = null
+                    val activeCircuitJobs = circuitJobs
+                    circuitJobs = mutableListOf()
+                    for (i in activeCircuitJobs.indices) {
+                        activeCircuitJobs.getOrNull(i)?.cancel()
+                    }
+                    economyRender.cancelComplexityWorker()
+                    circuit?.close()
+                    circuit = null
+                    closeChildren()
+
+                    centralBake.onDisconnected()
+                    voice.onDisconnected()
+
+                    // Cancel and clear all in-flight waiter maps and deferreds
+                    cancelWaiters(profileWaits)
+                    cancelWaiters(interestsWaits)
+                    cancelWaiters(profileGroupsWaits)
+                    cancelWaiters(picksWaits)
+                    cancelWaiters(pickInfoWaits)
+                    cancelWaiters(classifiedsWaits)
+                    cancelWaiters(classifiedInfoWaits)
+                    cancelWaiters(notesWaits)
+                    cancelDirectoryAndInspectorWaiters()
+                    cancelWaiters(propertiesWaits)
+                    cancelWaiters(createItemWaiters)
+                    cancelWaiters(estateCovenantWaits)
+                    movementDone?.cancel()
+                    movementDone = null
+                    logoutDone?.cancel()
+                    logoutDone = null
+                    capsSettled.cancel()
+
+                    clearSessionState()
+                    _state.value = ConnectionState.DISCONNECTED
+                }
+            }
         }
     }
 
@@ -1087,7 +1010,26 @@ internal class SessionConnectionDelegate(
                 f and (AgentControl.AT_POS or AgentControl.AT_NEG or AgentControl.LEFT_POS or AgentControl.LEFT_NEG) !=
                     0L
             if (moving && (keyboardRunning || gameControl.lastActions.isRunning)) f = f or AgentControl.FAST_AT
+            if (_presenceStatus.value != app.linkpoint.core.im.PresenceStatus.ONLINE) {
+                f = f or AgentControl.AWAY
+            }
             controlFlags = f
+        }
+    }
+
+    fun setPresenceStatus(status: app.linkpoint.core.im.PresenceStatus) {
+        with(ctx) {
+            _presenceStatus.value = status
+            recomputeControlFlags()
+            if (_state.value == ConnectionState.CONNECTED) {
+                sendAgentUpdate()
+            }
+        }
+    }
+
+    fun updatePresenceAutoResponseConfig(config: app.linkpoint.core.im.PresenceAutoResponseConfig) {
+        with(ctx) {
+            _presenceAutoResponseConfig.value = config
         }
     }
 
@@ -1236,12 +1178,14 @@ internal class SessionConnectionDelegate(
         with(ctx) {
             if (_state.value != ConnectionState.CONNECTED) return
             if (!_gameControlEnabled.value) return
+            val currentAgentId = _agentId ?: return
+            val currentSessionId = _sessionId ?: return
             val state = gameControl.pollSend(clock()) ?: return
             val packet = gameControl.nextPacket()
             circuit?.send(
                 Messages.gameControlData(
-                    agentId,
-                    sessionId,
+                    currentAgentId,
+                    currentSessionId,
                     packet,
                     state.mode.wire,
                     state.axes,
@@ -1255,6 +1199,8 @@ internal class SessionConnectionDelegate(
 
     internal fun sendAgentUpdate(extraFlags: Long = 0L) {
         with(ctx) {
+            val currentAgentId = _agentId ?: return
+            val currentSessionId = _sessionId ?: return
             val p = _region.value?.position
             // U-66 (D66.9): while the Director plays, the camera centre follows
             // the playback camera (the official viewer's AgentUpdate behaviour —
@@ -1269,8 +1215,8 @@ internal class SessionConnectionDelegate(
             // must flow through here or the sim keeps sending the full set.
             circuit?.send(
                 Messages.agentUpdate(
-                    agentId,
-                    sessionId,
+                    currentAgentId,
+                    currentSessionId,
                     x,
                     y,
                     z,
@@ -1285,7 +1231,8 @@ internal class SessionConnectionDelegate(
 
     internal fun followOwnAvatar() {
         with(ctx) {
-            val me = scene.findByFullId(agentId)?.takeIf { it.parentId == 0L } ?: return
+            val currentAgentId = _agentId ?: return
+            val me = scene.findByFullId(currentAgentId)?.takeIf { it.parentId == 0L } ?: return
             val p = _region.value?.position
             val x = me.position.x
             val y = me.position.y
@@ -1319,8 +1266,10 @@ internal class SessionConnectionDelegate(
         with(ctx) {
             while (currentCoroutineContext().isActive) {
                 delay(watchdogIntervalMs)
-                // Expire stale typing indications (U-18) even while idle.
-                conversationStore.sweepTyping(clock())
+                // Expire stale typing indications (U-18) and timed group snoozes even while idle.
+                val nowMs = clock()
+                conversationStore.sweepTyping(nowMs)
+                conversationStore.sweepSnoozes(nowMs)
                 val c = circuit ?: continue
                 if (_state.value == ConnectionState.CONNECTED && clock() - c.lastReceivedAt > silenceTimeoutMs) {
                     scheduleCircuitRecovery()

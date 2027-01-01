@@ -14,5 +14,7 @@ import app.linkpoint.core.env.Windlight
  * androidMain population). Behaviour on JVM is unchanged by
  * construction; the jvmTest parity test pins it byte-for-byte.
  */
-public actual fun readBundledResource(path: String): ByteArray? =
-    Windlight::class.java.getResourceAsStream("/$path")?.use { it.readBytes() }
+public actual fun readBundledResource(path: String): ByteArray? {
+    if (!isSafeBundledResourcePath(path)) return null
+    return Windlight::class.java.getResourceAsStream("/$path")?.use { it.readBytes() }
+}

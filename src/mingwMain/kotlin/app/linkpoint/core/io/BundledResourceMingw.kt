@@ -2,7 +2,10 @@
 
 package app.linkpoint.core.io
 
-import kotlinx.cinterop.*
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.allocArray
+import kotlinx.cinterop.get
+import kotlinx.cinterop.memScoped
 import platform.windows.GetModuleFileNameW
 import platform.windows.WCHARVar
 
@@ -24,17 +27,17 @@ import platform.windows.WCHARVar
  * is exact for the ASCII install paths the shell ships to.
  */
 public actual fun readBundledResource(path: String): ByteArray? {
+    if (!isSafeBundledResourcePath(path)) return null
     val relative = "resources\\" + path.replace('/', '\\')
-    exeDirectory()?.let { dir ->
-        readFileBytes("$dir\\$relative")?.let { return it }
-    }
-    return readFileBytes(relative)
+    val fromExeDir = exeDirectory()?.let { dir -> readFileBytes("$dir\\$relative") }
+    return fromExeDir ?: readFileBytes(relative)
 }
 
-private fun exeDirectory(): String? = memScoped {
-    val buffer = allocArray<WCHARVar>(1024)
-    val count = GetModuleFileNameW(null, buffer, 1024u)
-    if (count == 0u || count >= 1024u) return null
-    val full = CharArray(count.toInt()) { Char(buffer[it].toInt()) }.concatToString()
-    full.substringBeforeLast('\\').takeIf { it.isNotEmpty() && it != full }
-}
+private fun exeDirectory(): String? =
+    memScoped {
+        val buffer = allocArray<WCHARVar>(1024)
+        val count = GetModuleFileNameW(null, buffer, 1024u)
+        if (count == 0u || count >= 1024u) return null
+        val full = CharArray(count.toInt()) { Char(buffer[it].toInt()) }.concatToString()
+        full.substringBeforeLast('\\').takeIf { it.isNotEmpty() && it != full }
+    }

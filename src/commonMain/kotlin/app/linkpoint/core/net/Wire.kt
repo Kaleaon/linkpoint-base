@@ -18,8 +18,11 @@ object PacketFlags {
  */
 object Msg {
     private fun high(n: Int) = n
+
     private fun medium(n: Int) = 0xFF00 or n
+
     private fun low(n: Int) = (0xFFFF0000L or n.toLong()).toInt()
+
     private fun fixed(n: Int) = (0xFFFFFF00L or n.toLong()).toInt()
 
     val PacketAck = fixed(0xFB)
@@ -41,21 +44,27 @@ object Msg {
     val AvatarAnimation = high(20)
     val ParcelProperties = high(23)
     val SoundTrigger = high(29)
+
     /** An animesh object's running animations (ObjectAnimation, High 30, Trusted, Unencoded, sim → viewer — U-58): the signaled animations with their sequence ids, a strict subset of AvatarAnimation (no source/event blocks). */
     val ObjectAnimation = high(30)
+
     /** Per-face material overrides (GenericStreamingMessage, High 31): Method U16 + Data Variable 2; method 0x4175 carries the overrides. */
     val GenericStreamingMessage = high(31)
+
     /** Game controller state for scripts (GameControlData, High 33, NotTrusted, Zerocoded, unreliable — U-55). Send-only: no parse arm. */
     val GameControlData = high(33)
+
     /** The deprecated predecessor (GameControlInput, High 32): the template says "remove once all simulators support GameControlData". Never sent — kept so the wire table is complete. */
     val GameControlInput = high(32)
     val ObjectAdd = medium(1)
     val MultipleObjectUpdate = medium(2)
     val RequestMultipleObjects = medium(3)
+
     /** Ask for one object's extended properties (RequestObjectPropertiesFamily, Medium 5, zerocoded). */
     val RequestObjectPropertiesFamily = medium(5)
     val CoarseLocationUpdate = medium(6)
     val CrossedRegion = medium(7)
+
     /** One object's extended properties (ObjectPropertiesFamily, Medium 10, zerocoded). */
     val ObjectPropertiesFamily = medium(10)
     val AttachedSound = medium(13)
@@ -67,6 +76,23 @@ object Msg {
     val DirPlacesReply = low(35)
     val DirPeopleReply = low(36)
     val DirEventsReply = low(37)
+    private const val ID_DIR_GROUPS_REPLY = 38
+    private const val ID_DIR_CLASSIFIED_QUERY = 39
+    private const val ID_DIR_CLASSIFIED_REPLY = 41
+    private const val ID_DIR_LAND_QUERY = 48
+    private const val ID_DIR_LAND_REPLY = 50
+    private const val ID_PARCEL_INFO_REQUEST = 54
+    private const val ID_PARCEL_INFO_REPLY = 55
+    private const val ID_EVENT_INFO_REQUEST = 179
+    private const val ID_EVENT_INFO_REPLY = 180
+
+    val DirGroupsReply = low(ID_DIR_GROUPS_REPLY)
+    val DirClassifiedQuery = low(ID_DIR_CLASSIFIED_QUERY)
+    val DirClassifiedReply = low(ID_DIR_CLASSIFIED_REPLY)
+    val DirLandQuery = low(ID_DIR_LAND_QUERY)
+    val DirLandReply = low(ID_DIR_LAND_REPLY)
+    val ParcelInfoRequest = low(ID_PARCEL_INFO_REQUEST)
+    val ParcelInfoReply = low(ID_PARCEL_INFO_REPLY)
     val GroupNoticesListRequest = low(58)
     val GroupNoticesListReply = low(59)
     val GroupNoticeRequest = low(60)
@@ -83,17 +109,30 @@ object Msg {
     val TeleportFailed = low(74)
     val ChatFromViewer = low(80)
     val AgentThrottle = low(81)
+
     /** Delete objects by local id (ObjectDelete, Low 89): AgentData (Force BOOL) + one ObjectData block per id. */
     val ObjectDelete = low(89)
     val ObjectShape = low(98)
+
     /** Set an object's extra parameters (ObjectExtraParams, Low 99): one ObjectData block per object. */
     val ObjectExtraParams = low(99)
+
+    private const val OBJECT_BUY_ID = 102
+
+    /**
+     * Buy an in-world object (ObjectBuy, Low 102): AgentData (GroupID, CategoryID) +
+     * ObjectData (ObjectLocalID, SaleType, SalePrice).
+     */
+    val ObjectBuy = low(OBJECT_BUY_ID)
     val ObjectSelect = low(110)
     val ObjectDeselect = low(111)
+
     /** Attach an in-world object to our avatar (ObjectAttach, Low 112): AgentData (AttachmentPoint U8) + ObjectData (ObjectLocalID U32, Rotation LLQuaternion, 12 bytes packed). */
     val ObjectAttach = low(112)
+
     /** Detach an attachment, marking its inventory item not worn (ObjectDetach, Low 113). */
     val ObjectDetach = low(113)
+
     /** Drop an attachment onto the ground (ObjectDrop, Low 114). */
     val ObjectDrop = low(114)
     val ObjectLink = low(115)
@@ -118,6 +157,8 @@ object Msg {
     val AvatarNotesReply = low(176)
     val AvatarNotesUpdate = low(177)
     val AvatarPicksReply = low(178)
+    val EventInfoRequest = low(ID_EVENT_INFO_REQUEST)
+    val EventInfoReply = low(ID_EVENT_INFO_REPLY)
     val PickInfoReply = low(184)
     val AvatarClassifiedReply = low(42)
     val ClassifiedInfoRequest = low(43)
@@ -127,9 +168,18 @@ object Msg {
     val ScriptDialogReply = low(191)
     val LoadURL = low(194)
     val ParcelPropertiesUpdate = low(198)
+    private const val ESTATE_COVENANT_REQUEST_LOW = 203
+    private const val ESTATE_COVENANT_REPLY_LOW = 204
+    private const val PARCEL_DEED_TO_GROUP_LOW = 207
+    private const val PARCEL_RELEASE_LOW = 212
+
+    val EstateCovenantRequest = low(ESTATE_COVENANT_REQUEST_LOW)
+    val EstateCovenantReply = low(ESTATE_COVENANT_REPLY_LOW)
     val ParcelBuyPass = low(206)
+    val ParcelDeedToGroup = low(PARCEL_DEED_TO_GROUP_LOW)
     val ParcelReclaim = low(208)
     val ParcelDivide = low(211)
+    val ParcelRelease = low(PARCEL_RELEASE_LOW)
     val ParcelBuy = low(213)
     val UUIDNameRequest = low(235)
     val UUIDNameReply = low(236)
@@ -153,7 +203,9 @@ object Msg {
     val MoveInventoryFolder = low(275)
     val RemoveInventoryFolder = low(276)
     val BulkUpdateInventory = low(281)
+    private const val PURGE_INVENTORY_DESCENDENTS_ID = 285
     val RemoveInventoryObjects = low(284)
+    val PurgeInventoryDescendents = low(PURGE_INVENTORY_DESCENDENTS_ID)
     val MoveTaskInventory = low(288)
     val RequestTaskInventory = low(289)
     val ReplyTaskInventory = low(290)
@@ -166,14 +218,22 @@ object Msg {
     val MoneyTransferRequest = low(311)
     val MoneyBalanceRequest = low(313)
     val MoneyBalanceReply = low(314)
+
+    @Suppress("MagicNumber")
+    val ActivateGestures = low(316)
+
+    @Suppress("MagicNumber")
+    val DeactivateGestures = low(317)
     val MuteListUpdate = low(318)
     val UseCachedMuteList = low(319)
     val GrantUserRights = low(320)
     val ChangeUserRights = low(321)
     val OnlineNotification = low(322)
     val OfflineNotification = low(323)
+
     /** Simulator → dataserver only (UpdateAttachment, Low 331): never sent by a viewer. */
     val UpdateAttachment = low(331)
+
     /** Simulator → dataserver only (RemoveAttachment, Low 332): never sent by a viewer. */
     val RemoveAttachment = low(332)
     val CreateGroupRequest = low(339)
@@ -203,12 +263,16 @@ object Msg {
     val GroupDataUpdate = low(388)
     val AgentGroupDataUpdate = low(389)
     val AgentIsNowWearing = low(383)
+
     /** Rez one inventory object as an attachment (RezSingleAttachmentFromInv, Low 395). */
     val RezSingleAttachmentFromInv = low(395)
+
     /** Rez up to four inventory objects as attachments in one compound message (RezMultipleAttachmentsFromInv, Low 396). */
     val RezMultipleAttachmentsFromInv = low(396)
+
     /** Detach an attachment back into inventory by item id (DetachAttachmentIntoInv, Low 397). */
     val DetachAttachmentIntoInv = low(397)
+
     /** "Make New Outfit": copy worn attachments into a new folder (CreateNewOutfitAttachments, Low 398). */
     val CreateNewOutfitAttachments = low(398)
     val MapNameRequest = low(408)
@@ -232,7 +296,13 @@ class Packet(
 object PacketCodec {
     private const val HEADER = 6
 
-    fun encode(sequence: Int, flags: Int, messageId: Int, body: ByteArray, appendedAcks: List<Int> = emptyList()): ByteArray {
+    fun encode(
+        sequence: Int,
+        flags: Int,
+        messageId: Int,
+        body: ByteArray,
+        appendedAcks: List<Int> = emptyList(),
+    ): ByteArray {
         val ackCount = appendedAcks.size
         val msgNumSize = messageNumberSize(messageId)
         val ackBytes = if (ackCount > 0) ackCount * 4 + 1 else 0
@@ -262,57 +332,15 @@ object PacketCodec {
     }
 
     /** Encode with zero-coding (runs of zero bytes collapsed), as the simulator does for large messages. */
-    fun encodeZeroCoded(sequence: Int, flags: Int, messageId: Int, body: ByteArray): ByteArray {
-        val msgNumSize = messageNumberSize(messageId)
-        val m0: Int
-        val m1: Int
-        val m2: Int
-        val m3: Int
-        when {
-            (messageId ushr 8) == 0xFFFFFF -> {
-                m0 = 0xFF; m1 = 0xFF; m2 = 0xFF; m3 = messageId and 0xFF
-            }
-            (messageId ushr 16) == 0xFFFF -> {
-                m0 = 0xFF; m1 = 0xFF; m2 = (messageId ushr 8) and 0xFF; m3 = messageId and 0xFF
-            }
-            (messageId ushr 8) == 0xFF -> {
-                m0 = 0xFF; m1 = messageId and 0xFF; m2 = 0; m3 = 0
-            }
-            else -> {
-                m0 = messageId and 0xFF; m1 = 0; m2 = 0; m3 = 0
-            }
-        }
-
-        // Pass 1: compute exact zero-coded length across [messageNumber] + body.
-        var encodedLen = 0
-        var zeroRun = 0
-        for (i in 0 until msgNumSize) {
-            val b = when (i) {
-                0 -> m0
-                1 -> m1
-                2 -> m2
-                else -> m3
-            }
-            if (b == 0) {
-                zeroRun++
-                if (zeroRun == 255) { encodedLen += 2; zeroRun = 0 }
-            } else {
-                if (zeroRun > 0) { encodedLen += 2; zeroRun = 0 }
-                encodedLen++
-            }
-        }
-        for (i in body.indices) {
-            if (body[i].toInt() == 0) {
-                zeroRun++
-                if (zeroRun == 255) { encodedLen += 2; zeroRun = 0 }
-            } else {
-                if (zeroRun > 0) { encodedLen += 2; zeroRun = 0 }
-                encodedLen++
-            }
-        }
-        if (zeroRun > 0) encodedLen += 2
-
-        // Pass 2: allocate once and write header + zero-coded payload directly.
+    fun encodeZeroCoded(
+        sequence: Int,
+        flags: Int,
+        messageId: Int,
+        body: ByteArray,
+    ): ByteArray {
+        val msgBytes = ByteArray(messageNumberSize(messageId))
+        writeMessageNumber(msgBytes, 0, messageId)
+        val encodedLen = zeroCodedSize(msgBytes, body)
         val out = ByteArray(HEADER + encodedLen)
         out[0] = ((flags or PacketFlags.ZEROCODE) and PacketFlags.ACK.inv()).toByte()
         out[1] = (sequence ushr 24).toByte()
@@ -320,60 +348,24 @@ object PacketCodec {
         out[3] = (sequence ushr 8).toByte()
         out[4] = sequence.toByte()
         out[5] = 0
-        var pos = HEADER
-        zeroRun = 0
-        for (i in 0 until msgNumSize) {
-            val b = when (i) {
-                0 -> m0
-                1 -> m1
-                2 -> m2
-                else -> m3
-            }
-            if (b == 0) {
-                zeroRun++
-                if (zeroRun == 255) { out[pos++] = 0; out[pos++] = 255.toByte(); zeroRun = 0 }
-            } else {
-                if (zeroRun > 0) { out[pos++] = 0; out[pos++] = zeroRun.toByte(); zeroRun = 0 }
-                out[pos++] = b.toByte()
-            }
-        }
-        for (i in body.indices) {
-            val b = body[i]
-            if (b.toInt() == 0) {
-                zeroRun++
-                if (zeroRun == 255) { out[pos++] = 0; out[pos++] = 255.toByte(); zeroRun = 0 }
-            } else {
-                if (zeroRun > 0) { out[pos++] = 0; out[pos++] = zeroRun.toByte(); zeroRun = 0 }
-                out[pos++] = b
-            }
-        }
-        if (zeroRun > 0) { out[pos++] = 0; out[pos] = zeroRun.toByte() }
+        writeZeroCodedPayload(out, HEADER, msgBytes, body)
         return out
     }
 
-    fun decode(data: ByteArray, length: Int = data.size): Packet {
+    fun decode(
+        data: ByteArray,
+        length: Int = data.size,
+    ): Packet {
         require(length >= HEADER + 1) { "Packet too short" }
         val flags = data[0].toInt() and 0xFF
-        val seq = ((data[1].toInt() and 0xFF) shl 24) or ((data[2].toInt() and 0xFF) shl 16) or
-            ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
+        val seq = readBeInt(data, 1)
         val extra = data[5].toInt() and 0xFF
-        var end = length
-        val acks: List<Int> = if (flags and PacketFlags.ACK != 0) {
-            val count = data[end - 1].toInt() and 0xFF
-            end -= 1
-            require(end - count * 4 >= HEADER + extra) { "Bad appended ack count" }
-            val list = if (count == 0) emptyList() else ArrayList<Int>(count).also { out ->
-                for (i in 0 until count) {
-                    val at = end - (count - i) * 4
-                    out.add(((data[at].toInt() and 0xFF) shl 24) or ((data[at + 1].toInt() and 0xFF) shl 16) or
-                        ((data[at + 2].toInt() and 0xFF) shl 8) or (data[at + 3].toInt() and 0xFF))
-                }
+        val (acks, end) =
+            if (flags and PacketFlags.ACK != 0) {
+                readAppendedAcks(data, length, HEADER + extra)
+            } else {
+                emptyList<Int>() to length
             }
-            end -= count * 4
-            list
-        } else {
-            emptyList()
-        }
         val start = HEADER + extra
         require(start < end) { "Packet has no message" }
         if (flags and PacketFlags.ZEROCODE == 0) {
@@ -381,120 +373,128 @@ object PacketCodec {
             val id = readMessageNumberAt(data, start, used)
             return Packet(flags, seq, id, data.copyOfRange(start + used, end), acks)
         }
+        val (id, body) = decodeZeroCodedPayload(data, start, end)
+        return Packet(flags, seq, id, body, acks)
+    }
 
-        // Zero-coded: pass 1 computes total decoded size and captures the first 4 decoded bytes.
+    private fun decodeZeroCodedPayload(
+        data: ByteArray,
+        start: Int,
+        end: Int,
+    ): Pair<Int, ByteArray> {
+        val header = ByteArray(4)
         var decodedLen = 0
-        var b0 = 0
-        var b1 = 0
-        var b2 = 0
-        var b3 = 0
         var i = start
         while (i < end) {
             val v = data[i++].toInt() and 0xFF
             if (v == 0) {
-                val n = if (i < end) data[i++].toInt() and 0xFF else 1
-                decodedLen += n
+                decodedLen += if (i < end) data[i++].toInt() and 0xFF else 1
             } else {
-                when (decodedLen) {
-                    0 -> b0 = v
-                    1 -> b1 = v
-                    2 -> b2 = v
-                    3 -> b3 = v
-                }
+                if (decodedLen < header.size) header[decodedLen] = v.toByte()
                 decodedLen++
             }
         }
-        require(decodedLen >= 1) { "Truncated message number" }
-        val used: Int
-        val id: Int
-        if (b0 != 0xFF) {
-            used = 1
-            id = b0
-        } else {
-            require(decodedLen >= 2) { "Truncated message number" }
-            if (b1 != 0xFF) {
-                used = 2
-                id = 0xFF00 or b1
-            } else {
-                require(decodedLen >= 4) { "Truncated message number" }
-                used = 4
-                id = if (b2 == 0xFF) (0xFFFFFF00L or b3.toLong()).toInt()
-                else (0xFFFF0000L or ((b2 shl 8) or b3).toLong()).toInt()
-            }
-        }
-        // Pass 2: allocate only the message body (zero-initialized) and write decoded non-zero bytes.
+        val used = messageNumberLength(header, 0, minOf(decodedLen, header.size))
+        val id = readMessageNumberAt(header, 0, used)
         val body = ByteArray(decodedLen - used)
         var decodedPos = 0
         i = start
         while (i < end) {
             val b = data[i++]
             if (b.toInt() == 0) {
-                val n = if (i < end) data[i++].toInt() and 0xFF else 1
-                decodedPos += n
+                decodedPos += if (i < end) data[i++].toInt() and 0xFF else 1
             } else {
                 if (decodedPos >= used) body[decodedPos - used] = b
                 decodedPos++
             }
         }
-        return Packet(flags, seq, id, body, acks)
+        return id to body
     }
 
-    private fun messageNumberSize(id: Int): Int = when {
-        (id ushr 8) == 0xFFFFFF -> 4
-        (id ushr 16) == 0xFFFF -> 4
-        (id ushr 8) == 0xFF -> 2
-        else -> 1
-    }
+    private fun messageNumberSize(id: Int): Int =
+        when {
+            (id ushr 8) == 0xFFFFFF -> 4
+            (id ushr 16) == 0xFFFF -> 4
+            (id ushr 8) == 0xFF -> 2
+            else -> 1
+        }
 
-    private fun writeMessageNumber(dst: ByteArray, offset: Int, id: Int): Int = when {
-        (id ushr 8) == 0xFFFFFF -> {
-            dst[offset] = 0xFF.toByte()
-            dst[offset + 1] = 0xFF.toByte()
-            dst[offset + 2] = 0xFF.toByte()
-            dst[offset + 3] = (id and 0xFF).toByte()
-            offset + 4
+    private fun writeMessageNumber(
+        dst: ByteArray,
+        offset: Int,
+        id: Int,
+    ): Int =
+        when {
+            (id ushr 8) == 0xFFFFFF -> {
+                dst[offset] = 0xFF.toByte()
+                dst[offset + 1] = 0xFF.toByte()
+                dst[offset + 2] = 0xFF.toByte()
+                dst[offset + 3] = (id and 0xFF).toByte()
+                offset + 4
+            }
+            (id ushr 16) == 0xFFFF -> {
+                dst[offset] = 0xFF.toByte()
+                dst[offset + 1] = 0xFF.toByte()
+                dst[offset + 2] = ((id ushr 8) and 0xFF).toByte()
+                dst[offset + 3] = (id and 0xFF).toByte()
+                offset + 4
+            }
+            (id ushr 8) == 0xFF -> {
+                dst[offset] = 0xFF.toByte()
+                dst[offset + 1] = (id and 0xFF).toByte()
+                offset + 2
+            }
+            else -> {
+                dst[offset] = (id and 0xFF).toByte()
+                offset + 1
+            }
         }
-        (id ushr 16) == 0xFFFF -> {
-            dst[offset] = 0xFF.toByte()
-            dst[offset + 1] = 0xFF.toByte()
-            dst[offset + 2] = ((id ushr 8) and 0xFF).toByte()
-            dst[offset + 3] = (id and 0xFF).toByte()
-            offset + 4
-        }
-        (id ushr 8) == 0xFF -> {
-            dst[offset] = 0xFF.toByte()
-            dst[offset + 1] = (id and 0xFF).toByte()
-            offset + 2
-        }
-        else -> {
-            dst[offset] = (id and 0xFF).toByte()
-            offset + 1
-        }
-    }
 
-    private fun messageNumberLength(data: ByteArray, offset: Int, end: Int): Int {
+    private fun messageNumberLength(
+        data: ByteArray,
+        offset: Int,
+        end: Int,
+    ): Int {
         require(offset < end) { "Truncated message number" }
         val b0 = data[offset].toInt() and 0xFF
-        if (b0 != 0xFF) return 1
-        require(offset + 1 < end) { "Truncated message number" }
-        val b1 = data[offset + 1].toInt() and 0xFF
-        if (b1 != 0xFF) return 2
-        require(offset + 3 < end) { "Truncated message number" }
-        return 4
-    }
-
-    private fun readMessageNumberAt(data: ByteArray, offset: Int, used: Int): Int = when (used) {
-        1 -> data[offset].toInt() and 0xFF
-        2 -> 0xFF00 or (data[offset + 1].toInt() and 0xFF)
-        else -> {
-            val b2 = data[offset + 2].toInt() and 0xFF
-            val b3 = data[offset + 3].toInt() and 0xFF
-            if (b2 == 0xFF) (0xFFFFFF00L or b3.toLong()).toInt()
-            else (0xFFFF0000L or ((b2 shl 8) or b3).toLong()).toInt()
+        return if (b0 != 0xFF) {
+            1
+        } else {
+            require(offset + 1 < end) { "Truncated message number" }
+            val b1 = data[offset + 1].toInt() and 0xFF
+            if (b1 != 0xFF) {
+                2
+            } else {
+                require(offset + 3 < end) { "Truncated message number" }
+                4
+            }
         }
     }
 
-    fun zeroDecode(src: ByteArray, from: Int, to: Int): ByteArray {
+    private fun readMessageNumberAt(
+        data: ByteArray,
+        offset: Int,
+        used: Int,
+    ): Int =
+        when (used) {
+            1 -> data[offset].toInt() and 0xFF
+            2 -> 0xFF00 or (data[offset + 1].toInt() and 0xFF)
+            else -> {
+                val b2 = data[offset + 2].toInt() and 0xFF
+                val b3 = data[offset + 3].toInt() and 0xFF
+                if (b2 == 0xFF) {
+                    (0xFFFFFF00L or b3.toLong()).toInt()
+                } else {
+                    (0xFFFF0000L or ((b2 shl 8) or b3).toLong()).toInt()
+                }
+            }
+        }
+
+    fun zeroDecode(
+        src: ByteArray,
+        from: Int,
+        to: Int,
+    ): ByteArray {
         var decodedLen = 0
         var i = from
         while (i < to) {
@@ -527,7 +527,10 @@ object PacketCodec {
         while (i < src.size) {
             if (src[i].toInt() == 0) {
                 var run = 0
-                while (i < src.size && src[i].toInt() == 0 && run < 255) { run++; i++ }
+                while (i < src.size && src[i].toInt() == 0 && run < 255) {
+                    run++
+                    i++
+                }
                 encodedLen += 2
             } else {
                 encodedLen++
@@ -541,7 +544,10 @@ object PacketCodec {
             val b = src[i]
             if (b.toInt() == 0) {
                 var run = 0
-                while (i < src.size && src[i].toInt() == 0 && run < 255) { run++; i++ }
+                while (i < src.size && src[i].toInt() == 0 && run < 255) {
+                    run++
+                    i++
+                }
                 out[pos++] = 0
                 out[pos++] = run.toByte()
             } else {
@@ -553,90 +559,296 @@ object PacketCodec {
     }
 }
 
+private const val MAX_ZERO_RUN = 255
+private const val BYTE_MASK = 0xFF
+private const val SHIFT_24 = 24
+private const val SHIFT_16 = 16
+private const val SHIFT_8 = 8
+private const val ACK_SIZE_BYTES = 4
+private const val BYTE_3_OFFSET = 3
+
+private fun zeroCodedSize(
+    prefix: ByteArray,
+    body: ByteArray,
+): Int {
+    var encodedLen = 0
+    var zeroRun = 0
+
+    fun feed(bytes: ByteArray) {
+        for (b in bytes) {
+            if (b.toInt() == 0) {
+                zeroRun++
+                if (zeroRun == MAX_ZERO_RUN) {
+                    encodedLen += 2
+                    zeroRun = 0
+                }
+            } else {
+                if (zeroRun > 0) {
+                    encodedLen += 2
+                    zeroRun = 0
+                }
+                encodedLen++
+            }
+        }
+    }
+    feed(prefix)
+    feed(body)
+    if (zeroRun > 0) encodedLen += 2
+    return encodedLen
+}
+
+private fun writeZeroCodedPayload(
+    out: ByteArray,
+    start: Int,
+    prefix: ByteArray,
+    body: ByteArray,
+) {
+    var pos = start
+    var zeroRun = 0
+
+    fun emit(bytes: ByteArray) {
+        for (b in bytes) {
+            if (b.toInt() == 0) {
+                zeroRun++
+                if (zeroRun == MAX_ZERO_RUN) {
+                    out[pos++] = 0
+                    out[pos++] = MAX_ZERO_RUN.toByte()
+                    zeroRun = 0
+                }
+            } else {
+                if (zeroRun > 0) {
+                    out[pos++] = 0
+                    out[pos++] = zeroRun.toByte()
+                    zeroRun = 0
+                }
+                out[pos++] = b
+            }
+        }
+    }
+    emit(prefix)
+    emit(body)
+    if (zeroRun > 0) {
+        out[pos++] = 0
+        out[pos] = zeroRun.toByte()
+    }
+}
+
+private fun readBeInt(
+    data: ByteArray,
+    at: Int,
+): Int =
+    ((data[at].toInt() and BYTE_MASK) shl SHIFT_24) or
+        ((data[at + 1].toInt() and BYTE_MASK) shl SHIFT_16) or
+        ((data[at + 2].toInt() and BYTE_MASK) shl SHIFT_8) or
+        (data[at + BYTE_3_OFFSET].toInt() and BYTE_MASK)
+
+private fun readAppendedAcks(
+    data: ByteArray,
+    length: Int,
+    minStart: Int,
+): Pair<List<Int>, Int> {
+    val count = data[length - 1].toInt() and BYTE_MASK
+    val afterCount = length - 1
+    require(afterCount - count * ACK_SIZE_BYTES >= minStart) { "Bad appended ack count" }
+    val list =
+        if (count == 0) {
+            emptyList()
+        } else {
+            ArrayList<Int>(count).also { out ->
+                for (i in 0 until count) {
+                    out.add(readBeInt(data, afterCount - (count - i) * ACK_SIZE_BYTES))
+                }
+            }
+        }
+    return list to (afterCount - count * ACK_SIZE_BYTES)
+}
+
 /** Little-endian field writer for message bodies. */
 class WireWriter {
     private val out = ByteArrayBuilder()
+
     fun u8(v: Int) = apply { out.writeByte(v and 0xFF) }
+
     fun bool(v: Boolean) = u8(if (v) 1 else 0)
-    fun u16(v: Int) = apply { out.writeByte(v and 0xFF); out.writeByte((v ushr 8) and 0xFF) }
+
+    fun u16(v: Int) =
+        apply {
+            out.writeByte(v and 0xFF)
+            out.writeByte((v ushr 8) and 0xFF)
+        }
+
     /** A signed 16-bit field, little-endian (GameControlData axis values). */
     fun s16(v: Int) = u16(v and 0xFFFF)
+
     fun u32(v: Long) = apply { for (s in 0..24 step 8) out.writeByte(((v ushr s) and 0xFF).toInt()) }
+
     fun s32(v: Int) = u32(v.toLong() and 0xFFFFFFFFL)
+
     fun u64(v: Long) = apply { for (s in 0..56 step 8) out.writeByte(((v ushr s) and 0xFF).toInt()) }
+
     fun f32(v: Float) = s32(v.toBits())
+
     /** An F64 field (LLVector3d components): little-endian, like every scalar here — LibreMetaverse's Vector3d.FromBytes reads the same order. */
     fun f64(v: Double) = u64(v.toBits())
-    fun vec3d(x: Double, y: Double, z: Double) = apply { f64(x); f64(y); f64(z) }
-    fun uuid(v: Uuid) = apply {
-        // UUIDs travel as 16 raw bytes, most significant first.
-        for (s in 56 downTo 0 step 8) out.writeByte(((v.mostSignificantBits ushr s) and 0xFF).toInt())
-        for (s in 56 downTo 0 step 8) out.writeByte(((v.leastSignificantBits ushr s) and 0xFF).toInt())
+
+    fun vec3d(
+        x: Double,
+        y: Double,
+        z: Double,
+    ) = apply {
+        f64(x)
+        f64(y)
+        f64(z)
     }
-    fun vec3(x: Float, y: Float, z: Float) = apply { f32(x); f32(y); f32(z) }
+
+    fun uuid(v: Uuid) =
+        apply {
+            // UUIDs travel as 16 raw bytes, most significant first.
+            for (s in 56 downTo 0 step 8) out.writeByte(((v.mostSignificantBits ushr s) and 0xFF).toInt())
+            for (s in 56 downTo 0 step 8) out.writeByte(((v.leastSignificantBits ushr s) and 0xFF).toInt())
+        }
+
+    fun vec3(
+        x: Float,
+        y: Float,
+        z: Float,
+    ) = apply {
+        f32(x)
+        f32(y)
+        f32(z)
+    }
+
     /** A packed quaternion: x, y, z only; w is implied. A template LLQuaternion field is 12 bytes on the wire —
      * the message system packs it (viewer lltemplatemessagebuilder.cpp addQuat: packToVector3, sizeof(LLVector3);
      * libomv PacketSourceGenerator: LLQuaternion => 12, Quaternion(bytes, i, true), i += 12). F268.1 claimed
      * four floats and was WITHDRAWN (F269.1): the 3-float form was correct all along. */
-    fun quat(x: Float, y: Float, z: Float) = vec3(x, y, z)
+    fun quat(
+        x: Float,
+        y: Float,
+        z: Float,
+    ) = vec3(x, y, z)
+
     fun bytes(b: ByteArray) = apply { out.writeBytes(b) }
+
     /** Variable field with a 1-byte length. Text is NUL-terminated, as the simulator expects. */
-    fun str1(s: String) = apply { val b = s.encodeToByteArray() + 0; require(b.size <= 255) { "Text too long" }; u8(b.size); out.writeBytes(b) }
-    fun str2(s: String) = apply { val b = s.encodeToByteArray() + 0; require(b.size <= 65535) { "Text too long" }; u16(b.size); out.writeBytes(b) }
-    fun bin1(b: ByteArray) = apply { require(b.size <= 255); u8(b.size); out.writeBytes(b) }
-    fun bin2(b: ByteArray) = apply { require(b.size <= 65535); u16(b.size); out.writeBytes(b) }
+    fun str1(s: String) =
+        apply {
+            val b =
+                s.encodeToByteArray() + 0
+            require(b.size <= 255) { "Text too long" }
+            u8(b.size)
+            out.writeBytes(b)
+        }
+
+    fun str2(s: String) =
+        apply {
+            val b =
+                s.encodeToByteArray() + 0
+            require(b.size <= 65535) { "Text too long" }
+            u16(b.size)
+            out.writeBytes(b)
+        }
+
+    fun bin1(b: ByteArray) =
+        apply {
+            require(b.size <= 255)
+            u8(b.size)
+            out.writeBytes(b)
+        }
+
+    fun bin2(b: ByteArray) =
+        apply {
+            require(b.size <= 65535)
+            u16(b.size)
+            out.writeBytes(b)
+        }
+
     fun toByteArray(): ByteArray = out.toByteArray()
 }
 
 /** Little-endian field reader for message bodies. Throws [IllegalArgumentException] on truncated data. */
-class WireReader(bytes: ByteArray) {
+class WireReader(
+    bytes: ByteArray,
+) {
     // Seam #6: the common cursor replaces the LE ByteBuffer (docs/BYTEBUFFER-SEAM-DESIGN.md).
     private val cur = ByteCursor(bytes, truncatedMessage = "Truncated message")
     val remaining: Int get() = cur.remaining
     val position: Int get() = cur.pos
 
-    private inline fun <T> guard(n: Int, f: () -> T): T {
+    private inline fun <T> guard(
+        n: Int,
+        f: () -> T,
+    ): T {
         require(cur.remaining >= n) { "Truncated message" }
         return f()
     }
+
     fun u8() = guard(1) { cur.u8() }
+
     fun bool() = u8() != 0
+
     fun u16() = guard(2) { cur.u16LE() }
+
     fun s16() = guard(2) { cur.s16LE() }
+
     fun u32() = guard(4) { cur.u32LE() }
+
     fun s32() = guard(4) { cur.s32LE() }
+
     fun u64() = guard(8) { cur.u64LE() }
+
     fun f32() = guard(4) { cur.f32LE() }
+
     fun f64() = guard(8) { Double.fromBits(cur.u64LE()) }
+
     fun vec3d(): DoubleArray = doubleArrayOf(f64(), f64(), f64())
-    fun uuid(): Uuid = guard(16) {
-        var msb = 0L; var lsb = 0L
-        repeat(8) { msb = (msb shl 8) or cur.u8().toLong() }
-        repeat(8) { lsb = (lsb shl 8) or cur.u8().toLong() }
-        Uuid(msb, lsb)
-    }
+
+    fun uuid(): Uuid =
+        guard(16) {
+            var msb = 0L
+            var lsb = 0L
+            repeat(8) { msb = (msb shl 8) or cur.u8().toLong() }
+            repeat(8) { lsb = (lsb shl 8) or cur.u8().toLong() }
+            Uuid(msb, lsb)
+        }
+
     fun vec3(): FloatArray = floatArrayOf(f32(), f32(), f32())
+
     fun bytes(n: Int): ByteArray = guard(n) { cur.bytes(n) }
-    fun skip(n: Int) { cur.skip(n) }
+
+    fun skip(n: Int) {
+        cur.skip(n)
+    }
+
     fun sliceStart(n: Int): Int = cur.sliceStart(n)
+
     fun str1(): String {
         val len = u8()
         val start = cur.sliceStart(len)
         return text(cur.data, start, start + len)
     }
+
     fun str2(): String {
         val len = u16()
         val start = cur.sliceStart(len)
         return text(cur.data, start, start + len)
     }
+
     fun bin1(): ByteArray = bytes(u8())
+
     fun bin2(): ByteArray = bytes(u16())
+
     /** IPADDR fields are 4 bytes in network order. */
     fun ipv4(): String = bytes(4).joinToString(".") { (it.toInt() and 0xFF).toString() }
+
     /** IPPORT fields are 2 bytes in network order. */
     fun port(): Int = guard(2) { (cur.u8() shl 8) or cur.u8() }
 
-    private fun text(b: ByteArray, start: Int, end: Int): String {
+    private fun text(
+        b: ByteArray,
+        start: Int,
+        end: Int,
+    ): String {
         var e = end
         while (e > start && b[e - 1].toInt() == 0) e--
         return b.decodeToString(start, e)

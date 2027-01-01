@@ -46,7 +46,13 @@ data class ChatEntry(
     val ownerId: Uuid? = null,
 )
 
-data class Friend(val id: Uuid, val name: String?, val online: Boolean?, val rightsGiven: Int, val rightsHas: Int)
+data class Friend(
+    val id: Uuid,
+    val name: String?,
+    val online: Boolean?,
+    val rightsGiven: Int,
+    val rightsHas: Int,
+)
 
 /**
  * The rights one side of a friendship holds over the other (design §14
@@ -62,10 +68,13 @@ data class Friend(val id: Uuid, val name: String?, val online: Boolean?, val rig
  */
 object FriendRights {
     const val NONE = 0
+
     /** They may see whether the other side is online. */
     const val SEE_ONLINE = 1
+
     /** They may locate the other side on the world map. */
     const val SEE_ON_MAP = 2
+
     /** They may modify the other side's objects. */
     const val MODIFY_OBJECTS = 4
     const val ALL = 7
@@ -73,19 +82,49 @@ object FriendRights {
 
 /** Whether this friend may see us online: a [FriendRights] bit of [Friend.rightsGiven]. */
 val Friend.givenSeeOnline: Boolean get() = rightsGiven and FriendRights.SEE_ONLINE != 0
+
 /** Whether this friend may locate us on the map: a [FriendRights] bit of [Friend.rightsGiven]. */
 val Friend.givenSeeOnMap: Boolean get() = rightsGiven and FriendRights.SEE_ON_MAP != 0
+
 /** Whether this friend may modify our objects: a [FriendRights] bit of [Friend.rightsGiven]. */
 val Friend.givenModifyObjects: Boolean get() = rightsGiven and FriendRights.MODIFY_OBJECTS != 0
+
 /** Whether we may see this friend online: a [FriendRights] bit of [Friend.rightsHas]. */
 val Friend.hasSeeOnline: Boolean get() = rightsHas and FriendRights.SEE_ONLINE != 0
+
 /** Whether we may locate this friend on the map: a [FriendRights] bit of [Friend.rightsHas]. */
 val Friend.hasSeeOnMap: Boolean get() = rightsHas and FriendRights.SEE_ON_MAP != 0
+
 /** Whether we may modify this friend's objects: a [FriendRights] bit of [Friend.rightsHas]. */
 val Friend.hasModifyObjects: Boolean get() = rightsHas and FriendRights.MODIFY_OBJECTS != 0
 
 /** A nearby avatar from the simulator's coarse location list. Positions are region metres; z is quantised to 4 m. */
-data class NearbyAvatar(val id: Uuid, val name: String?, val x: Int, val y: Int, val z: Int, val distance: Double?)
+data class NearbyAvatar(
+    val id: Uuid,
+    val name: String?,
+    val x: Int,
+    val y: Int,
+    val z: Int,
+    val distance: Double?,
+    val firstSeenAtMs: Long? = null,
+    val isTyping: Boolean = false,
+    val isSitting: Boolean = false,
+)
+
+/** Direction of a nearby avatar presence transition on radar sweeps. */
+enum class RadarPresenceTransition {
+    ENTER,
+    LEAVE,
+}
+
+/** Enter/leave transition emitted when a nearby avatar appears or disappears between coarse location sweeps. */
+data class RadarPresenceEvent(
+    val avatarId: Uuid,
+    val displayName: String?,
+    val transition: RadarPresenceTransition,
+    val distance: Double?,
+    val timestampMs: Long,
+)
 
 data class RegionInfo(
     val name: String?,
@@ -106,7 +145,11 @@ data class RegionInfo(
 }
 
 /** Terrain texturing parameters from the region handshake. */
-class TerrainInfo(val detailTextureIds: List<Uuid>, val startHeights: FloatArray, val heightRanges: FloatArray)
+class TerrainInfo(
+    val detailTextureIds: List<Uuid>,
+    val startHeights: FloatArray,
+    val heightRanges: FloatArray,
+)
 
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED, RECOVERING, LOGGING_OUT }
 
@@ -125,32 +168,51 @@ data class SessionRecoveryState(
 )
 
 sealed class ViewerNotice {
-    data class Teleport(val text: String) : ViewerNotice()
-    data class Disconnected(val reason: String) : ViewerNotice()
-    data class Error(val text: String) : ViewerNotice()
+    data class Teleport(
+        val text: String,
+    ) : ViewerNotice()
+
+    data class Disconnected(
+        val reason: String,
+    ) : ViewerNotice()
+
+    data class Error(
+        val text: String,
+    ) : ViewerNotice()
 }
 
 // InventoryFolder moved to commonMain (same package) with the Login move —
 // see model/InventoryFolder.kt in commonMain for why its ids are the common Uuid.
 
 data class InventoryItem(
-    val id: Uuid, val parentId: Uuid, val name: String,
+    val id: Uuid,
+    val parentId: Uuid,
+    val name: String,
     /** Asset type: 0 texture, 1 sound, 3 landmark, 5 clothing, 6 object, 7 notecard, 10 script, 13 body part, 20 animation, 21 gesture, 49 mesh. */
-    val assetType: Int, val invType: Int, val description: String, val assetId: Uuid?,
+    val assetType: Int,
+    val invType: Int,
+    val description: String,
+    val assetId: Uuid?,
     // The full record, carried since U-22: the UDP UpdateInventoryItem
     // message (the fallback for AIS3 updates) writes the whole item —
     // permissions, sale info, flags, creation date — so the model
     // holds it all. Fields a fetch did not carry keep the defaults;
     // the folder-contents parser fills every one the service sends.
-    val creatorId: Uuid = Uuid.ZERO, val ownerId: Uuid = Uuid.ZERO, val groupId: Uuid = Uuid.ZERO,
+    val creatorId: Uuid = Uuid.ZERO,
+    val ownerId: Uuid = Uuid.ZERO,
+    val groupId: Uuid = Uuid.ZERO,
     /** Permission masks as U32 bit patterns (base / owner / group / everyone / next-owner). */
-    val baseMask: Int = 0, val ownerMask: Int = 0, val groupMask: Int = 0,
-    val everyoneMask: Int = 0, val nextOwnerMask: Int = 0,
+    val baseMask: Int = 0,
+    val ownerMask: Int = 0,
+    val groupMask: Int = 0,
+    val everyoneMask: Int = 0,
+    val nextOwnerMask: Int = 0,
     /** True when the item is owned by its group (the permissions' is_owner_group). */
     val groupOwned: Boolean = false,
     val flags: Int = 0,
     /** Sale type (0 not for sale, 1 original, 2 copy, 3 contents) and price in L$. */
-    val saleType: Int = 0, val salePrice: Int = 0,
+    val saleType: Int = 0,
+    val salePrice: Int = 0,
     /** Creation time as Unix seconds, as the wire carries it. */
     val creationDate: Int = 0,
 ) {
@@ -186,7 +248,6 @@ data class TaskInventoryItem(
     val isScript: Boolean get() = assetType == 10 || assetType == 11
 }
 
-
 /** The resident's inventory as far as it has been fetched: the folder tree from login plus folder contents on demand. */
 data class InventoryState(
     val rootId: Uuid? = null,
@@ -214,8 +275,7 @@ data class InventoryState(
         items.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == itemId } }
 
     /** The Trash folder's id (folder type 14, FT_TRASH), or null when the skeleton carries none. */
-    fun trashFolderId(): Uuid? =
-        folders.values.firstOrNull { it.typeDefault == 14 }?.id
+    fun trashFolderId(): Uuid? = folders.values.firstOrNull { it.typeDefault == 14 }?.id
 
     /** [root] plus every descendant folder id (cycle-safe breadth-first walk). */
     fun subtreeFolderIds(root: Uuid): Set<Uuid> {
@@ -232,7 +292,9 @@ data class InventoryState(
 }
 
 data class GroupInfo(
-    val id: Uuid, val name: String, val acceptNotices: Boolean,
+    val id: Uuid,
+    val name: String,
+    val acceptNotices: Boolean,
     /** Our group powers in this group (GroupPowers bitmask); 0 when the feed did not carry them. */
     val powers: Long = 0,
     /** The group's insignia texture id, when the feed carried one. */
@@ -245,43 +307,71 @@ data class GroupInfo(
 
 /** A group's profile as the dataserver reports it (GroupProfileReply, Low 352). */
 data class GroupProfile(
-    val id: Uuid, val name: String, val charter: String, val showInList: Boolean,
+    val id: Uuid,
+    val name: String,
+    val charter: String,
+    val showInList: Boolean,
     /** Our own active title in this group. */
     val memberTitle: String,
     /** Our group powers in this group (bitmask). */
     val powers: Long,
-    val insigniaId: Uuid?, val founderId: Uuid, val membershipFee: Int, val openEnrollment: Boolean,
-    val money: Int, val memberCount: Int, val roleCount: Int,
-    val allowPublish: Boolean, val maturePublish: Boolean, val ownerRoleId: Uuid,
+    val insigniaId: Uuid?,
+    val founderId: Uuid,
+    val membershipFee: Int,
+    val openEnrollment: Boolean,
+    val money: Int,
+    val memberCount: Int,
+    val roleCount: Int,
+    val allowPublish: Boolean,
+    val maturePublish: Boolean,
+    val ownerRoleId: Uuid,
 )
 
 /** One role of a group (GroupRoleDataReply, Low 372). */
 data class GroupRole(
-    val id: Uuid, val name: String, val title: String, val description: String,
+    val id: Uuid,
+    val name: String,
+    val title: String,
+    val description: String,
     /** The role's powers bitmask. */
-    val powers: Long, val memberCount: Int,
+    val powers: Long,
+    val memberCount: Int,
 )
 
 /** One member of a group (GroupMembersReply, Low 367, or the GroupMemberData capability). */
 data class GroupMember(
-    val id: Uuid, val contribution: Int,
+    val id: Uuid,
+    val contribution: Int,
     /** The member's online status string as the grid reports it ("Online" / "Offline" on the UDP path). */
     val onlineStatus: String,
     /** The member's group powers in this group (bitmask). */
-    val powers: Long, val title: String, val isOwner: Boolean,
+    val powers: Long,
+    val title: String,
+    val isOwner: Boolean,
 )
 
 /** One of our titles in a group (GroupTitlesReply, Low 376); [selected] marks the one currently shown. */
-data class GroupTitleChoice(val title: String, val roleId: Uuid, val selected: Boolean)
+data class GroupTitleChoice(
+    val title: String,
+    val roleId: Uuid,
+    val selected: Boolean,
+)
 
 /** One row of a group's notice list (GroupNoticesListReply, Low 59): the summary; the body is fetched per notice. */
 data class GroupNoticeSummary(
-    val id: Uuid, val timestampSec: Long, val fromName: String, val subject: String,
-    val hasAttachment: Boolean, val assetType: Int,
+    val id: Uuid,
+    val timestampSec: Long,
+    val fromName: String,
+    val subject: String,
+    val hasAttachment: Boolean,
+    val assetType: Int,
 )
 
 /** The attachment a group notice carries, as the notice IM's binary bucket describes it. */
-data class GroupNoticeAttachment(val assetType: Int, val name: String)
+data class GroupNoticeAttachment(
+    val assetType: Int,
+    val name: String,
+)
 
 /**
  * A full group notice, from a pushed notice IM (dialog 32) or the answer to a
@@ -289,27 +379,60 @@ data class GroupNoticeAttachment(val assetType: Int, val name: String)
  * deduplicated by [id].
  */
 data class GroupNotice(
-    val id: Uuid, val groupId: Uuid, val fromName: String, val subject: String, val body: String,
-    val timestampSec: Long, val attachment: GroupNoticeAttachment? = null,
+    val id: Uuid,
+    val groupId: Uuid,
+    val fromName: String,
+    val subject: String,
+    val body: String,
+    val timestampSec: Long,
+    val attachment: GroupNoticeAttachment? = null,
 )
 
 /** A chat session we know about, keyed by session id; for group sessions the session id IS the group id. */
 data class GroupChatSession(
-    val sessionId: Uuid, val name: String? = null, val tempSessionId: Uuid? = null,
+    val sessionId: Uuid,
+    val name: String? = null,
+    val tempSessionId: Uuid? = null,
     /** True once the simulator has confirmed the session start. */
     val joined: Boolean = false,
 )
 
 /** An invitation to a chat session (ChatterBoxInvitation): a group session when [sessionId] is one of our groups. */
 data class GroupChatInvite(
-    val sessionId: Uuid, val fromId: Uuid, val fromName: String, val text: String,
+    val sessionId: Uuid,
+    val fromId: Uuid,
+    val fromName: String,
+    val text: String,
     /** True for the voice-session form of the invitation (no instantmessage block). */
     val voice: Boolean = false,
 )
 
+/**
+ * Standard Second Life `ParcelFlags` bitmask constants (`indra/llinventory/llparcelflags.h`).
+ */
+object ParcelFlags {
+    const val FOR_SALE: Int = 0x00000008
+    const val USE_ACCESS_GROUP: Int = 0x00000100
+    const val USE_ACCESS_LIST: Int = 0x00000200
+    const val USE_BAN_LIST: Int = 0x00000400
+    const val USE_PASS_LIST: Int = 0x00000800
+    const val ALLOW_DEED_TO_GROUP: Int = 0x00002000
+    const val CONTRIBUTE_WITH_DEED: Int = 0x00004000
+    const val FOR_SALE_OBJECTS: Int = 0x00010000
+    const val ALLOW_VOICE_CHAT: Int = 0x20000000
+    const val USE_ESTATE_VOICE_CHAN: Int = 0x40000000
+}
+
 data class ParcelInfo(
-    val localId: Int, val name: String, val description: String, val areaSqm: Int, val ownerId: Uuid?,
-    val maxPrims: Int?, val totalPrims: Int?, val musicUrl: String, val mediaUrl: String,
+    val localId: Int,
+    val name: String,
+    val description: String,
+    val areaSqm: Int,
+    val ownerId: Uuid?,
+    val maxPrims: Int?,
+    val totalPrims: Int?,
+    val musicUrl: String,
+    val mediaUrl: String,
     /** The parcel's media settings, or null when it has no media. */
     val media: ParcelMedia? = null,
     /**
@@ -324,21 +447,55 @@ data class ParcelInfo(
     val groupId: Uuid? = null,
     /** The ParcelProperties `IsGroupOwned` flag. */
     val isGroupOwned: Boolean = false,
-)
+    /** The ParcelProperties `SalePrice` in L$, or 0 when not for sale. */
+    val salePrice: Int = 0,
+    /** The ParcelProperties `AuthBuyerID` when sale is restricted to a specific buyer, or null. */
+    val authBuyerId: Uuid? = null,
+    /** The ParcelProperties `PassPrice` in L$ for timed access passes. */
+    val passPrice: Int = 0,
+    /** The ParcelProperties `PassHours` duration in hours for timed access passes. */
+    val passHours: Float = 0f,
+) {
+    /** True when `PF_FOR_SALE` is set in [parcelFlags]. */
+    val isForSale: Boolean
+        get() = ((parcelFlags ?: 0) and ParcelFlags.FOR_SALE) != 0
+
+    /** True when `PF_USE_PASS_LIST` is set in [parcelFlags]. */
+    val usesPassList: Boolean
+        get() = ((parcelFlags ?: 0) and ParcelFlags.USE_PASS_LIST) != 0
+
+    /** True when the parcel sells timed access passes (`PF_USE_PASS_LIST` and positive [passPrice]). */
+    val canBuyPass: Boolean
+        get() = usesPassList && passPrice > 0
+}
 
 /** A parcel's media: [url] is a stream or page, [mediaId] is the texture the media replaces on objects that use it. */
 data class ParcelMedia(
-    val url: String, val mediaId: Uuid?, val autoScale: Boolean, val type: String, val description: String,
-    val width: Int, val height: Int, val loop: Boolean,
+    val url: String,
+    val mediaId: Uuid?,
+    val autoScale: Boolean,
+    val type: String,
+    val description: String,
+    val width: Int,
+    val height: Int,
+    val loop: Boolean,
 ) {
     /** True when the type or address says this is sound only (an Internet radio stream) rather than video or a page. */
-    val isAudioOnly: Boolean get() = type.startsWith("audio/", true) || url.substringBefore('?').lowercase().let { u -> listOf(".mp3", ".ogg", ".aac", ".m3u", ".pls").any { u.endsWith(it) } }
+    val isAudioOnly: Boolean get() =
+        type.startsWith("audio/", true) ||
+            url.substringBefore('?').lowercase().let { u ->
+                listOf(".mp3", ".ogg", ".aac", ".m3u", ".pls").any { u.endsWith(it) }
+            }
 }
 
 enum class MediaState { STOPPED, PLAYING, PAUSED }
 
 /** What the simulator has told us about playback of the parcel media (ParcelMediaCommandMessage). */
-data class MediaPlayback(val state: MediaState = MediaState.STOPPED, val timeSeconds: Float = 0f, val loop: Boolean = false)
+data class MediaPlayback(
+    val state: MediaState = MediaState.STOPPED,
+    val timeSeconds: Float = 0f,
+    val loop: Boolean = false,
+)
 
 /**
  * A resident's profile properties (AvatarPropertiesReply, or the
@@ -352,9 +509,18 @@ data class MediaPlayback(val state: MediaState = MediaState.STOPPED, val timeSec
  * charter-member captions, a longer one is the caption itself.
  */
 data class AvatarProfile(
-    val id: Uuid, val about: String, val bornOn: String, val partnerId: Uuid?, val profileUrl: String, val flags: Long,
-    val imageId: Uuid = Uuid.ZERO, val flImageId: Uuid = Uuid.ZERO, val flAbout: String = "",
-    val captionIndex: Int? = null, val captionText: String? = null,
+    val id: Uuid,
+    val about: String,
+    val bornOn: String,
+    val partnerId: Uuid?,
+    val profileUrl: String,
+    val flags: Long,
+    val imageId: Uuid = Uuid.ZERO,
+    val flImageId: Uuid = Uuid.ZERO,
+    val flAbout: String = "",
+    val captionIndex: Int? = null,
+    val captionText: String? = null,
+    val groups: List<String> = emptyList(),
 )
 
 /**
@@ -374,6 +540,7 @@ data class AvatarProfile(
  */
 sealed class PendingOffer {
     abstract val id: Uuid
+
     /** Who the offer came from: an agent, a group, or an object, by kind. */
     abstract val fromId: Uuid
     abstract val fromName: String
@@ -381,12 +548,28 @@ sealed class PendingOffer {
 
     /** A teleport lure (IM dialog 22). Accept teleports; decline answers with IM dialog 24. */
     data class Lure(
-        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
+        override val id: Uuid,
+        override val fromId: Uuid,
+        override val fromName: String,
+        override val text: String,
     ) : PendingOffer()
 
-    /** A friendship offer (IM dialog 38); [id] is the offer's transaction id. */
+    /**
+     * A friendship offer (IM dialog 38). Online offers carry a
+     * [transactionId] (which is also [id]) and answer via UDP
+     * AcceptFriendship / DeclineFriendship. Offers that arrived
+     * offline carry no transaction id ([transactionId] null, and [id]
+     * falls back to [fromId] as the unique list key); when [offline]
+     * is set the answer goes through the AcceptFriendship /
+     * DeclineFriendship HTTP capabilities instead of UDP.
+     */
     data class Friend(
-        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
+        override val id: Uuid,
+        override val fromId: Uuid,
+        override val fromName: String,
+        override val text: String,
+        val transactionId: Uuid? = null,
+        val offline: Boolean = false,
     ) : PendingOffer()
 
     /**
@@ -398,8 +581,13 @@ sealed class PendingOffer {
      * with the decline dialog and an empty bucket.
      */
     data class Inventory(
-        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
-        val assetType: Int, val objectId: Uuid?, val fromTask: Boolean,
+        override val id: Uuid,
+        override val fromId: Uuid,
+        override val fromName: String,
+        override val text: String,
+        val assetType: Int,
+        val objectId: Uuid?,
+        val fromTask: Boolean,
     ) : PendingOffer()
 
     /**
@@ -414,8 +602,14 @@ sealed class PendingOffer {
      * message — the viewer's rule (offline + no transaction id).
      */
     data class GroupInvite(
-        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
-        val fee: Int, val roleId: Uuid, val transactionId: Uuid?, val offline: Boolean,
+        override val id: Uuid,
+        override val fromId: Uuid,
+        override val fromName: String,
+        override val text: String,
+        val fee: Int,
+        val roleId: Uuid,
+        val transactionId: Uuid?,
+        val offline: Boolean,
     ) : PendingOffer()
 
     /**
@@ -427,8 +621,14 @@ sealed class PendingOffer {
      * sent one, else the object itself.
      */
     data class ScriptDialog(
-        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
-        val objectId: Uuid, val ownerId: Uuid?, val chatChannel: Int, val buttons: List<String>,
+        override val id: Uuid,
+        override val fromId: Uuid,
+        override val fromName: String,
+        override val text: String,
+        val objectId: Uuid,
+        val ownerId: Uuid?,
+        val chatChannel: Int,
+        val buttons: List<String>,
     ) : PendingOffer()
 
     /**
@@ -440,8 +640,14 @@ sealed class PendingOffer {
      * [experienceId] marks an experience-permissions request.
      */
     data class ScriptPermissions(
-        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
-        val taskId: Uuid, val itemId: Uuid, val questions: Int, val experienceId: Uuid,
+        override val id: Uuid,
+        override val fromId: Uuid,
+        override val fromName: String,
+        override val text: String,
+        val taskId: Uuid,
+        val itemId: Uuid,
+        val questions: Int,
+        val experienceId: Uuid,
     ) : PendingOffer()
 
     /**
@@ -452,8 +658,13 @@ sealed class PendingOffer {
      * offer simply leaves the list either way.
      */
     data class LoadUrl(
-        override val id: Uuid, override val fromId: Uuid, override val fromName: String, override val text: String,
-        val url: String, val objectId: Uuid?, val ownerIsGroup: Boolean,
+        override val id: Uuid,
+        override val fromId: Uuid,
+        override val fromName: String,
+        override val text: String,
+        val url: String,
+        val objectId: Uuid?,
+        val ownerIsGroup: Boolean,
     ) : PendingOffer()
 }
 
@@ -464,7 +675,8 @@ enum class TeleportPhase {
     ARRIVING,
     COMPLETED,
     FAILED,
-    CANCELLED;
+    CANCELLED,
+    ;
 
     val wireName: String get() = name.lowercase()
 }
@@ -480,4 +692,46 @@ data class TeleportSessionState(
     val error: String? = null,
     val startedAt: Long = Clock.System.now().toEpochMilliseconds(),
     val completedAt: Long? = null,
+)
+
+/** Scripted object pay-price reply from PayPriceReply (Low 162). */
+data class ObjectPayPriceInfo(
+    val objectId: Uuid,
+    val defaultPayPrice: Int,
+    val buttons: List<Int>,
+)
+
+/** Outcome of an in-world object purchase request (`ObjectBuy`, Low 102). */
+sealed class BuyObjectResult {
+    /** Single-shot `ObjectBuy` was sent; purchased item/contents will be delivered to [destinationFolderId]. */
+    data class Sent(
+        val destinationFolderId: Uuid,
+    ) : BuyObjectResult()
+
+    /** Known L$ balance is below the requested [price]; no packet was transmitted. */
+    data class InsufficientBalance(
+        val balance: Int,
+        val price: Int,
+    ) : BuyObjectResult()
+
+    /** Sale parameters were invalid (`saleType !in 1..3` or `salePrice < 0`); no packet was transmitted. */
+    data class InvalidSale(
+        val reason: String,
+    ) : BuyObjectResult()
+
+    /** Session is not currently connected; no packet was transmitted. */
+    data object Disconnected : BuyObjectResult()
+}
+
+/**
+ * Estate covenant metadata returned by [app.linkpoint.core.ViewerSession.requestEstateCovenant]
+ * (`EstateCovenantReply`, Low 204).
+ */
+data class EstateCovenantInfo(
+    val covenantId: Uuid,
+    val covenantTimestamp: Long,
+    val estateName: String,
+    val estateOwnerId: Uuid,
+    val covenantText: String = "",
+    val estateOwnerName: String? = null,
 )

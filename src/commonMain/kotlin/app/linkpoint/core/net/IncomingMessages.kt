@@ -3,7 +3,12 @@
 package app.linkpoint.core.net
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.directory.ClassifiedHit
+import app.linkpoint.core.directory.DirectoryEventInfo
+import app.linkpoint.core.directory.DirectoryParcelInfo
 import app.linkpoint.core.directory.EventHit
+import app.linkpoint.core.directory.GroupHit
+import app.linkpoint.core.directory.LandHit
 import app.linkpoint.core.directory.PlaceHit
 import app.linkpoint.core.model.GroupInfo
 import app.linkpoint.core.model.GroupMember
@@ -15,6 +20,7 @@ import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.money.MoneyTransaction
 import app.linkpoint.core.names.PeopleHit
+import app.linkpoint.core.scene.ObjectProperties
 
 /** Messages the viewer receives, decoded. Anything not listed arrives as [Unhandled]. */
 sealed class Incoming {
@@ -84,6 +90,13 @@ sealed class Incoming {
         val ownerIsGroup: Boolean,
         val message: String,
         val url: String,
+    ) : Incoming()
+
+    /** Scripted object pay-price reply (PayPriceReply, Low 162). */
+    data class PayPriceReply(
+        val objectId: Uuid,
+        val defaultPayPrice: Int,
+        val buttons: List<Int>,
     ) : Incoming()
 
     data class RegionHandshake(
@@ -492,36 +505,51 @@ sealed class Incoming {
         val status: Int,
     ) : Incoming()
 
+    /** One packet of a groups directory search (DirGroupsReply, Low 38, zerocoded). */
+    data class GroupsSearchResults(
+        val queryId: Uuid,
+        val hits: List<GroupHit>,
+    ) : Incoming()
+
+    /** One packet of a classifieds directory search (DirClassifiedReply, Low 41, zerocoded). */
+    data class ClassifiedsSearchResults(
+        val queryId: Uuid,
+        val hits: List<ClassifiedHit>,
+        val status: Int,
+    ) : Incoming()
+
+    /** One packet of a land-for-sale directory search (DirLandReply, Low 50, zerocoded). */
+    data class LandSearchResults(
+        val queryId: Uuid,
+        val hits: List<LandHit>,
+    ) : Incoming()
+
+    /** Parcel metadata reply (ParcelInfoReply, Low 55, zerocoded). */
+    data class ParcelInfoReply(
+        val info: DirectoryParcelInfo,
+    ) : Incoming()
+
+    /** Event metadata reply (EventInfoReply, Low 180). */
+    data class EventInfoReply(
+        val info: DirectoryEventInfo,
+    ) : Incoming()
+
     /**
      * One object's extended properties (ObjectPropertiesFamily,
      * Medium 10, zerocoded): the reply to a
-     * RequestObjectPropertiesFamily, field for field per
-     * message_template.msg. The [requestFlags] the request carried
-     * are echoed back (LibreMetaverse reads them as a ReportType —
-     * a plain request sends 0; non-zero is the bug-report echo).
-     * There is no CreatorID and no position in the reply: Area
-     * Search filters on name/owner/description from here and takes
-     * distance from the SceneStore object. Masks are the
-     * permission-mask U32s widened to Long unsigned; [saleType] is
-     * the template's SaleType U8 (0 = not for sale).
+     * RequestObjectPropertiesFamily, decoded directly into
+     * [ObjectProperties] per message_template.msg. The
+     * [ObjectProperties.requestFlags] the request carried are echoed
+     * back (LibreMetaverse reads them as a ReportType — a plain
+     * request sends 0; non-zero is the bug-report echo). There is no
+     * CreatorID and no position in the reply: Area Search filters on
+     * name/owner/description from here and takes distance from the
+     * SceneStore object. Masks are the permission-mask U32s widened
+     * to Long unsigned; [ObjectProperties.saleType] is the template's
+     * SaleType U8 (0 = not for sale).
      */
     data class ObjectPropertiesFamily(
-        val requestFlags: Long,
-        val objectId: Uuid,
-        val ownerId: Uuid,
-        val groupId: Uuid,
-        val baseMask: Long,
-        val ownerMask: Long,
-        val groupMask: Long,
-        val everyoneMask: Long,
-        val nextOwnerMask: Long,
-        val ownershipCost: Int,
-        val saleType: Int,
-        val salePrice: Int,
-        val category: Long,
-        val lastOwnerId: Uuid,
-        val name: String,
-        val description: String,
+        val properties: ObjectProperties,
     ) : Incoming()
 
     /**
@@ -653,6 +681,14 @@ sealed class Incoming {
         val flags: Long,
         val command: Long,
         val time: Float,
+    ) : Incoming()
+
+    /** Reply to EstateCovenantRequest (EstateCovenantReply, Low 204). */
+    data class EstateCovenantReply(
+        val covenantId: Uuid,
+        val covenantTimestamp: Long,
+        val estateName: String,
+        val estateOwnerId: Uuid,
     ) : Incoming()
 
     data class MapBlocks(

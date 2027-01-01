@@ -1,5 +1,6 @@
+@file:Suppress("ktlint:standard:filename", "MatchingDeclarationName")
+
 package app.linkpoint.core.voice
-import kotlin.concurrent.Volatile
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.i18n.LocalizedMessage
@@ -9,18 +10,16 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 
 /**
  * One WebRTC voice channel session: one engine peer connection, one
@@ -41,61 +40,63 @@ import kotlinx.coroutines.withContext
  * single-slot atomicfu AtomicRef (latest position wins — backpressure by
  * construction).
  */
-class VoiceChannelSession(
+@Suppress("TooManyFunctions", "LongParameterList")
+class VoiceChannelSession private constructor(
     private val signaling: VoiceSignaling,
     private val caps: () -> Map<String, String>,
     private val engine: VoiceEngine,
     parentScope: CoroutineScope,
     private val gridKey: () -> String?,
-    private val trickleFlushIntervalMs: Long = TRICKLE_FLUSH_INTERVAL_MS,
-    private val spatialIntervalMs: Long = SlData.POSITION_UPDATE_INTERVAL_MS,
+    private val trickleFlushIntervalMs: Long,
+    private val spatialIntervalMs: Long,
     /**
      * The local user's id (U-62): needed to recognise a moderator-mute
      * aimed at us (self-muted event + mic cut). Null when the caller
      * does not know it — self-mute handling is then disabled and
      * `"m"` frames only fold into the participants map.
      */
-    private val localAgentId: Uuid? = null,
+    private val localAgentId: Uuid?,
     /** The voice-processing settings to hand the engine at join time (U-62). */
-    private val voiceProcessingSettings: () -> VoiceProcessingSettings = { VoiceProcessingSettings.DEFAULT },
+    private val voiceProcessingSettings: () -> VoiceProcessingSettings,
     /** Active UI language supplier for resolving plain-language voice failure messages. */
-    private val language: () -> String = { "en" },
-) {
+    private val language: () -> String,
+    /** Provisioned ICE servers cached from a previous session; empty falls back to grid STUN defaults. */
+    private val initialIceServers: List<IceServerConfig>,
+    private val channelState: MutableVoiceChannelState,
+) : VoiceChannelState by channelState {
+    constructor(
+        signaling: VoiceSignaling,
+        caps: () -> Map<String, String>,
+        engine: VoiceEngine,
+        parentScope: CoroutineScope,
+        gridKey: () -> String?,
+        trickleFlushIntervalMs: Long = TRICKLE_FLUSH_INTERVAL_MS,
+        spatialIntervalMs: Long = SlData.POSITION_UPDATE_INTERVAL_MS,
+        localAgentId: Uuid? = null,
+        voiceProcessingSettings: () -> VoiceProcessingSettings = { VoiceProcessingSettings.DEFAULT },
+        language: () -> String = { "en" },
+        initialIceServers: List<IceServerConfig> = emptyList(),
+    ) : this(
+        signaling = signaling,
+        caps = caps,
+        engine = engine,
+        parentScope = parentScope,
+        gridKey = gridKey,
+        trickleFlushIntervalMs = trickleFlushIntervalMs,
+        spatialIntervalMs = spatialIntervalMs,
+        localAgentId = localAgentId,
+        voiceProcessingSettings = voiceProcessingSettings,
+        language = language,
+        initialIceServers = initialIceServers,
+        channelState = MutableVoiceChannelState(),
+    )
+
     private val scope: CoroutineScope =
         CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
-
-    private val _state = MutableStateFlow(VoiceSessionState.IDLE)
-    val state: StateFlow<VoiceSessionState> = _state
-
-    private val _failure = MutableStateFlow<String?>(null)
-    /** Why the session reached FAILED, when it did. */
-    val failure: StateFlow<String?> = _failure
-
-    private val _failureCode = MutableStateFlow<VoiceFailureCode?>(null)
-    /** Structured failure code for the last failure, when it occurred. */
-    val failureCode: StateFlow<VoiceFailureCode?> = _failureCode
-
-    private val _failureMessage = MutableStateFlow<LocalizedMessage?>(null)
-    /** Structured localized message for the last failure, when it occurred. */
-    val failureMessage: StateFlow<LocalizedMessage?> = _failureMessage
-
-    private val _failureDiagnostic = MutableStateFlow<String?>(null)
-    /** Raw technical diagnostic detail for logs only. */
-    val failureDiagnostic: StateFlow<String?> = _failureDiagnostic
-
-    private val _participants = MutableStateFlow<Map<Uuid, VoiceParticipant>>(emptyMap())
-    val participants: StateFlow<Map<Uuid, VoiceParticipant>> = _participants
-
-    private val _parcelVoice = MutableStateFlow<ParcelVoiceInfo?>(null)
-    /** The parcel voice info this session's join negotiated from, when it asked. */
-    val parcelVoice: StateFlow<ParcelVoiceInfo?> = _parcelVoice
-
     private val _provisionedIceServers = MutableStateFlow<List<IceServerConfig>>(emptyList())
+
     /** ICE servers from the provision answer; they configure reconnects (they arrive too late for the peer connection that made the offer). */
     val provisionedIceServers: StateFlow<List<IceServerConfig>> = _provisionedIceServers
-
-    private val _events = MutableSharedFlow<VoiceEvent>(extraBufferCapacity = 16)
-    val events: SharedFlow<VoiceEvent> = _events
 
     @Volatile
     var isPrimary: Boolean = true
@@ -107,8 +108,11 @@ class VoiceChannelSession(
     private var peer: VoicePeerConnection? = null
     private var dataChannel: VoiceDataChannel? = null
     private var viewerSession: String? = null
+
     @Volatile private var remoteDescriptionSet = false
+
     @Volatile private var iceGatheringComplete = false
+
     @Volatile private var joinSent = false
 
     /** Candidates gathered before the answer lands; drained by the flush loop. */
@@ -135,8 +139,10 @@ class VoiceChannelSession(
     private val pendingModeratorMuteLock = SynchronizedObject()
 
     private data class SpatialUpdate(
-        val sp: SlData.GlobalPos, val sh: SlData.Heading,
-        val lp: SlData.GlobalPos, val lh: SlData.Heading,
+        val sp: SlData.GlobalPos,
+        val sh: SlData.Heading,
+        val lp: SlData.GlobalPos,
+        val lh: SlData.Heading,
     )
 
     /** Latest spatial update awaiting the ticker; single slot, latest wins. */
@@ -153,170 +159,197 @@ class VoiceChannelSession(
      * and lets the parcel check (and ultimately the provision POST)
      * decide, for grids that never answer SimulatorFeatures.
      */
-    suspend fun join(spec: VoiceChannelSpec, primary: Boolean = true, availability: VoiceAvailability) {
-        check(_state.value == VoiceSessionState.IDLE) {
+    suspend fun join(
+        spec: VoiceChannelSpec,
+        primary: Boolean = true,
+        availability: VoiceAvailability,
+    ) {
+        check(state.value == VoiceSessionState.IDLE) {
             LocalizedMessage(VoiceFailureCode.SESSION_BUSY.stringKey).resolve(language())
         }
-        if (availability is VoiceAvailability.Unavailable) {
-            val localized = LocalizedMessage(VoiceFailureCode.UNAVAILABLE.stringKey)
-            val msg = availability.reason.ifBlank { localized.resolve(language()) }
-            fail(msg, VoiceFailureCode.UNAVAILABLE, localized, diagnostic = availability.reason)
-            throw VoiceException(msg, VoiceFailureCode.UNAVAILABLE, localized, diagnostic = availability.reason)
-        }
+        requireAvailable(availability)
         isPrimary = primary
-        _state.value = VoiceSessionState.CONNECTING
+        channelState.setState(VoiceSessionState.CONNECTING)
         try {
-            val provisionUrl = caps()["ProvisionVoiceAccountRequest"]
-                ?: throw voiceFailure(VoiceFailureCode.NOT_AVAILABLE_IN_REGION, diagnostic = "ProvisionVoiceAccountRequest cap not granted")
-            val channelFields = LinkedHashMap<String, Any?>()
+            val provisionUrl = requireProvisionUrl()
             isSpatial = spec is VoiceChannelSpec.Local
-
-            when (spec) {
-                is VoiceChannelSpec.Local -> {
-                    channelFields["channel_type"] = "local"
-                    var parcelId = spec.parcelLocalId
-                    // Ask the parcel first — it can veto voice (empty
-                    // channel_uri) and supplies the parcel id.
-                    val parcelCap = caps()["ParcelVoiceInfoRequest"]
-                    if (parcelCap != null) {
-                        val info = signaling.parcelVoiceInfo(parcelCap)
-                        if (info != null) {
-                            _parcelVoice.value = info
-                            if (info.voiceServerType.isNotEmpty() &&
-                                info.voiceServerType != WEBRTC_VOICE_SERVER_TYPE
-                            ) {
-                                throw voiceFailure(
-                                    VoiceFailureCode.PARCEL_UNSUPPORTED,
-                                    diagnostic = "Parcel voice server is ${info.voiceServerType}, not WebRTC",
-                                )
-                            }
-                            if (info.channelUri.isEmpty()) {
-                                throw voiceFailure(
-                                    VoiceFailureCode.PARCEL_DISABLED,
-                                    diagnostic = "Voice is disabled on this parcel",
-                                )
-                            }
-                            if (parcelId == null && info.parcelLocalId != 0) {
-                                parcelId = info.parcelLocalId
-                            }
-                        }
-                    }
-                    if (parcelId != null) {
-                        channelFields["parcel_local_id"] = parcelId
-                    }
-                }
-                is VoiceChannelSpec.Multiagent -> {
-                    channelFields["channel_type"] = "multiagent"
-                    channelFields["channel"] = spec.channel
-                    channelFields["credentials"] = spec.credentials
-                }
-            }
-
-            val pc = engine.createPeerConnection(IceServerConfig.defaultStunServers(gridKey()))
-            peer = pc
-            pc.listener = peerListener
-            // Hand the engine the voice-processing settings (U-62): the
-            // engine applies them where its platform allows (WebRTC APM
-            // / OS effect); the default engine implementation is a no-op.
-            try {
-                engine.applyVoiceProcessing(voiceProcessingSettings())
-            } catch (e: Exception) { /* processing is best-effort; the join continues */ }
-
-            // SLData BEFORE createOffer, or the offer has no SCTP m-line
-            // and the voice server rejects spatial control.
-            val dc = pc.createDataChannel("SLData")
-            dataChannel = dc
-            dc.listener = channelListener
-
-            pc.addMicrophoneTrack()
-            pc.setMicrophoneEnabled(microphoneEnabled)
-
-            val offer = pc.createOffer()
-            val munged = SdpMunger.mungeSecondLifeOpusSdp(offer)
-            pc.setLocalDescription(munged)
-
-            val answer = signaling.provision(provisionUrl, channelFields, munged)
-                ?: throw voiceFailure(VoiceFailureCode.CONNECT_FAILED, diagnostic = "ProvisionVoiceAccountRequest failed")
-            viewerSession = answer.viewerSession
-            // The answer's ice_servers arrived too late to configure this
-            // peer connection (it had to exist before the offer); they
-            // are recorded for any future session or reconnect.
-            _provisionedIceServers.value = answer.iceServers
-            pc.setRemoteDescription(answer.answerSdp)
-            remoteDescriptionSet = true
-            _state.value = VoiceSessionState.CONNECTED
+            val channelFields = resolveChannelFields(spec)
+            negotiatePeerConnection(provisionUrl, channelFields)
+            channelState.setState(VoiceSessionState.CONNECTED)
             maybeSendJoin()
             startTrickleFlush()
             startSpatialTicker()
         } catch (e: VoiceException) {
-            val localized = e.localized
-            fail(e.message ?: localized.resolve(language()), e.code, localized, diagnostic = e.diagnostic)
+            channelState.recordFailure(e, language(), markFailed = true)
             closePeer()
             throw e
         } catch (e: Exception) {
-            val ex = voiceFailure(VoiceFailureCode.FAILED, diagnostic = e.message, cause = e)
-            fail(ex.message ?: ex.localized.resolve(language()), ex.code, ex.localized, diagnostic = ex.diagnostic)
+            val ex =
+                channelState.buildFailure(
+                    code = VoiceFailureCode.FAILED,
+                    language = language(),
+                    diagnostic = e.message,
+                    cause = e,
+                )
+            channelState.recordFailure(ex, language(), markFailed = true)
             closePeer()
             throw ex
         }
     }
 
+    private fun requireAvailable(availability: VoiceAvailability) {
+        if (availability is VoiceAvailability.Unavailable) {
+            val localized = LocalizedMessage(VoiceFailureCode.UNAVAILABLE.stringKey)
+            val msg = availability.reason.ifBlank { localized.resolve(language()) }
+            channelState.recordFailure(
+                reason = msg,
+                code = VoiceFailureCode.UNAVAILABLE,
+                localized = localized,
+                diagnostic = availability.reason,
+                markFailed = true,
+            )
+            throw VoiceException(msg, VoiceFailureCode.UNAVAILABLE, localized, diagnostic = availability.reason)
+        }
+    }
+
+    private fun requireProvisionUrl(): String =
+        caps()["ProvisionVoiceAccountRequest"]
+            ?: throw channelState.buildFailure(
+                code = VoiceFailureCode.NOT_AVAILABLE_IN_REGION,
+                language = language(),
+                diagnostic = "ProvisionVoiceAccountRequest cap not granted",
+            )
+
+    private suspend fun negotiatePeerConnection(
+        provisionUrl: String,
+        channelFields: Map<String, Any?>,
+    ) {
+        val iceServers = initialIceServers.ifEmpty { IceServerConfig.defaultStunServers(gridKey()) }
+        val pc = engine.createPeerConnection(iceServers)
+        peer = pc
+        pc.listener = peerListener
+        // Hand the engine the voice-processing settings (U-62): the
+        // engine applies them where its platform allows (WebRTC APM
+        // / OS effect); the default engine implementation is a no-op.
+        try {
+            engine.applyVoiceProcessing(voiceProcessingSettings())
+        } catch (e: Exception) {
+            // processing is best-effort; the join continues
+        }
+
+        // SLData BEFORE createOffer, or the offer has no SCTP m-line
+        // and the voice server rejects spatial control.
+        val dc = pc.createDataChannel("SLData")
+        dataChannel = dc
+        dc.listener = channelListener
+
+        pc.addMicrophoneTrack()
+        pc.setMicrophoneEnabled(microphoneEnabled)
+
+        val offer = pc.createOffer()
+        val munged = SdpMunger.mungeSecondLifeOpusSdp(offer)
+        pc.setLocalDescription(munged)
+
+        val answer =
+            signaling.provision(provisionUrl, channelFields, munged)
+                ?: throw channelState.buildFailure(
+                    code = VoiceFailureCode.CONNECT_FAILED,
+                    language = language(),
+                    diagnostic = "ProvisionVoiceAccountRequest failed",
+                )
+        viewerSession = answer.viewerSession
+        // The answer's ice_servers arrived too late to configure this
+        // peer connection (it had to exist before the offer); they
+        // are recorded for any future session or reconnect.
+        _provisionedIceServers.value = answer.iceServers
+        pc.setRemoteDescription(answer.answerSdp)
+        remoteDescriptionSet = true
+    }
+
+    private suspend fun resolveChannelFields(spec: VoiceChannelSpec): LinkedHashMap<String, Any?> {
+        val channelFields = LinkedHashMap<String, Any?>()
+        when (spec) {
+            is VoiceChannelSpec.Local -> {
+                channelFields["channel_type"] = "local"
+                val parcelId = resolveLocalParcelId(spec.parcelLocalId)
+                if (parcelId != null) {
+                    channelFields["parcel_local_id"] = parcelId
+                }
+            }
+            is VoiceChannelSpec.Multiagent -> {
+                channelFields["channel_type"] = "multiagent"
+                channelFields["channel"] = spec.channel
+                channelFields["credentials"] = spec.credentials
+            }
+        }
+        return channelFields
+    }
+
+    private suspend fun resolveLocalParcelId(requestedParcelId: Int?): Int? {
+        // Ask the parcel first — it can veto voice (empty channel_uri) and supplies the parcel id.
+        val info =
+            caps()["ParcelVoiceInfoRequest"]?.let { signaling.parcelVoiceInfo(it) }
+                ?: return requestedParcelId
+        channelState.setParcelVoice(info)
+        if (info.voiceServerType.isNotEmpty() && info.voiceServerType != WEBRTC_VOICE_SERVER_TYPE) {
+            throw channelState.buildFailure(
+                code = VoiceFailureCode.PARCEL_UNSUPPORTED,
+                language = language(),
+                diagnostic = "Parcel voice server is ${info.voiceServerType}, not WebRTC",
+            )
+        }
+        if (info.channelUri.isEmpty()) {
+            throw channelState.buildFailure(
+                code = VoiceFailureCode.PARCEL_DISABLED,
+                language = language(),
+                diagnostic = "Voice is disabled on this parcel",
+            )
+        }
+        return requestedParcelId ?: info.parcelLocalId.takeIf { it != 0 }
+    }
+
     /** Idempotent. Sends the SLData leave frame and the logout POST (404 benign), then frees the peer. */
     suspend fun leave() {
-        when (_state.value) {
+        when (state.value) {
             VoiceSessionState.CLOSED, VoiceSessionState.CLOSING -> return
             else -> Unit
         }
-        _state.value = VoiceSessionState.CLOSING
+        channelState.setState(VoiceSessionState.CLOSING)
         // NonCancellable: a caller being cancelled mid-leave (a region
         // switch cancelling the caps job is the realistic case) must not
         // strand the engine peer half-closed.
         withContext(NonCancellable) {
             try {
                 if (dataChannel?.isOpen == true) sendData(SlData.leaveFrame())
-            } catch (e: Exception) { /* channel already gone */ }
+            } catch (e: Exception) {
+                // channel already gone
+            }
             val session = viewerSession
             val provisionUrl = caps()["ProvisionVoiceAccountRequest"]
             if (session != null && provisionUrl != null) {
                 try {
                     signaling.logout(provisionUrl, session)
-                } catch (e: Exception) { /* teardown continues regardless */ }
+                } catch (e: Exception) {
+                    // teardown continues regardless
+                }
             }
             closePeer()
-            _state.value = VoiceSessionState.CLOSED
+            channelState.setState(VoiceSessionState.CLOSED)
             scope.cancel()
         }
-    }
-
-    private fun voiceFailure(
-        code: VoiceFailureCode,
-        diagnostic: String? = null,
-        cause: Throwable? = null,
-    ): VoiceException {
-        val localized = LocalizedMessage(code.stringKey)
-        return VoiceException(localized.resolve(language()), code, localized, diagnostic, cause)
-    }
-
-    private fun fail(
-        reason: String,
-        code: VoiceFailureCode = VoiceFailureCode.FAILED,
-        localized: LocalizedMessage = LocalizedMessage(code.stringKey),
-        diagnostic: String? = null,
-    ) {
-        _failure.value = reason
-        _failureCode.value = code
-        _failureMessage.value = localized
-        _failureDiagnostic.value = diagnostic
-        _state.value = VoiceSessionState.FAILED
     }
 
     private fun closePeer() {
         try {
             dataChannel?.close()
-        } catch (e: Exception) { /* already gone */ }
+        } catch (e: Exception) {
+            // already gone
+        }
         try {
             peer?.close()
-        } catch (e: Exception) { /* already gone */ }
+        } catch (e: Exception) {
+            // already gone
+        }
         dataChannel = null
         peer = null
     }
@@ -338,12 +371,19 @@ class VoiceChannelSession(
         maybeSendJoin()
     }
 
-    fun setPeerMuted(agentId: Uuid, muted: Boolean) {
+    fun setPeerMuted(
+        agentId: Uuid,
+        muted: Boolean,
+    ) {
         sendData(SlData.muteFrame(agentId, muted))
     }
 
     /** [initialJoin] selects the viewer's x200 join scale vs the x220 slider scale. */
-    fun setPeerVolume(agentId: Uuid, volume: Float, initialJoin: Boolean) {
+    fun setPeerVolume(
+        agentId: Uuid,
+        volume: Float,
+        initialJoin: Boolean,
+    ) {
         sendData(SlData.gainFrame(agentId, volume, initialJoin))
     }
 
@@ -368,7 +408,10 @@ class VoiceChannelSession(
     /** Unmute everyone's voice. */
     suspend fun moderateUnmuteAll(): Boolean = moderate(VoiceModeration.Operand.UNMUTE_ALL, null)
 
-    private suspend fun moderate(operand: VoiceModeration.Operand, agentId: Uuid?): Boolean {
+    private suspend fun moderate(
+        operand: VoiceModeration.Operand,
+        agentId: Uuid?,
+    ): Boolean {
         val cap = caps()["SpatialVoiceModerationRequest"] ?: return false
         return try {
             signaling.moderate(cap, operand, agentId).successful
@@ -381,7 +424,9 @@ class VoiceChannelSession(
     fun applyVoiceProcessing(settings: VoiceProcessingSettings) {
         try {
             engine.applyVoiceProcessing(settings)
-        } catch (e: Exception) { /* best-effort */ }
+        } catch (e: Exception) {
+            // best-effort
+        }
     }
 
     /**
@@ -390,8 +435,10 @@ class VoiceChannelSession(
      * drops intermediate values by design (the viewer does the same).
      */
     fun updateSpatial(
-        sp: SlData.GlobalPos, sh: SlData.Heading,
-        lp: SlData.GlobalPos, lh: SlData.Heading,
+        sp: SlData.GlobalPos,
+        sh: SlData.Heading,
+        lp: SlData.GlobalPos,
+        lh: SlData.Heading,
     ) {
         pendingSpatial.value = SpatialUpdate(sp, sh, lp, lh)
     }
@@ -407,7 +454,7 @@ class VoiceChannelSession(
     }
 
     private fun maybeSendJoin() {
-        if (joinSent || _state.value != VoiceSessionState.CONNECTED) return
+        if (joinSent || state.value != VoiceSessionState.CONNECTED) return
         if (sendData(SlData.joinFrame(isPrimary))) {
             joinSent = true
         }
@@ -456,22 +503,23 @@ class VoiceChannelSession(
         // callsInPlace contract, so definite assignment through the
         // lambda is not provable (the seam-#8 landing's one shape
         // change — semantics identical).
-        val batch: List<VoiceCandidate> = synchronized(pendingIceLock) {
-            if (pendingIce.isEmpty()) {
-                emptyList()
-            } else {
-                val b = ArrayList(pendingIce)
-                pendingIce.clear()
-                b
+        val batch: List<VoiceCandidate> =
+            synchronized(pendingIceLock) {
+                if (pendingIce.isEmpty()) {
+                    emptyList()
+                } else {
+                    val b = ArrayList(pendingIce)
+                    pendingIce.clear()
+                    b
+                }
             }
-        }
         if (batch.isEmpty()) return
         if (!signaling.trickle(signalingUrl, session, batch, completed = false)) {
             // The viewer restarts the connection on trickle HTTP failure
             // (VOICE_STATE_SESSION_RETRY). Session-level retry policy
             // belongs to the app/client layer; here we only report it.
             val localized = LocalizedMessage(VoiceFailureCode.SIGNALING_INTERRUPTED.stringKey)
-            _events.tryEmit(
+            channelState.emitEvent(
                 VoiceEvent.TrickleFailed(
                     message = localized.resolve(language()),
                     code = VoiceFailureCode.SIGNALING_INTERRUPTED,
@@ -487,22 +535,24 @@ class VoiceChannelSession(
             when (e) {
                 is SlData.Inbound.PeerJoined -> {
                     val pending = synchronized(pendingModeratorMuteLock) { pendingModeratorMute.remove(e.agentId) }
-                    _participants.update { it + (e.agentId to (it[e.agentId] ?: VoiceParticipant(e.agentId))) }
+                    channelState.updateParticipants {
+                        it + (e.agentId to (it[e.agentId] ?: VoiceParticipant(e.agentId)))
+                    }
                     // A mute that arrived before the join frame (U-62):
                     // apply it now that the participant exists.
                     if (pending != null) applyModeratorMute(e.agentId, pending)
                 }
                 is SlData.Inbound.PeerLeft -> {
-                    _participants.update { it - e.agentId }
+                    channelState.updateParticipants { it - e.agentId }
                     synchronized(pendingModeratorMuteLock) { pendingModeratorMute.remove(e.agentId) }
                 }
                 is SlData.Inbound.PeerLevel ->
-                    _participants.update {
+                    channelState.updateParticipants {
                         val p = it[e.agentId] ?: VoiceParticipant(e.agentId)
                         it + (e.agentId to p.copy(level = e.level, speaking = e.speaking))
                     }
                 is SlData.Inbound.ModeratorMute -> {
-                    if (_participants.value.containsKey(e.agentId)) {
+                    if (participants.value.containsKey(e.agentId)) {
                         applyModeratorMute(e.agentId, e.muted)
                     } else {
                         // No participant yet — hold it for the join frame.
@@ -510,7 +560,7 @@ class VoiceChannelSession(
                     }
                 }
                 is SlData.Inbound.ModeratorGain ->
-                    _participants.update {
+                    channelState.updateParticipants {
                         val p = it[e.agentId] ?: VoiceParticipant(e.agentId)
                         it + (e.agentId to p.copy(gain = e.gain))
                     }
@@ -526,8 +576,11 @@ class VoiceChannelSession(
      * push-to-talk again, exactly as the viewer behaves
      * (`setMutedInfo` + `setUserPTTState(false)`).
      */
-    private fun applyModeratorMute(agentId: Uuid, muted: Boolean) {
-        _participants.update {
+    private fun applyModeratorMute(
+        agentId: Uuid,
+        muted: Boolean,
+    ) {
+        channelState.updateParticipants {
             val p = it[agentId] ?: VoiceParticipant(agentId)
             it + (agentId to p.copy(muted = muted))
         }
@@ -535,58 +588,63 @@ class VoiceChannelSession(
         if (moderatorMutedSelf == muted) return
         moderatorMutedSelf = muted
         if (muted) setMicrophoneEnabled(false)
-        _events.tryEmit(VoiceEvent.SelfModeratorMuted(muted))
+        channelState.emitEvent(VoiceEvent.SelfModeratorMuted(muted))
     }
 
     // ------------------------------------------------------------------
     // Engine callbacks (engine threads — enqueue only, never block)
     // ------------------------------------------------------------------
 
-    private val peerListener = object : VoicePeerListener {
-        override fun onIceCandidate(candidate: VoiceCandidate) {
-            synchronized(pendingIceLock) { pendingIce.addLast(candidate) }
-        }
+    private val peerListener =
+        object : VoicePeerListener {
+            override fun onIceCandidate(candidate: VoiceCandidate) {
+                synchronized(pendingIceLock) { pendingIce.addLast(candidate) }
+            }
 
-        override fun onIceGatheringComplete() {
-            iceGatheringComplete = true
-        }
+            override fun onIceGatheringComplete() {
+                iceGatheringComplete = true
+            }
 
-        override fun onIceConnectionFailed() {
-            scope.launch {
-                if (_state.value == VoiceSessionState.CONNECTED) {
-                    _events.tryEmit(VoiceEvent.IceConnectionFailed)
-                    val localized = LocalizedMessage(VoiceFailureCode.CONNECTION_LOST.stringKey)
-                    fail(
-                        reason = localized.resolve(language()),
-                        code = VoiceFailureCode.CONNECTION_LOST,
-                        localized = localized,
-                        diagnostic = "ICE connection failed",
-                    )
-                    // The viewer logs the voice session out on ICE failure.
-                    val session = viewerSession
-                    val provisionUrl = caps()["ProvisionVoiceAccountRequest"]
-                    if (session != null && provisionUrl != null) {
-                        try {
-                            signaling.logout(provisionUrl, session)
-                        } catch (e: Exception) { /* teardown continues */ }
+            override fun onIceConnectionFailed() {
+                scope.launch {
+                    if (state.value == VoiceSessionState.CONNECTED) {
+                        channelState.emitEvent(VoiceEvent.IceConnectionFailed)
+                        val localized = LocalizedMessage(VoiceFailureCode.CONNECTION_LOST.stringKey)
+                        channelState.recordFailure(
+                            reason = localized.resolve(language()),
+                            code = VoiceFailureCode.CONNECTION_LOST,
+                            localized = localized,
+                            diagnostic = "ICE connection failed",
+                            markFailed = true,
+                        )
+                        // The viewer logs the voice session out on ICE failure.
+                        val session = viewerSession
+                        val provisionUrl = caps()["ProvisionVoiceAccountRequest"]
+                        if (session != null && provisionUrl != null) {
+                            try {
+                                signaling.logout(provisionUrl, session)
+                            } catch (e: Exception) {
+                                // teardown continues
+                            }
+                        }
+                        closePeer()
+                        scope.cancel()
                     }
-                    closePeer()
-                    scope.cancel()
                 }
             }
         }
-    }
 
-    private val channelListener = object : VoiceDataChannelListener {
-        override fun onOpen() {
-            scope.launch { maybeSendJoin() }
-        }
+    private val channelListener =
+        object : VoiceDataChannelListener {
+            override fun onOpen() {
+                scope.launch { maybeSendJoin() }
+            }
 
-        override fun onMessage(text: String) {
-            val events = SlData.parseInbound(text)
-            if (events.isNotEmpty()) onInbound(events)
+            override fun onMessage(text: String) {
+                val events = SlData.parseInbound(text)
+                if (events.isNotEmpty()) onInbound(events)
+            }
         }
-    }
 
     companion object {
         /** ICE batching window: candidates trickle in small batches. */

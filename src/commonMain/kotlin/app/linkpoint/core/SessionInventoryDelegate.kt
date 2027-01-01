@@ -33,11 +33,13 @@ import app.linkpoint.core.model.AvatarProfile
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
+import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.model.TaskInventoryItem
 import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.net.ImDialog
 import app.linkpoint.core.net.Incoming
 import app.linkpoint.core.net.Messages
+import app.linkpoint.core.scene.Gesture
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.Vec3
 import kotlinx.coroutines.CancellationException
@@ -345,7 +347,12 @@ internal class SessionInventoryDelegate(
                     60_000,
                 )
             if (!r.ok) throw HttpException("Inventory service answered HTTP ${r.status}", r.status)
-            applyFetchReply(parseFetchGroups(Llsd.parseXml(r.body)), lostOnly = false)
+            applyFetchReply(
+                parseFetchGroups(Llsd.parseXml(r.body)),
+                lostOnly = false,
+                requestedFolderIds = setOf(folderId),
+                reconcileSubfolders = true,
+            )
         }
     }
 
@@ -429,10 +436,19 @@ internal class SessionInventoryDelegate(
     internal fun applyFetchReply(
         groups: List<SessionContext.FetchedFolderGroup>,
         lostOnly: Boolean,
+        requestedFolderIds: Set<Uuid> = emptySet(),
+        reconcileSubfolders: Boolean = false,
     ) {
         with(ctx) {
             val before = _inventory.value
             val carriedCategories = groups.flatMap { it.categories }
+            val mergedCategories = carriedCategories.associateBy { it.id }
+            val requestedNonZero =
+                if (lostOnly) {
+                    emptySet()
+                } else {
+                    requestedFolderIds.filterTo(HashSet()) { it != Uuid.ZERO }
+                }
             // The folder set the reply's parents are judged against:
             // the model so far, the categories this reply carries,
             // and the root (which counts as known even before its
@@ -444,6 +460,11 @@ internal class SessionInventoryDelegate(
             }
             val lostItems = mutableListOf<InventoryItem>()
             val filedItems = HashMap<Uuid, MutableList<InventoryItem>>()
+            if (!lostOnly) {
+                for (fid in requestedNonZero) {
+                    filedItems[fid] = ArrayList()
+                }
+            }
             for (g in groups) {
                 if (g.folderId == Uuid.ZERO) {
                     lostItems += g.items
@@ -472,7 +493,15 @@ internal class SessionInventoryDelegate(
                     ?: carriedCategories.firstOrNull { it.typeDefault == InventoryOrphans.FT_LOST_AND_FOUND }?.id
             val filingTarget = lostAndFoundId ?: before.rootId
             _inventory.update { st ->
-                var items = st.items
+                val prunedIds =
+                    if (!lostOnly && reconcileSubfolders) {
+                        computePrunedSubfolderIds(st, requestedNonZero, mergedCategories.keys)
+                    } else {
+                        emptySet()
+                    }
+                var folders = if (prunedIds.isEmpty()) st.folders else st.folders - prunedIds
+                if (mergedCategories.isNotEmpty()) folders = folders + mergedCategories
+                var items = if (prunedIds.isEmpty()) st.items else st.items - prunedIds
                 if (!lostOnly) items = items + filedItems
                 if (lostItems.isNotEmpty() && filingTarget != null) {
                     val lostIds = lostItems.map { it.id }.toSet()
@@ -488,10 +517,16 @@ internal class SessionInventoryDelegate(
                                 .sortedBy { it.name.lowercase() }
                     )
                 }
+                val loaded =
+                    if (lostOnly) {
+                        st.loaded
+                    } else {
+                        (if (prunedIds.isEmpty()) st.loaded else st.loaded - prunedIds) + filedItems.keys
+                    }
                 st.copy(
-                    folders = st.folders + carriedCategories.associateBy { it.id },
+                    folders = folders,
                     items = items,
-                    loaded = if (lostOnly) st.loaded else st.loaded + filedItems.keys,
+                    loaded = loaded,
                 )
             }
             if (lostItems.isNotEmpty()) {
@@ -519,6 +554,30 @@ internal class SessionInventoryDelegate(
                 applyFolderRecovery(orphans)
             }
         }
+    }
+
+    private fun computePrunedSubfolderIds(
+        state: InventoryState,
+        requestedFolderIds: Set<Uuid>,
+        replyCategoryIds: Set<Uuid>,
+    ): Set<Uuid> {
+        if (requestedFolderIds.isEmpty()) return emptySet()
+        val pruned = HashSet<Uuid>()
+        for (folder in state.folders.values) {
+            val parentId = folder.parentId ?: continue
+            if (parentId !in requestedFolderIds) continue
+            if (folder.id == state.rootId || folder.id in requestedFolderIds) continue
+            if (folder.id in replyCategoryIds || folder.id in pruned) continue
+            for (descendantId in state.subtreeFolderIds(folder.id)) {
+                if (descendantId != state.rootId &&
+                    descendantId !in requestedFolderIds &&
+                    descendantId !in replyCategoryIds
+                ) {
+                    pruned.add(descendantId)
+                }
+            }
+        }
+        return pruned
     }
 
     internal fun applyFolderRecovery(orphans: List<InventoryFolder>) {
@@ -807,6 +866,121 @@ internal class SessionInventoryDelegate(
         }
     }
 
+    suspend fun saveGesture(
+        itemId: Uuid,
+        gesture: Gesture,
+    ): Uuid = saveGestureData(itemId, Gesture.encode(gesture))
+
+    suspend fun saveGestureData(
+        itemId: Uuid,
+        encoded: ByteArray,
+    ): Uuid {
+        return with(ctx) {
+            requireConnected()
+            val cap =
+                _capabilities.value["UpdateGestureAgentInventory"]
+                    ?: error("This region does not offer the UpdateGestureAgentInventory capability.")
+            val initBody = Llsd.toXml(mapOf("item_id" to itemId)).encodeToByteArray()
+            val initResp =
+                http.post(
+                    cap,
+                    initBody,
+                    "application/llsd+xml",
+                    mapOf("Accept" to "application/llsd+xml"),
+                    30_000,
+                )
+            check(initResp.ok) { "UpdateGestureAgentInventory request failed (HTTP ${initResp.status})." }
+            val initMap =
+                Llsd.parseXml(initResp.body).asLlsdMap()
+                    ?: error("UpdateGestureAgentInventory returned an unreadable response.")
+            val uploaderUrl =
+                (initMap["uploader"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: error(
+                        (initMap["message"] as? String)?.takeIf { it.isNotBlank() }
+                            ?: "UpdateGestureAgentInventory did not provide an uploader URL.",
+                    )
+            val uploadResp =
+                http.post(
+                    uploaderUrl,
+                    encoded,
+                    "application/octet-stream",
+                    mapOf(
+                        "Accept" to "application/llsd+xml",
+                    ),
+                    60_000,
+                )
+            check(uploadResp.ok) { "Gesture upload failed (HTTP ${uploadResp.status})." }
+            val uploadMap =
+                Llsd.parseXml(uploadResp.body).asLlsdMap()
+                    ?: error("Gesture upload returned an unreadable response.")
+            val state = uploadMap["state"] as? String
+            if (state != null && state != "complete") {
+                val errMsg =
+                    (uploadMap["message"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: "Gesture upload failed ($state)."
+                error(errMsg)
+            }
+            val newAssetId =
+                (uploadMap["new_asset"] as? Uuid)
+                    ?: (uploadMap["new_asset"] as? String)?.let { runCatching { Uuid.fromString(it) }.getOrNull() }
+                    ?: Uuid.ZERO
+            if (newAssetId != Uuid.ZERO) {
+                findItem(itemId)?.let { existing ->
+                    replaceLocalItem(existing.copy(assetId = newAssetId))
+                }
+            }
+            return newAssetId
+        }
+    }
+
+    suspend fun createGestureAsync(
+        folderId: Uuid,
+        name: String,
+        gesture: Gesture = Gesture(0, 0L, "", "", emptyList()),
+        description: String = "",
+    ): InventoryItem {
+        return with(ctx) {
+            requireConnected()
+            val trimmed = name.trim()
+            val cleanedName = (if (trimmed.isEmpty()) "New Gesture" else trimmed).take(63)
+            val c = circuit ?: error("Not connected to a simulator.")
+            val txId = Uuid.random()
+            val waiter = CompletableDeferred<InventoryItem>()
+            createItemWaiters[txId] = waiter
+            try {
+                c.send(
+                    Messages.createInventoryItem(
+                        agentId = agentId,
+                        sessionId = sessionId,
+                        folderId = folderId,
+                        transactionId = txId,
+                        nextOwnerMask = 0x7FFFFFFF,
+                        type = 21, // AT_GESTURE
+                        invType = 21, // IT_GESTURE
+                        wearableType = 0,
+                        name = cleanedName,
+                        description = description,
+                    ),
+                )
+                val created =
+                    withTimeoutOrNull(15_000L) { waiter.await() }
+                        ?: run {
+                            fetchInventoryFolder(folderId)
+                            _inventory.value.items[folderId]
+                                ?.filter { it.assetType == 21 && it.name == cleanedName }
+                                ?.maxByOrNull { it.creationDate }
+                        }
+                        ?: error("Simulator did not confirm creation of \"$cleanedName\".")
+                val newAssetId = saveGesture(created.id, gesture)
+                val finalItem = if (newAssetId != Uuid.ZERO) created.copy(assetId = newAssetId) else created
+                replaceLocalItem(finalItem)
+                return finalItem
+            } finally {
+                createItemWaiters.remove(txId)
+            }
+        }
+    }
+
     fun giveInventoryItem(
         itemId: Uuid,
         recipientId: Uuid,
@@ -956,6 +1130,27 @@ internal class SessionInventoryDelegate(
         }
     }
 
+    internal fun clearLocalFolderDescendants(folderId: Uuid) {
+        with(ctx) {
+            _inventory.update { st ->
+                val subtree = mutableSetOf(folderId)
+                var grew = true
+                while (grew) {
+                    grew = false
+                    for ((id, f) in st.folders) {
+                        if (f.parentId != null && f.parentId in subtree && subtree.add(id)) grew = true
+                    }
+                }
+                val descendants = subtree - folderId
+                st.copy(
+                    folders = st.folders - descendants,
+                    items = (st.items - descendants) + (folderId to emptyList()),
+                    loaded = st.loaded - descendants,
+                )
+            }
+        }
+    }
+
     suspend fun createInventoryFolder(
         parentId: Uuid,
         name: String,
@@ -1013,6 +1208,43 @@ internal class SessionInventoryDelegate(
                 throw e
             }
             removeLocalFolderTree(folderId)
+        }
+    }
+
+    /**
+     * Purge all descendants of [folderId] (AIS3 `DELETE /category/{id}/children`
+     * with UDP `PurgeInventoryDescendents` fallback). Protected system folders
+     * cannot be purged except Trash (`typeDefault == 14`) and Lost and Found
+     * (`typeDefault == 16`). The folder itself remains intact while all child
+     * folders and items are removed from the local inventory model.
+     */
+    suspend fun purgeInventoryFolder(folderId: Uuid) {
+        with(ctx) {
+            requireConnected()
+            val inv = _inventory.value
+            val folder = inv.folders[folderId]
+            val isProtectedSystemFolder =
+                folderId == inv.rootId ||
+                    (
+                        folder != null &&
+                            folder.typeDefault != -1 &&
+                            folder.typeDefault != TRASH_FOLDER_TYPE &&
+                            folder.typeDefault != LOST_AND_FOUND_FOLDER_TYPE
+                    )
+            require(!isProtectedSystemFolder) {
+                "Cannot purge protected system folder $folderId"
+            }
+            try {
+                inventoryRepository().purgeFolder(folderId)
+            } catch (e: AisAlreadyGoneException) {
+                clearLocalFolderDescendants(folderId)
+                refetchIfKnown(folderId)
+                return
+            } catch (e: AisHttpException) {
+                refetchIfKnown(folderId)
+                throw e
+            }
+            clearLocalFolderDescendants(folderId)
         }
     }
 
@@ -1229,4 +1461,9 @@ internal class SessionInventoryDelegate(
                 p.captionText,
             )
         }
+
+    private companion object {
+        const val TRASH_FOLDER_TYPE = 14
+        const val LOST_AND_FOUND_FOLDER_TYPE = 16
+    }
 }

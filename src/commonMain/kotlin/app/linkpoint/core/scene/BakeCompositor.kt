@@ -2,6 +2,8 @@ package app.linkpoint.core.scene
 
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * The local Bakes-on-Mesh compositing baker: the core-compute equivalent of
@@ -53,7 +55,6 @@ import kotlin.math.floor
  * inside [buildMask]), bump/shine passes, and any upload.
  */
 object BakeCompositor {
-
     /** F_APPROXIMATELY_ZERO (llmath.h): the viewer's approx-zero band. */
     private const val APPROX_ZERO = 0.00001f
 
@@ -62,14 +63,21 @@ object BakeCompositor {
 
     private fun isApproxZero(f: Float) = f > -APPROX_ZERO && f < APPROX_ZERO
 
+    /** Branchless [0, 1] clamp compiling to single-instruction min/max without JIT uncommon traps. */
+    private fun clamp01(v: Float): Float = min(1f, max(0f, v))
+
     /**
      * The effective weight of a param for [avatarSex]: the current weight
      * when the sexes overlap, else the param's default (the
      * `(getSex() & getSex()) ? mCurWeight : getDefaultWeight()` test used
      * by both tex-layer param kinds).
      */
-    fun effectiveWeight(avatarSex: AvatarSex, paramSex: AvatarSex, weight: Float, defaultWeight: Float): Float =
-        if (avatarSex.matches(paramSex)) weight else defaultWeight
+    fun effectiveWeight(
+        avatarSex: AvatarSex,
+        paramSex: AvatarSex,
+        weight: Float,
+        defaultWeight: Float,
+    ): Float = if (avatarSex.matches(paramSex)) weight else defaultWeight
 
     /**
      * `LLTexLayerParamColor::getNetColor`: the ramp colour at [effWeight].
@@ -78,14 +86,22 @@ object BakeCompositor {
      * index is clamped into range — in-range weights (the viewer's domain)
      * are unaffected.
      */
-    fun paramNetColor(colors: List<BakeColor4>, effWeight: Float): BakeColor4 {
+    fun paramNetColor(
+        colors: List<BakeColor4>,
+        effWeight: Float,
+    ): BakeColor4 {
         val last = colors.size - 1
-        if (last <= 0) return colors[0]
-        val scaled = effWeight * last
-        val start = floor(scaled).toInt().coerceIn(0, last)
-        if (start == last) return colors[last]
-        val t = (scaled - start).coerceIn(0f, 1f)
-        return BakeColor4.lerp(colors[start], colors[start + 1], t)
+        return if (last <= 0) {
+            colors[0]
+        } else {
+            val scaled = effWeight * last
+            val start = floor(scaled).toInt().coerceIn(0, last)
+            if (start == last) {
+                colors[last]
+            } else {
+                BakeColor4.lerp(colors[start], colors[start + 1], (scaled - start).coerceIn(0f, 1f))
+            }
+        }
     }
 
     /**
@@ -105,11 +121,12 @@ object BakeCompositor {
             val raw = weights[param.paramId] ?: param.defaultWeight
             val eff = effectiveWeight(avatarSex, param.sex, raw, param.defaultWeight)
             val paramNet = paramNetColor(param.colors, eff)
-            net = when (param.operation) {
-                BakeColorOp.ADD -> net + paramNet
-                BakeColorOp.MULTIPLY -> net * paramNet
-                BakeColorOp.BLEND -> BakeColor4.lerp(net, paramNet, raw)
-            }
+            net =
+                when (param.operation) {
+                    BakeColorOp.ADD -> net + paramNet
+                    BakeColorOp.MULTIPLY -> net * paramNet
+                    BakeColorOp.BLEND -> BakeColor4.lerp(net, paramNet, raw)
+                }
         }
         return net.clamped()
     }
@@ -120,10 +137,17 @@ object BakeCompositor {
      * yields white. An unknown name yields the viewer's debug colour
      * (0, 1, 1, 1) from LLAvatarAppearance::getGlobalColor.
      */
-    fun resolveGlobalColor(name: String, weights: Map<Int, Float>, avatarSex: AvatarSex): BakeColor4 {
-        val defs = BakeTables.GLOBAL_COLORS[name] ?: return BakeColor4(0f, 1f, 1f, 1f)
-        if (defs.isEmpty()) return BakeColor4.WHITE
-        return calculateTexLayerColor(defs, weights, avatarSex, BakeColor4.TRANSPARENT)
+    fun resolveGlobalColor(
+        name: String,
+        weights: Map<Int, Float>,
+        avatarSex: AvatarSex,
+    ): BakeColor4 {
+        val defs = BakeTables.GLOBAL_COLORS[name]
+        return when {
+            defs == null -> BakeColor4(0f, 1f, 1f, 1f)
+            defs.isEmpty() -> BakeColor4.WHITE
+            else -> calculateTexLayerColor(defs, weights, avatarSex, BakeColor4.TRANSPARENT)
+        }
     }
 
     /**
@@ -139,11 +163,12 @@ object BakeCompositor {
         globalColor: (String) -> BakeColor4,
     ): Pair<BakeColor4, Boolean> {
         if (def.paramColors.isNotEmpty()) {
-            val start = when {
-                def.globalColor != null -> globalColor(def.globalColor)
-                def.fixedColor.a != 0f -> def.fixedColor
-                else -> BakeColor4.TRANSPARENT
-            }
+            val start =
+                when {
+                    def.globalColor != null -> globalColor(def.globalColor)
+                    def.fixedColor.a != 0f -> def.fixedColor
+                    else -> BakeColor4.TRANSPARENT
+                }
             return calculateTexLayerColor(def.paramColors, weights, avatarSex, start) to true
         }
         if (def.globalColor != null) return globalColor(def.globalColor) to true
@@ -160,7 +185,11 @@ object BakeCompositor {
      * (U8)(255 · clamp01(1 − weight)). Returns values in 0..1 at the
      * image's own resolution.
      */
-    fun processAlphaGradient(image: BakeImage, domain: Float, weight: Float): FloatArray {
+    fun processAlphaGradient(
+        image: BakeImage,
+        domain: Float,
+        weight: Float,
+    ): FloatArray {
         require(image.components == 1) { "alpha gradient must be single-component, got ${image.components}" }
         val n = image.width * image.height
         val out = FloatArray(n)
@@ -176,22 +205,6 @@ object BakeCompositor {
         }
         return out
     }
-
-    /** Bilinear sample of a single-channel float field, same mapping as [BakeImage]. */
-    private fun sampleField(field: FloatArray, w: Int, h: Int, u: Float, v: Float): Float {
-        fun at(x: Int, y: Int) = field[y.coerceIn(0, h - 1) * w + x.coerceIn(0, w - 1)]
-        val fx = u * w - 0.5f
-        val fy = v * h - 0.5f
-        val x0 = floor(fx).toInt()
-        val y0 = floor(fy).toInt()
-        val tx = fx - x0
-        val ty = fy - y0
-        val lo = at(x0, y0) * (1f - tx) + at(x0 + 1, y0) * tx
-        val hi = at(x0, y0 + 1) * (1f - tx) + at(x0 + 1, y0 + 1) * tx
-        return lo * (1f - ty) + hi * ty
-    }
-
-    private enum class Blend { ALPHA, MASKED, REPLACE }
 
     /**
      * Composite one bake channel. [instances] is the channel's full ordered
@@ -251,24 +264,33 @@ object BakeCompositor {
 
         val masked = def.paramAlphas.isNotEmpty()
         if (masked) buildMask(inst, netColor, buf, w, h, avatarSex, wornWearableTypes)
-        val blend = when {
-            def.writeAllChannels -> Blend.REPLACE
-            masked -> Blend.MASKED
-            else -> Blend.ALPHA
-        }
+        val blend =
+            when {
+                def.writeAllChannels -> BakeBlendMode.REPLACE
+                masked -> BakeBlendMode.MASKED
+                else -> BakeBlendMode.ALPHA
+            }
 
         if (def.localTexture >= 0 && !def.localTextureAlphaOnly) {
             val img = inst.image
             if (img != null) {
-                drawTextured(buf, w, h, img, netColor, blend, if (def.writeAllChannels) 0f else MIN_ALPHA)
+                BakeRasterOps.drawTextured(
+                    buf,
+                    w,
+                    h,
+                    img,
+                    netColor,
+                    blend,
+                    if (def.writeAllChannels) 0f else MIN_ALPHA,
+                )
             }
         }
         if (def.staticImageFile != null) {
             val img = inst.staticImage
-            if (img != null) drawTextured(buf, w, h, img, netColor, blend, MIN_ALPHA)
+            if (img != null) BakeRasterOps.drawTextured(buf, w, h, img, netColor, blend, MIN_ALPHA)
         }
         if ((def.localTexture < 0 || def.localTextureAlphaOnly) && def.staticImageFile == null && colorSpecified) {
-            drawFill(buf, w, h, netColor, blend)
+            BakeRasterOps.drawFill(buf, w, h, netColor, blend)
         }
     }
 
@@ -309,97 +331,30 @@ object BakeCompositor {
                 // nothing (the viewer's forced render carries on).
                 continue
             }
-            val field = gradImg?.let { processAlphaGradient(it, param.domain, eff) }
-            for (y in 0 until h) {
-                val v = (y + 0.5f) / h
-                for (x in 0 until w) {
-                    val u = (x + 0.5f) / w
-                    val value = if (field != null) sampleField(field, gradImg.width, gradImg.height, u, v) else eff
-                    val ai = (y * w + x) * 4 + 3
-                    buf[ai] = if (param.multiplyBlend) {
-                        (buf[ai] * value).coerceIn(0f, 1f)
-                    } else {
-                        (buf[ai] + value).coerceIn(0f, 1f)
-                    }
-                }
+            if (gradImg == null) {
+                BakeRasterOps.applyFlatAlphaParam(buf, w * h, eff, param.multiplyBlend)
+            } else {
+                val field = processAlphaGradient(gradImg, param.domain, eff)
+                BakeRasterOps.applyGradientField(buf, w, h, field, gradImg.width, gradImg.height, param.multiplyBlend)
             }
         }
         val img = inst.image
         if (def.localTexture >= 0 && img != null && img.components == 4) {
-            for (y in 0 until h) {
-                val v = (y + 0.5f) / h
-                for (x in 0 until w) {
-                    val ai = (y * w + x) * 4 + 3
-                    buf[ai] = (buf[ai] * img.sampleComponent(3, (x + 0.5f) / w, v)).coerceIn(0f, 1f)
-                }
-            }
+            BakeRasterOps.multiplyComponentMask(buf, w, h, img, 3)
         }
         val simg = inst.staticImage
-        if (def.staticImageFile != null && def.staticImageIsMask && simg != null &&
+        if (def.staticImageFile != null &&
+            def.staticImageIsMask &&
+            simg != null &&
             (simg.components == 4 || simg.components == 1)
         ) {
-            for (y in 0 until h) {
-                val v = (y + 0.5f) / h
-                for (x in 0 until w) {
-                    val ai = (y * w + x) * 4 + 3
-                    buf[ai] = (buf[ai] * simg.sampleMask((x + 0.5f) / w, v)).coerceIn(0f, 1f)
-                }
-            }
+            BakeRasterOps.multiplyMaskImage(buf, w, h, simg)
         }
         if (abs(netColor.a - 1f) >= APPROX_ZERO) {
+            val na = netColor.a
             for (i in 0 until w * h) {
                 val ai = i * 4 + 3
-                buf[ai] = (buf[ai] * netColor.a).coerceIn(0f, 1f)
-            }
-        }
-    }
-
-    /** A textured draw under the alpha-mask shader: src = texel × tint, discard below [minAlpha]. */
-    private fun drawTextured(
-        buf: FloatArray,
-        w: Int,
-        h: Int,
-        img: BakeImage,
-        tint: BakeColor4,
-        blend: Blend,
-        minAlpha: Float,
-    ) {
-        for (y in 0 until h) {
-            val v = (y + 0.5f) / h
-            for (x in 0 until w) {
-                val u = (x + 0.5f) / w
-                val src = img.sampleColor(u, v) * tint
-                if (src.a < minAlpha) continue
-                blendPixel(buf, (y * w + x) * 4, src, blend)
-            }
-        }
-    }
-
-    /** A colour-only fill (the white-texture sample makes src the net colour); minimum alpha 0. */
-    private fun drawFill(buf: FloatArray, w: Int, h: Int, color: BakeColor4, blend: Blend) {
-        for (i in 0 until w * h) blendPixel(buf, i * 4, color, blend)
-    }
-
-    private fun blendPixel(buf: FloatArray, di: Int, src: BakeColor4, blend: Blend) {
-        when (blend) {
-            Blend.REPLACE -> {
-                buf[di] = src.r; buf[di + 1] = src.g; buf[di + 2] = src.b; buf[di + 3] = src.a
-            }
-            Blend.ALPHA -> {
-                val s = src.a
-                val d = 1f - s
-                buf[di] = (src.r * s + buf[di] * d).coerceIn(0f, 1f)
-                buf[di + 1] = (src.g * s + buf[di + 1] * d).coerceIn(0f, 1f)
-                buf[di + 2] = (src.b * s + buf[di + 2] * d).coerceIn(0f, 1f)
-                buf[di + 3] = (src.a * s + buf[di + 3] * d).coerceIn(0f, 1f)
-            }
-            Blend.MASKED -> {
-                val s = buf[di + 3]
-                val d = 1f - s
-                buf[di] = (src.r * s + buf[di] * d).coerceIn(0f, 1f)
-                buf[di + 1] = (src.g * s + buf[di + 1] * d).coerceIn(0f, 1f)
-                buf[di + 2] = (src.b * s + buf[di + 2] * d).coerceIn(0f, 1f)
-                buf[di + 3] = (src.a * s + buf[di + 3] * d).coerceIn(0f, 1f)
+                buf[ai] = clamp01(buf[ai] * na)
             }
         }
     }
@@ -423,13 +378,7 @@ object BakeCompositor {
         if (setDef.staticAlphaFile != null) {
             val resolved = staticAlphaImage(setDef, instances)
             if (resolved != null) {
-                for (y in 0 until h) {
-                    val v = (y + 0.5f) / h
-                    for (x in 0 until w) {
-                        val value = resolved.sampleMask((x + 0.5f) / w, v)
-                        if (value >= MIN_ALPHA) buf[(y * w + x) * 4 + 3] = value
-                    }
-                }
+                BakeRasterOps.replaceStaticAlpha(buf, w, h, resolved, MIN_ALPHA)
             }
         } else if (setDef.clearAlpha || maskInstances.isNotEmpty()) {
             for (i in 0 until w * h) buf[i * 4 + 3] = 1f
@@ -437,13 +386,7 @@ object BakeCompositor {
         for (inst in maskInstances) {
             val img = if (inst.def.staticImageFile != null) inst.staticImage else inst.image
             if (img == null) continue
-            for (y in 0 until h) {
-                val v = (y + 0.5f) / h
-                for (x in 0 until w) {
-                    val ai = (y * w + x) * 4 + 3
-                    buf[ai] = (buf[ai] * img.sampleMask((x + 0.5f) / w, v)).coerceIn(0f, 1f)
-                }
-            }
+            BakeRasterOps.multiplyMaskImage(buf, w, h, img)
         }
     }
 
@@ -453,13 +396,22 @@ object BakeCompositor {
      * static image supplies it. No layer set in the current LAD names a
      * static alpha file, so this is dormant in practice.
      */
-    private fun staticAlphaImage(setDef: BakeLayerSetDef, instances: List<BakeLayerInstance>): BakeImage? =
-        instances.firstOrNull { it.staticImage != null && it.def.staticImageFile == setDef.staticAlphaFile }?.staticImage
+    private fun staticAlphaImage(
+        setDef: BakeLayerSetDef,
+        instances: List<BakeLayerInstance>,
+    ): BakeImage? =
+        instances
+            .firstOrNull { it.staticImage != null && it.def.staticImageFile == setDef.staticAlphaFile }
+            ?.staticImage
 
-    private fun quantize(buf: FloatArray, w: Int, h: Int): BakeImage {
+    private fun quantize(
+        buf: FloatArray,
+        w: Int,
+        h: Int,
+    ): BakeImage {
         val out = ByteArray(w * h * 4)
         for (i in buf.indices) {
-            out[i] = (buf[i].coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
+            out[i] = (clamp01(buf[i]) * 255f + 0.5f).toInt().toByte()
         }
         return BakeImage.rgba(w, h, out)
     }
@@ -471,34 +423,46 @@ object BakeCompositor {
      * worn wearable of that texture's wearable type, in worn order; fixed
      * layers expand to a single instance (index 0).
      */
-    fun expandChannel(setDef: BakeLayerSetDef, resolver: BakeResolver): List<BakeLayerInstance> {
+    fun expandChannel(
+        setDef: BakeLayerSetDef,
+        resolver: BakeResolver,
+    ): List<BakeLayerInstance> {
         val out = ArrayList<BakeLayerInstance>()
         for (def in setDef.layers) {
-            val count = if (def.localTexture >= 0) {
-                resolver.wornCount(BakeTables.TEXTURE_WEARABLE_TYPES[def.localTexture])
-            } else {
-                1
-            }
-            for (i in 0 until count) {
-                val weights = HashMap<Int, Float>()
-                for (p in def.paramColors) weights[p.paramId] = resolver.paramWeight(p.paramId, i)
-                for (p in def.paramAlphas) weights[p.paramId] = resolver.paramWeight(p.paramId, i)
-                val alphaImages = HashMap<Int, BakeImage>()
-                for (p in def.paramAlphas) {
-                    val file = p.staticImageFile ?: continue
-                    resolver.staticImage(file)?.let { alphaImages[p.paramId] = it }
+            val count =
+                if (def.localTexture >= 0) {
+                    resolver.wornCount(BakeTables.TEXTURE_WEARABLE_TYPES[def.localTexture])
+                } else {
+                    1
                 }
-                out += BakeLayerInstance(
-                    def = def,
-                    image = if (def.localTexture >= 0) resolver.localImage(def.localTexture, i) else null,
-                    staticImage = def.staticImageFile?.let { resolver.staticImage(it) },
-                    alphaImages = alphaImages,
-                    paramWeights = weights,
-                    invisible = def.localTexture >= 0 && resolver.invisible(def.localTexture, i),
-                )
+            for (i in 0 until count) {
+                out += buildLayerInstance(def, resolver, i)
             }
         }
         return out
+    }
+
+    private fun buildLayerInstance(
+        def: BakeLayerDef,
+        resolver: BakeResolver,
+        index: Int,
+    ): BakeLayerInstance {
+        val weights = HashMap<Int, Float>()
+        for (p in def.paramColors) weights[p.paramId] = resolver.paramWeight(p.paramId, index)
+        for (p in def.paramAlphas) weights[p.paramId] = resolver.paramWeight(p.paramId, index)
+        val alphaImages = HashMap<Int, BakeImage>()
+        for (p in def.paramAlphas) {
+            val file = p.staticImageFile ?: continue
+            resolver.staticImage(file)?.let { alphaImages[p.paramId] = it }
+        }
+        return BakeLayerInstance(
+            def = def,
+            image = if (def.localTexture >= 0) resolver.localImage(def.localTexture, index) else null,
+            staticImage = def.staticImageFile?.let { resolver.staticImage(it) },
+            alphaImages = alphaImages,
+            paramWeights = weights,
+            invisible = def.localTexture >= 0 && resolver.invisible(def.localTexture, index),
+        )
     }
 
     /** Bake all eleven channels from the table's layer sets. */

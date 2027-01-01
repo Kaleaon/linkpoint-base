@@ -42,10 +42,13 @@ import app.linkpoint.core.model.InventoryItem
  */
 class InventoryRepository(
     private val aisClient: AisOperations?,
-    private val udpDataSource: UdpInventoryDataSource
+    private val udpDataSource: UdpInventoryDataSource,
 ) {
     /** Rules 1–3 for a non-idempotent operation: AIS, with UDP only when there is provably no AIS path. */
-    private suspend fun <T> routed(aisOp: suspend (AisOperations) -> T, udpOp: () -> T): T {
+    private suspend fun <T> routed(
+        aisOp: suspend (AisOperations) -> T,
+        udpOp: () -> T,
+    ): T {
         val client = aisClient ?: return udpOp()
         return try {
             aisOp(client)
@@ -55,7 +58,10 @@ class InventoryRepository(
     }
 
     /** Rules 1–3 for an idempotent field-set operation: any AIS failure re-issues over UDP. */
-    private suspend fun <T> routedIdempotent(aisOp: suspend (AisOperations) -> T, udpOp: () -> T): T {
+    private suspend fun <T> routedIdempotent(
+        aisOp: suspend (AisOperations) -> T,
+        udpOp: () -> T,
+    ): T {
         val client = aisClient ?: return udpOp()
         return try {
             aisOp(client)
@@ -69,10 +75,14 @@ class InventoryRepository(
      * AIS3, client-generated over UDP. Non-idempotent (rule 3):
      * an AIS failure other than unavailability propagates.
      */
-    suspend fun createFolder(parentId: Uuid, name: String, folderType: Int = -1): Uuid =
+    suspend fun createFolder(
+        parentId: Uuid,
+        name: String,
+        folderType: Int = -1,
+    ): Uuid =
         routed(
             { Uuid.fromString(it.createFolder(parentId.toString(), name, folderType)) },
-            { udpDataSource.createFolder(parentId, name, folderType) }
+            { udpDataSource.createFolder(parentId, name, folderType) },
         )
 
     /**
@@ -83,6 +93,15 @@ class InventoryRepository(
      */
     suspend fun deleteFolder(folderId: Uuid): Boolean =
         routed({ it.deleteFolder(folderId.toString()) }, { udpDataSource.deleteFolder(folderId) })
+
+    /**
+     * Purge all descendants of [folderId] (e.g. Empty Trash): AIS3
+     * `DELETE /category/{id}/children`, falling back to UDP
+     * `PurgeInventoryDescendents` only when AIS3 is absent or
+     * unavailable. Non-idempotent (rule 3).
+     */
+    suspend fun purgeFolder(folderId: Uuid): Boolean =
+        routed({ it.purgeDescendents(folderId.toString()) }, { udpDataSource.purgeFolder(folderId) })
 
     /**
      * Delete an item. Non-idempotent (rule 3). A 410 answer
@@ -102,11 +121,19 @@ class InventoryRepository(
      * (rule 3).
      */
     suspend fun createLink(
-        destFolderId: Uuid, targetId: Uuid, type: Int, invType: Int, name: String, desc: String
+        destFolderId: Uuid,
+        targetId: Uuid,
+        type: Int,
+        invType: Int,
+        name: String,
+        desc: String,
     ): Uuid? =
         routed(
             { Uuid.fromString(it.createLink(destFolderId.toString(), targetId.toString(), type, invType, name, desc)) },
-            { udpDataSource.createLink(destFolderId, targetId, type, invType, name, desc); null }
+            {
+                udpDataSource.createLink(destFolderId, targetId, type, invType, name, desc)
+                null
+            },
         )
 
     /**
@@ -114,17 +141,23 @@ class InventoryRepository(
      * PATCH of just the name, falling back to the full-record
      * UDP UpdateInventoryItem built from [item] with the new name.
      */
-    suspend fun renameItem(item: InventoryItem, newName: String): Boolean =
+    suspend fun renameItem(
+        item: InventoryItem,
+        newName: String,
+    ): Boolean =
         routedIdempotent(
             { it.updateItem(item.id.toString(), mapOf("name" to newName)) },
-            { udpDataSource.updateItem(item.copy(name = newName)) }
+            { udpDataSource.updateItem(item.copy(name = newName)) },
         )
 
     /** Rename a folder: an AIS3 PATCH of just the name, falling back to UpdateInventoryFolder with the full record. */
-    suspend fun renameFolder(folder: InventoryFolder, newName: String): Boolean =
+    suspend fun renameFolder(
+        folder: InventoryFolder,
+        newName: String,
+    ): Boolean =
         routedIdempotent(
             { it.updateCategory(folder.id.toString(), mapOf("name" to newName)) },
-            { udpDataSource.updateFolder(folder.copy(name = newName)) }
+            { udpDataSource.updateFolder(folder.copy(name = newName)) },
         )
 
     /**
@@ -136,7 +169,10 @@ class InventoryRepository(
      * touching only other keys rewrites the unchanged record,
      * which is a no-op write, never a wrong one.
      */
-    suspend fun updateItem(item: InventoryItem, updates: Map<String, Any?>): Boolean =
+    suspend fun updateItem(
+        item: InventoryItem,
+        updates: Map<String, Any?>,
+    ): Boolean =
         routedIdempotent(
             { it.updateItem(item.id.toString(), updates) },
             {
@@ -144,9 +180,9 @@ class InventoryRepository(
                     item.copy(
                         name = (updates["name"] as? String) ?: item.name,
                         description = (updates["desc"] as? String) ?: item.description,
-                    )
+                    ),
                 )
-            }
+            },
         )
 
     /**
@@ -154,7 +190,10 @@ class InventoryRepository(
      * on the AIS3 path — the category asLLSD spellings); the UDP
      * fallback writes the full record with both applied.
      */
-    suspend fun updateFolder(folder: InventoryFolder, updates: Map<String, Any?>): Boolean =
+    suspend fun updateFolder(
+        folder: InventoryFolder,
+        updates: Map<String, Any?>,
+    ): Boolean =
         routedIdempotent(
             { it.updateCategory(folder.id.toString(), updates) },
             {
@@ -162,9 +201,9 @@ class InventoryRepository(
                     folder.copy(
                         name = (updates["name"] as? String) ?: folder.name,
                         typeDefault = (updates["type"] as? Number)?.toInt() ?: folder.typeDefault,
-                    )
+                    ),
                 )
-            }
+            },
         )
 
     /**
@@ -175,32 +214,51 @@ class InventoryRepository(
      * and an AIS failure propagates (rule 3 has no UDP re-issue
      * to offer here).
      */
-    suspend fun updateItemById(itemId: Uuid, updates: Map<String, Any?>): Boolean {
-        val client = aisClient ?: throw AisCapabilityUnavailableException(
-            501, "Updating an item that was never fetched needs the AIS3 service; the UDP update writes the full record"
-        )
+    suspend fun updateItemById(
+        itemId: Uuid,
+        updates: Map<String, Any?>,
+    ): Boolean {
+        val client =
+            aisClient ?: throw AisCapabilityUnavailableException(
+                501,
+                "Updating an item that was never fetched needs the AIS3 service; the UDP update writes the full record",
+            )
         return client.updateItem(itemId.toString(), updates)
     }
 
     /** PATCH a category by id, without a local record: AIS3 only, as [updateItemById]. */
-    suspend fun updateCategoryById(categoryId: Uuid, updates: Map<String, Any?>): Boolean {
-        val client = aisClient ?: throw AisCapabilityUnavailableException(
-            501, "Updating a folder that was never fetched needs the AIS3 service; the UDP update writes the full record"
-        )
+    suspend fun updateCategoryById(
+        categoryId: Uuid,
+        updates: Map<String, Any?>,
+    ): Boolean {
+        val client =
+            aisClient ?: throw AisCapabilityUnavailableException(
+                501,
+                "Updating a folder that was never fetched needs the AIS3 service; " +
+                    "the UDP update writes the full record",
+            )
         return client.updateCategory(categoryId.toString(), updates)
     }
 
     /** Move an item (rule 4: always UDP). A non-empty [newName] renames it in the same message. */
-    fun moveItem(itemId: Uuid, targetFolderId: Uuid, newName: String = ""): Uuid =
-        udpDataSource.moveItem(itemId, targetFolderId, newName)
+    fun moveItem(
+        itemId: Uuid,
+        targetFolderId: Uuid,
+        newName: String = "",
+    ): Uuid = udpDataSource.moveItem(itemId, targetFolderId, newName)
 
     /** Move a folder (rule 4: always UDP). */
-    fun moveFolder(folderId: Uuid, targetFolderId: Uuid): Uuid =
-        udpDataSource.moveFolder(folderId, targetFolderId)
+    fun moveFolder(
+        folderId: Uuid,
+        targetFolderId: Uuid,
+    ): Uuid = udpDataSource.moveFolder(folderId, targetFolderId)
 
     /** Copy an item into another folder (always UDP CopyInventoryItem — the viewer's path). */
-    fun copyItem(itemId: Uuid, targetFolderId: Uuid, newName: String = "") =
-        udpDataSource.copyItem(itemId, targetFolderId, newName)
+    fun copyItem(
+        itemId: Uuid,
+        targetFolderId: Uuid,
+        newName: String = "",
+    ) = udpDataSource.copyItem(itemId, targetFolderId, newName)
 
     /**
      * Create an item from an asset transaction (always UDP
@@ -210,10 +268,14 @@ class InventoryRepository(
      * simulator-assigned and arrives separately.
      */
     fun createItem(
-        folderId: Uuid, name: String, description: String,
-        assetType: Int, invType: Int, nextOwnerMask: Int, wearableType: Int = 0,
-    ): Uuid =
-        udpDataSource.createItem(folderId, name, description, assetType, invType, nextOwnerMask, wearableType)
+        folderId: Uuid,
+        name: String,
+        description: String,
+        assetType: Int,
+        invType: Int,
+        nextOwnerMask: Int,
+        wearableType: Int = 0,
+    ): Uuid = udpDataSource.createItem(folderId, name, description, assetType, invType, nextOwnerMask, wearableType)
 
     /**
      * Copy a whole category (the AIS3 COPY verb — in the viewer
@@ -225,10 +287,15 @@ class InventoryRepository(
      * Returns the new category's id when the service reports
      * one, else the source id.
      */
-    suspend fun copyCategory(folderId: Uuid, targetFolderId: Uuid): Uuid {
-        val client = aisClient ?: throw AisCapabilityUnavailableException(
-            501, "Category copy needs the AIS3 service; no UDP message copies a category"
-        )
+    suspend fun copyCategory(
+        folderId: Uuid,
+        targetFolderId: Uuid,
+    ): Uuid {
+        val client =
+            aisClient ?: throw AisCapabilityUnavailableException(
+                501,
+                "Category copy needs the AIS3 service; no UDP message copies a category",
+            )
         return Uuid.fromString(client.copyCategory(folderId.toString(), targetFolderId.toString()))
     }
 }

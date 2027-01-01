@@ -1,0 +1,76 @@
+name: PR Deduplication Audit
+
+# Audits open pull requests strictly within Kaleaon/linkpoint-base:
+# - Auto-closes non-draft, same-repo, zero-diff PRs targeting `main` that have
+#   no human comments/reviews (using GraphQL `author { __typename login }` bot
+#   detection so automated bot comments do not block cleanup).
+# - Labels (`duplicate-pr`) and posts a single idempotent comparison comment on
+#   intra-repo high-overlap PRs (Jaccard >= 0.80) in label-and-comment mode.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Log planned deduplication and zero-diff actions without mutating PRs'
+        type: boolean
+        default: false
+      pr_number:
+        description: 'Optional single PR number to audit (leave empty to audit all open PRs)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{
+      (github.event_name == 'pull_request') && format('pr-audit-pr-{0}', github.event.pull_request.number) ||
+      (github.event_name == 'workflow_dispatch' && inputs.pr_number != '') && format('pr-audit-pr-{0}', inputs.pr_number) ||
+      'pr-audit-sweep'
+    }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  audit-open-prs:
+    name: Audit Open Pull Requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run PR deduplication and zero-diff audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || '' }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --repo "${GITHUB_REPOSITORY}"
+            --base-branch main
+            --jaccard-threshold 0.80
+          )
+          if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          if [ -n "${INPUT_PR_NUMBER:-}" ]; then
+            ARGS+=(--pr-number "${INPUT_PR_NUMBER}")
+          fi
+          python3 tools/ci/audit_open_prs.py "${ARGS[@]}"
