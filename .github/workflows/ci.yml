@@ -81,21 +81,38 @@ jobs:
           cache-overwrite-existing: ${{ github.ref == 'refs/heads/main' }}
           cache-cleanup: on-success
 
-      - name: Install libcurl development headers
+      - name: Install libcurl development headers (amd64 and arm64)
+        shell: bash
         run: |
+          set -euo pipefail
+          CODENAME="$(lsb_release -cs)"
+          sudo dpkg --add-architecture arm64
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources || \
+              sudo sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+            cat <<EOF | sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources >/dev/null
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports
+          Suites: ${CODENAME} ${CODENAME}-updates ${CODENAME}-security
+          Components: main universe
+          Architectures: arm64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          fi
           sudo apt-get update
-          sudo apt-get install -y libcurl4-openssl-dev
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            -o Dpkg::Options::="--force-overwrite" \
+            libcurl4-openssl-dev libcurl4-openssl-dev:arm64
+          if [ ! -f /usr/include/aarch64-linux-gnu/curl/curl.h ]; then
+            echo "::error::Missing ARM64 libcurl header: /usr/include/aarch64-linux-gnu/curl/curl.h" >&2
+            exit 1
+          fi
 
       - name: Run JVM tests, Android build, and Linux x64 build/tests
         run: ./gradlew :jvmTest :compileDebugKotlinAndroid :assembleDebug :compileKotlinLinuxX64 :linuxX64Test
 
-      - name: Compile Linux ARM64 when ARM64 cross-headers are available
-        run: |
-          if [ -f /usr/include/aarch64-linux-gnu/curl/curl.h ] || [ -f /usr/include/curl/curl.h ]; then
-            ./gradlew :compileKotlinLinuxArm64
-          else
-            echo "Skipping :compileKotlinLinuxArm64 (ARM64 libcurl cross-headers not installed)"
-          fi
+      - name: Compile Linux ARM64
+        run: ./gradlew :compileKotlinLinuxArm64
 
       - name: Upload test reports on failure
         if: failure()

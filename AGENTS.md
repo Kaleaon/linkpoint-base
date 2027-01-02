@@ -32,11 +32,25 @@ Keep `mingwMain` attached directly to `nativeMain` (independent of `posixMain`) 
 - **JDK 17+** (CI uses Temurin JDK 17 via `actions/setup-java@v4`) and the pinned Gradle `8.14.3` wrapper (`./gradlew` / `.\gradlew.bat`).
 - **Android SDK** with platform `android-34` (`ANDROID_HOME` / `ANDROID_SDK_ROOT` or `local.properties` configured) for Android tasks.
 - **Apple frameworks / XCFramework**: macOS with Xcode command-line tools.
-- **Linux `libcurl` headers**: `src/linuxMain/kotlin/app/linkpoint/core/net/HttpCurl.kt` binds against the system `libcurl` via `src/linuxMain/nativeInterop/cinterop/libcurl.def`, which is registered in `build.gradle.kts` on both `linuxX64()` and `linuxArm64()` and commonized into `linuxMain` via `kotlin.mpp.enableCInteropCommonization=true` in `gradle.properties`. On Ubuntu/Debian, install the development headers before running Linux native tasks:
+- **Linux `libcurl` headers**: `src/linuxMain/kotlin/app/linkpoint/core/net/HttpCurl.kt` binds against the system `libcurl` via `src/linuxMain/nativeInterop/cinterop/libcurl.def`, which is registered in `build.gradle.kts` on both `linuxX64()` and `linuxArm64()` and commonized into `linuxMain` via `kotlin.mpp.enableCInteropCommonization=true` in `gradle.properties`. On Ubuntu/Debian, install the `amd64` and `arm64` multiarch development headers before running Linux native tasks:
   ```bash
-  sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+  CODENAME="$(lsb_release -cs)"
+  sudo dpkg --add-architecture arm64
+  if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+    grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources || \
+      sudo sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+    cat <<EOF | sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources >/dev/null
+  Types: deb
+  URIs: http://ports.ubuntu.com/ubuntu-ports
+  Suites: ${CODENAME} ${CODENAME}-updates ${CODENAME}-security
+  Components: main universe
+  Architectures: arm64
+  Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+  EOF
+  fi
+  sudo apt-get update && sudo apt-get install -y -o Dpkg::Options::="--force-overwrite" libcurl4-openssl-dev libcurl4-openssl-dev:arm64
   ```
-  Headers are intentionally **not** vendored into this repository; Gradle's cinterop task reads `curl/curl.h` from the host's development package and links dynamically with `-lcurl`. For `linuxArm64` cross-compilation on an `x86_64` host, Kotlin/Native's `aarch64` toolchain and matching `aarch64` `libcurl` headers must be available (for example under `/usr/include/aarch64-linux-gnu/curl/curl.h` or `/usr/include/curl/curl.h`).
+  Headers are intentionally **not** vendored into this repository; Gradle's cinterop task reads `curl/curl.h` from the host's development package and links dynamically with `-lcurl`. For `linuxArm64` cross-compilation on an `x86_64` host (mandatory in CI), `/usr/include/aarch64-linux-gnu/curl/curl.h` from `libcurl4-openssl-dev:arm64` must be present.
 - **Loopback networking**: `:jvmTest` includes mock-grid UDP/HTTP socket tests that bind to loopback (`127.0.0.1`). Environments with restricted loopback networking cannot execute socket tests.
 
 ## Local Verification Commands
@@ -74,7 +88,7 @@ pre-commit run --all-files
 Run the full Ubuntu CI suite:
 
 ```bash
-./gradlew :jvmTest :compileDebugKotlinAndroid :assembleDebug :compileKotlinLinuxX64 :linuxX64Test
+./gradlew :jvmTest :compileDebugKotlinAndroid :assembleDebug :compileKotlinLinuxX64 :linuxX64Test :compileKotlinLinuxArm64
 ```
 
 Or run individual checks:
@@ -96,7 +110,7 @@ Or run individual checks:
 # Linux x64 cinterop, compilation, and native commonTest suite (requires libcurl4-openssl-dev)
 ./gradlew :compileKotlinLinuxX64 :linuxX64Test
 
-# Linux ARM64 compilation (when ARM64 libcurl cross-headers are available)
+# Linux ARM64 cinterop and compilation (mandatory in CI; requires libcurl4-openssl-dev:arm64)
 ./gradlew :compileKotlinLinuxArm64
 ```
 
@@ -164,7 +178,7 @@ This repository cryptographically verifies both the Gradle wrapper distribution 
 - **Required status checks on `main`** (both enforced by `.github/rulesets/main-protection.json` with `strict_required_status_checks_policy: true`):
   - **`CI Gate`** (`.github/workflows/ci.yml`, job `ci-gate`): Always-running aggregator job (`needs: [changes, ubuntu, cross-os]`, `if: always()`) that requires **Detect Native & Build Changes** (`changes`) and **Ubuntu (JVM, Android, Linux)** (`ubuntu`) to succeed, requires **macOS (Apple Frameworks & Tests)** and **Windows (MinGW)** (`cross-os`) to succeed whenever `run_native == 'true'`, and allows `cross-os` to be skipped only when `run_native != 'true'`.
   - **`Pre-commit, Spotless & Detekt`** (`.github/workflows/lint.yml`, job `lint`): Always-running pre-commit hygiene hooks, CI guardrail unit tests, workflow action pinning check, Kotlin file-size ceiling check, Spotless, and Detekt checks.
-- Every pull request to `main` runs the **Ubuntu** job (`:jvmTest`, `:compileDebugKotlinAndroid`, `:assembleDebug`, `:compileKotlinLinuxX64`, `:linuxX64Test`, plus `:compileKotlinLinuxArm64` when ARM64 cross-headers are present).
+- Every pull request to `main` runs the **Ubuntu** job (`:jvmTest`, `:compileDebugKotlinAndroid`, `:assembleDebug`, `:compileKotlinLinuxX64`, `:linuxX64Test`, and mandatory `:compileKotlinLinuxArm64` using multiarch `libcurl4-openssl-dev:arm64` headers).
 - **macOS** and **Windows** jobs run automatically on:
   - Pushes to `main`, daily scheduled runs, and manual `workflow_dispatch` runs.
   - Pull requests that modify `src/appleMain/`, `src/mingwMain/`, `src/posixMain/`, `src/nativeMain/`, `build.gradle.kts`, or `gradle.properties`.
