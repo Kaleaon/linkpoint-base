@@ -14,12 +14,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ${{
+      (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'run-all-os' && format('{0}-{1}-ignore-label-{2}', github.workflow, github.ref, github.run_id)) ||
+      format('{0}-{1}', github.workflow, github.ref)
+    }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'run-all-os') }}
 
 jobs:
   changes:
     name: Detect Native & Build Changes
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'run-all-os' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -58,6 +63,7 @@ jobs:
 
   ubuntu:
     name: Ubuntu (JVM, Android, Linux)
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'run-all-os' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -164,7 +170,7 @@ jobs:
   ci-gate:
     name: CI Gate
     needs: [changes, ubuntu, cross-os]
-    if: always()
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'run-all-os') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
